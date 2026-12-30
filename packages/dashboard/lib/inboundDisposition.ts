@@ -158,6 +158,8 @@ export const INBOUND_DISPOSITION = {
   'watch:action': { at: 'useWatchSession' },
   'watch:capture-phase': { at: 'useWatchSession' },
   'watch:capturing': { at: 'useWatchSession' },
+  'session:stream-done': { ignored: 'Answers `session:stream`, which only a recording MCP client sends (#1065); a viewer takes the stream from its join.' },
+  'session:stream-error': { ignored: 'Answers `session:stream`, which only a recording MCP client sends (#1065).' },
   'capture:observe-done': { ignored: 'Answers `capture:observe`, which only an MCP client may send (L6a); a person is observed by the boot.' },
   'capture:observe-error': { ignored: 'Answers `capture:observe`, which only an MCP client may send (L6a).' },
   'capture:observation': { ignored: 'Sent only to an MCP holder that armed observation (L6a), never to a dashboard.' },

@@ -29,6 +29,8 @@ When something refuses or is unsure:
 - An input reported as "could not confirm" may still have landed. Read the tree before repeating it, or it may happen twice.
 - A failure caused by the device, the session or the relay is an environment problem, not an app bug. Report it as blocked.
 
+Video, if asked: start_recording, do the steps, stop_recording for an MP4 link (iOS needs boot_device with acceptH264: true first).
+
 Flows, if asked: capture a verified path (connect_device with capture: true, then capture_flow, which returns it once a replay from a reset passes). Add a check capture cannot record with run_flow while capturing; edit YAML only to repair a flow, and keep it only if run_flow passes it twice. run_flow resets nothing beyond the flow's own clearState.
 
 Report only what you ran and observed. A case you did not run is untested, not passed.`

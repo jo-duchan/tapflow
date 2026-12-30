@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **AI agents can record the device screen as video.** The MCP server's new `start_recording`, `stop_recording` and `recording_status` tools record while the agent works, then upload an MP4 to the relay and return its link for the person to open. On iOS, boot the device with `boot_device` and `acceptH264: true` first, since it otherwise streams JPEG, which cannot be recorded; Android always streams H.264. Update the relay and the MCP server together ([#1065](https://github.com/jo-duchan/tapflow/issues/1065)).
+
 ### Fixed
 
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.

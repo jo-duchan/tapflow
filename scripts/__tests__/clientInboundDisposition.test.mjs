@@ -112,7 +112,7 @@ describe('both clients declare what they do with every browser-inbound message',
       const table = entries(readFileSync(join(root, dir, 'inboundDisposition.ts'), 'utf8'))
       const src = scanned(dir).map(code).join('\n')
 
-      it('parsed every entry — 44, the browser-inbound surface', () => {
+      it('parsed every entry: 53, the browser-inbound surface', () => {
         // The compiler already refuses a missing key, so this is the parser's honesty check rather than
         // the coverage one. Pinned from the measurement: 29 as of #542, which added `device:shutdown-error`;
         // 32 by the next count, 36 once the four `watch:*` replies arrived, 37 with `watch:action` (A2), and 38 with
@@ -120,8 +120,8 @@ describe('both clients declare what they do with every browser-inbound message',
         // pair (S5). 42 with the keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds
         // `app:log` for the QA log viewer, 46 `app:log:run`, its watch's run boundaries. 49 with MCP Flow Capture's
         // observation (L6a): `capture:observe-done`, `-error` and `capture:observation`. 50 with `watch:capture-phase` (#1400), 51
-        // with `watch:capturing`.
-        expect(table.size).toBe(51)
+        // with `watch:capturing`. 53 with the `session:stream` pair (#1065), which only an MCP holder asks for.
+        expect(table.size).toBe(53)
       })
 
       it('every entry is exactly one of settles / does / ignored', () => {
@@ -184,6 +184,7 @@ describe('both clients declare what they do with every browser-inbound message',
     // Capture: its replay pastes what the person pasted (`pasteText`), and nothing in `mcp-server` pastes. So does the
     // keyboard-set pair (#1135): the dashboard's replay asks for it through this package's channel, `run_flow` resets nothing.
     // And MCP Flow Capture's (L6a): only an MCP client arms observation, reads what it saw, and resets for its Verify.
+    // The `session:stream` pair (#1065) differs the same way: only an MCP holder records.
     const [mcp, flow] = PACKAGES.map(({ dir }) =>
       entries(readFileSync(join(root, dir, 'inboundDisposition.ts'), 'utf8')))
     const differing = [...mcp].filter(([t, v]) => HANDLED.test(v) !== HANDLED.test(flow.get(t) ?? ''))
@@ -191,7 +192,7 @@ describe('both clients declare what they do with every browser-inbound message',
       'capture:observation', 'capture:observe-done', 'capture:observe-error',
       'clipboard:error', 'clipboard:write-done', 'device:keyboard-set-done', 'device:keyboard-set-error',
       'device:lease-refused', 'device:leased', 'device:run-reset-done', 'device:run-reset-error', 'device:shutdown-done',
-      'device:shutdown-error', 'session:deviceInfo',
+      'device:shutdown-error', 'session:deviceInfo', 'session:stream-done', 'session:stream-error',
     ])
   })
 })

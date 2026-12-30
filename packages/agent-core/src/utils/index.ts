@@ -38,10 +38,12 @@ export { isLocalhostWss } from './relayUrl.js'
 export { pickMaxSize } from './resolution.js'
 export {
   parseSpsVui,
+  parseSpsDimensions,
+  splitNalUnits,
   rewriteSpsLowLatency,
   rewriteLowLatencySpsInFrame,
 } from './sps.js'
-export type { SpsVuiInfo } from './sps.js'
+export type { SpsVuiInfo, SpsDimensions } from './sps.js'
 export { createKeyedSerialQueue } from './serialQueue.js'
 export { DeviceListWatcher, DEVICE_REREAD_MS } from './deviceListWatcher.js'
 export type { DeviceListWatcherOptions } from './deviceListWatcher.js'

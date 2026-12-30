@@ -60,7 +60,11 @@ describe('agent guide', () => {
     // maintainer's call: 398 bytes, most of them the warning that the reset clears every app's keychain on iOS.
     // 17,755 before the flows topic (2026-12-19); its pointers in get_testing_guide and capture_flow, and the enum value,
     // are paid for by moving run_flow's step list into the topic, which the description now points to.
-    expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(17_775)
+    // 19,056 with the three recording tools (#1065, 2026-12-30): start_recording, stop_recording and
+    // recording_status, plus boot_device's acceptH264. Their descriptions were cut to when to call them and
+    // the one warning that matters (iOS streams JPEG, which cannot be recorded); the rest is schema overhead
+    // three new tools cannot avoid. Raised for them rather than squeezed out of other tools' warnings.
+    expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(19_056)
   })
 
   it('returns the testing guide only when asked, and keeps it bounded', async () => {

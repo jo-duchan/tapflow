@@ -115,6 +115,11 @@ interface SpsWalk {
   profileIdc: number
   levelIdc: number
   numRefFrames: number
+  chromaFormatIdc: number
+  widthInMbs: number
+  heightInMapUnits: number
+  frameMbsOnly: boolean
+  crop: { left: number; right: number; top: number; bottom: number }
   vuiPresent: boolean
   bitstreamRestriction: boolean
   maxNumReorderFrames: number | null
@@ -129,8 +134,9 @@ function walkSps(r: BitReader): SpsWalk {
   const levelIdc = r.bits(8)
   r.ue() // seq_parameter_set_id
 
+  let chromaFormatIdc = 1 // 4:2:0, the only format a profile outside the high set carries
   if (HIGH_PROFILES.has(profileIdc)) {
-    const chromaFormatIdc = r.ue()
+    chromaFormatIdc = r.ue()
     if (chromaFormatIdc === 3) r.flag() // separate_colour_plane_flag
     r.ue(); r.ue() // bit_depth_luma/chroma_minus8
     r.flag() // qpprime_y_zero_transform_bypass_flag
@@ -161,14 +167,18 @@ function walkSps(r: BitReader): SpsWalk {
   }
   const numRefFrames = r.ue() // max_num_ref_frames
   r.flag() // gaps_in_frame_num_value_allowed_flag
-  r.ue() // pic_width_in_mbs_minus1
-  r.ue() // pic_height_in_map_units_minus1
-  if (!r.flag()) r.flag() // frame_mbs_only_flag → mb_adaptive_frame_field_flag
+  const widthInMbs = r.ue() + 1 // pic_width_in_mbs_minus1
+  const heightInMapUnits = r.ue() + 1 // pic_height_in_map_units_minus1
+  const frameMbsOnly = r.flag()
+  if (!frameMbsOnly) r.flag() // mb_adaptive_frame_field_flag
   r.flag() // direct_8x8_inference_flag
-  if (r.flag()) { r.ue(); r.ue(); r.ue(); r.ue() } // frame_cropping
+  const crop = { left: 0, right: 0, top: 0, bottom: 0 }
+  if (r.flag()) { // frame_cropping
+    crop.left = r.ue(); crop.right = r.ue(); crop.top = r.ue(); crop.bottom = r.ue()
+  }
 
   const base = {
-    profileIdc, levelIdc, numRefFrames,
+    profileIdc, levelIdc, numRefFrames, chromaFormatIdc, widthInMbs, heightInMapUnits, frameMbsOnly, crop,
     bitstreamRestriction: false,
     maxNumReorderFrames: null as number | null,
     maxDecFrameBuffering: null as number | null,
@@ -216,6 +226,37 @@ export function parseSpsVui(spsNal: Uint8Array): SpsVuiInfo {
   }
 }
 
+export interface SpsDimensions {
+  width: number
+  height: number
+}
+
+/**
+ * The picture size an SPS declares, cropping applied: what an MP4 muxer writes into the track
+ * header and the `avc1` sample entry, since the bitstream alone does not tell a player the size
+ * until it decodes a frame. Null when the walk lands on a size no picture has, which a truncated
+ * or synthetic SPS can declare; the caller refuses rather than mux a track of that size.
+ */
+export function parseSpsDimensions(spsNal: Uint8Array): SpsDimensions | null {
+  if (spsNal.length < 4 || (spsNal[0] & 0x1f) !== 7) return null
+  const rbsp = toRbsp(spsNal)
+  const reader = new BitReader(rbsp)
+  const w = walkSps(reader)
+  // The reader answers zeros past the end, so a truncated SPS walks to a size it never declared.
+  // Reading past the bytes there are is how that shows.
+  if (reader.position > rbsp.length * 8) return null
+  // Crop units, per H.264 table 6-1: a chroma sample's footprint, doubled vertically for fields.
+  const subWidthC = w.chromaFormatIdc === 1 || w.chromaFormatIdc === 2 ? 2 : 1
+  const subHeightC = w.chromaFormatIdc === 1 ? 2 : 1
+  const cropUnitX = w.chromaFormatIdc === 0 ? 1 : subWidthC
+  const cropUnitY = (w.chromaFormatIdc === 0 ? 1 : subHeightC) * (w.frameMbsOnly ? 1 : 2)
+  const width = w.widthInMbs * 16 - cropUnitX * (w.crop.left + w.crop.right)
+  const height = (w.frameMbsOnly ? 1 : 2) * w.heightInMapUnits * 16 - cropUnitY * (w.crop.top + w.crop.bottom)
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null
+  if (width > 16384 || height > 16384) return null // past any picture this stream carries; a misread, not a size
+  return { width, height }
+}
+
 /**
  * Rewrites the SPS to declare bitstream_restriction with max_num_reorder_frames=0
  * (and max_dec_frame_buffering = max_num_ref_frames) so decoders emit frames
@@ -244,8 +285,13 @@ export function rewriteSpsLowLatency(spsNal: Uint8Array): Uint8Array | null {
 
 const START_CODE = Uint8Array.of(0, 0, 0, 1)
 
-// Splits an Annex B buffer (3- or 4-byte start codes) into NAL units (no start codes).
-function splitNalUnits(buf: Uint8Array): Uint8Array[] {
+/**
+ * Splits an Annex B buffer (3- or 4-byte start codes) into NAL units (no start codes). Shared:
+ * the SPS rewrite below, flow-runner's keyframe test and its MP4 muxer all walk the same access
+ * units, and a second splitter is how one of them starts disagreeing about where a NAL begins.
+ * A trailing zero byte before a start code stays on the NAL before it, as Annex B allows.
+ */
+export function splitNalUnits(buf: Uint8Array): Uint8Array[] {
   const nals: Uint8Array[] = []
   const n = buf.length
   let start = -1

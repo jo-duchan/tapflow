@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, HOST_CPU_TIMEOUT_MS, InputRefusedError, activityLabel, hostCpuOf, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, HOST_CPU_TIMEOUT_MS, InputRefusedError, Mp4Recorder, RecordingNotReadyError, activityLabel, hostCpuOf, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FinishedRecording, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentFlow, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -430,6 +430,13 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     typeof extra === 'object' && extra !== null ? progressReporters.get(extra) : undefined
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
+  // Video recording (#1065): one per server process. Stream frames carry no session id in their
+  // envelope, so a second recording could not tell its frames from the first one's. A finished
+  // recording whose upload failed is kept, so stop_recording again retries the upload alone.
+  let videoRecording:
+    | { kind: 'recording'; sessionId: string; recorder: Mp4Recorder; detach: () => void }
+    | { kind: 'finished'; sessionId: string; finished: FinishedRecording }
+    | null = null
   let dropTimer: NodeJS.Timeout | undefined
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
    *  the tools rather than the recorder: a recorder replaced mid-Verify would carry no trace of it (CodeRabbit, #1248). */
@@ -830,6 +837,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     },
     async ({ sessionId }) => {
       try {
+        const discarded = videoRecording?.sessionId === sessionId
+        if (discarded && videoRecording?.kind === 'recording') videoRecording.detach()
+        if (discarded) videoRecording = null
         client.disconnectDevice(sessionId)
         heldOffline.delete(sessionId)
         // The leave asks for online. If that fails too, the next offline heard is taken as somebody's.
@@ -841,7 +851,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           dropTimer = setTimeout(() => { if (capture === c) capture = null }, KEEP_AFTER_RELEASE_MS)
           dropTimer.unref()
         }
-        return ok(JSON.stringify({ disconnected: true, sessionId }))
+        return ok(JSON.stringify({ disconnected: true, sessionId, ...(discarded ? { recordingDiscarded: true } : {}) }))
       } catch (e) {
         return err(`disconnect_device failed: ${(e as Error).message}`)
       }
@@ -855,13 +865,14 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       inputSchema: {
         sessionId: z.string(),
         deviceId: z.string().describe('Device ID from list_devices'),
+        acceptH264: z.boolean().optional().describe('iOS: stream H.264 instead of JPEG, which start_recording needs'),
       },
     },
-    async ({ sessionId, deviceId }) => {
+    async ({ sessionId, deviceId, acceptH264 }) => {
       // A boot under a reset for a capture would abandon the reset.
       if (resettingOn === sessionId) return err(`boot_device: ${sessionId} is being reset for a capture — wait for that connect_device to answer`)
       try {
-        await client.bootDevice(sessionId, deviceId)
+        await client.bootDevice(sessionId, deviceId, { acceptH264 })
         return ok(JSON.stringify({ booted: true, sessionId, deviceId }))
       } catch (e) {
         return err(`boot_device failed: ${(e as Error).message}`)
@@ -1349,6 +1360,115 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       } catch (e) {
         return err(`screenshot failed: ${(e as Error).message}`)
       }
+    },
+  )
+
+  register(
+    'start_recording',
+    {
+      description: 'Start recording the screen as video; stop_recording uploads an MP4 and returns its link. ' +
+        'One at a time. On iOS, boot with acceptH264: true first, or it streams JPEG, which cannot be recorded.',
+      inputSchema: {
+        sessionId: z.string(),
+      },
+    },
+    async ({ sessionId }) => {
+      if (videoRecording) {
+        return err(videoRecording.sessionId === sessionId
+          ? 'start_recording: a recording is already running on this session; recording_status shows it, stop_recording ends it'
+          : `start_recording: a recording is already running on ${videoRecording.sessionId}; stop it before recording another session`)
+      }
+      const recorder = new Mp4Recorder()
+      const detach = client.onFrame((frame) => recorder.frame(frame))
+      videoRecording = { kind: 'recording', sessionId, recorder, detach }
+      try {
+        await client.setSessionStream(sessionId, true)
+      } catch (e) {
+        detach()
+        videoRecording = null
+        return err(`start_recording failed: ${(e as Error).message}`)
+      }
+      return ok(JSON.stringify({
+        recording: true, sessionId,
+        note: 'Recording. It keeps frames from the first decodable keyframe; recording_status shows whether one has arrived.',
+      }))
+    },
+  )
+
+  register(
+    'stop_recording',
+    {
+      description: 'Stop recording, upload the MP4 and return its link for the person. ' +
+        'If the upload fails, calling again retries it.',
+      inputSchema: {
+        sessionId: z.string(),
+      },
+    },
+    async ({ sessionId }) => {
+      if (!videoRecording) return err('stop_recording: no recording is running; start_recording begins one')
+      if (videoRecording.sessionId !== sessionId) {
+        return err(`stop_recording: the recording is on ${videoRecording.sessionId}, not ${sessionId}`)
+      }
+      let streamLeftOn = false
+      if (videoRecording.kind === 'recording') {
+        const { recorder, detach } = videoRecording
+        detach()
+        // Best effort: a stream left on costs bandwidth until the session ends, and refusing to
+        // hand over the recording over it would cost the recording. The result says so instead.
+        streamLeftOn = !(await client.setSessionStream(sessionId, false).then(() => true, () => false))
+        let finished: FinishedRecording
+        try {
+          finished = recorder.finish()
+        } catch (e) {
+          videoRecording = null
+          const hint = e instanceof RecordingNotReadyError && e.reason === 'jpeg'
+            ? ' Boot the device again with boot_device acceptH264: true, then record.'
+            : ' The screen may not be streaming, or its encoder offers no keyframe a decoder can start from mid-stream.'
+          return err(`stop_recording: ${(e as Error).message}.${hint}`)
+        }
+        videoRecording = { kind: 'finished', sessionId, finished }
+      }
+      const { finished } = videoRecording
+      try {
+        const url = await client.uploadRecording(sessionId, finished.mp4)
+        videoRecording = null
+        return ok(JSON.stringify({
+          recording: false, sessionId, url,
+          frames: finished.frames, durationMs: finished.durationMs, bytes: finished.mp4.length,
+          ...(finished.truncated ? { truncated: finished.truncated } : {}),
+          ...(streamLeftOn ? { streamLeftOn: true } : {}),
+        }))
+      } catch (e) {
+        return err(`stop_recording failed: ${(e as Error).message}. The recording is kept; call stop_recording again to retry the upload.`)
+      }
+    },
+  )
+
+  register(
+    'recording_status',
+    {
+      description: 'Whether a recording is running and frames are being kept. codec jpeg cannot be recorded; ' +
+        'boot with acceptH264: true.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+      },
+    },
+    async ({ sessionId }) => {
+      if (!videoRecording) return ok(JSON.stringify({ recording: false }))
+      if (sessionId !== undefined && videoRecording.sessionId !== sessionId) {
+        return ok(JSON.stringify({ recording: false, sessionId, recordingOn: videoRecording.sessionId }))
+      }
+      if (videoRecording.kind === 'finished') {
+        const { finished } = videoRecording
+        return ok(JSON.stringify({
+          recording: false, awaitingUpload: true, sessionId: videoRecording.sessionId,
+          frames: finished.frames, durationMs: finished.durationMs, bytes: finished.mp4.length,
+          ...(finished.truncated ? { truncated: finished.truncated } : {}),
+        }))
+      }
+      return ok(JSON.stringify({
+        recording: true, sessionId: videoRecording.sessionId, ...videoRecording.recorder.status,
+      }))
     },
   )
 

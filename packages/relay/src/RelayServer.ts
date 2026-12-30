@@ -1851,7 +1851,7 @@ export class RelayServer {
             this.sessions.list(this.ownerOf(ws), (holder) => this.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
             this.userOf(ws),
           ),
-          features: ['device-lease', 'launch-options', 'launch-restart', 'capture-observe'],
+          features: ['device-lease', 'launch-options', 'launch-restart', 'capture-observe', 'session-stream'],
         })
         break
       }
@@ -2425,6 +2425,27 @@ export class RelayServer {
             ...(target.ok ? { reason: 'unsupported' as const } : {}),
           })
         }
+        break
+      }
+      case 'session:stream': {
+        // Video recording through MCP (#1065): the holder turns its own stream frames on while it
+        // records and off after, instead of the join-time `stream: false` deciding for the whole
+        // session. Relay-local, so ownership is the whole gate: an agent that is away has nothing
+        // to refuse, and the setting stands for when it comes back. Watchers are unaffected.
+        const session = this.sessions.get(msg.sessionId)
+        if (!session || !this.ownsSession(ws, session)) {
+          this.sendTo(ws, {
+            type: 'session:stream-error', sessionId: msg.sessionId, requestId: msg.requestId,
+            message: session ? ownershipRefusal(session) : 'Session not found',
+          })
+          break
+        }
+        const changed = this.sessions.setHolderStream(msg.sessionId, msg.payload.on)
+        // A turn-on asks for an IDR, as a re-join does, so the holder's first frames include one a
+        // decoder (or a recording) can start from. Only on a change, and only while a stream is
+        // announced: a repeat `on` would spend the throttle window a watcher's request needs.
+        if (changed && msg.payload.on && session.readySent) this.idrRequester(session.id)()
+        this.sendTo(ws, { type: 'session:stream-done', sessionId: msg.sessionId, requestId: msg.requestId, on: session.holderStream })
         break
       }
       case 'capture:observe': {
@@ -4070,6 +4091,7 @@ export class RelayServer {
       case 'device:keyboard-set': this.sendTo(ws, { type: 'device:keyboard-set-error', sessionId, requestId, message }); break
       case 'device:run-reset': this.sendTo(ws, { type: 'device:run-reset-error', sessionId, requestId, message }); break
       case 'capture:observe': this.sendTo(ws, { type: 'capture:observe-error', sessionId, requestId, message }); break
+      case 'session:stream': this.sendTo(ws, { type: 'session:stream-error', sessionId, requestId, message }); break
       case 'open-url':        this.sendTo(ws, { type: 'open-url:error', sessionId, requestId, message }); break
       // Its waiters key on the `input:type-*` pair and ignore an `input:error` entirely — the same
       // reason `refuseInput` below splits these two.

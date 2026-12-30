@@ -65,7 +65,7 @@ import type {
   InputTouchStart, InputType, InputTypeDone, InputTypeError, KeyboardToggled, OpenUrl, OpenUrlDone,
   OpenUrlError, ScreenshotDone, ScreenshotError, SessionChrome, SessionDeviceInfo, SessionEnd,
   SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureMissed, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
-  DeviceRunReset, DeviceRunResetDone, DeviceRunResetError, CaptureObserve,
+  DeviceRunReset, DeviceRunResetDone, DeviceRunResetError, CaptureObserve, SessionStream,
   WatchStart, WatchStop,
 } from '../index.js'
 import type { Assert, EnvelopeOf, IsEmpty, SchemaExact } from './assert.js'
@@ -258,6 +258,10 @@ const BROWSER_INBOUND = {
   }),
   'capture:observe': z.object({
     type: z.literal('capture:observe'), sessionId, requestId,
+    payload: z.object({ on: z.boolean() }),
+  }),
+  'session:stream': z.object({
+    type: z.literal('session:stream'), sessionId, requestId,
     payload: z.object({ on: z.boolean() }),
   }),
   'open-url': z.object({
@@ -575,6 +579,7 @@ const ANSWERABLE = {
   'device:keyboard-set': envC('device:keyboard-set'),
   'device:run-reset': envC('device:run-reset'),
   'capture:observe': envC('capture:observe'),
+  'session:stream': envC('session:stream'),
   'open-url': envC('open-url'),
   'input:touch:end': envC('input:touch:end'),
   'input:pinch:end': envC('input:pinch:end'),
@@ -763,6 +768,7 @@ type _AppClearState = Assert<V<'app:clear-state', AppClearState>>
 type _DeviceKeyboardSet = Assert<V<'device:keyboard-set', DeviceKeyboardSet>>
 type _DeviceRunReset = Assert<V<'device:run-reset', DeviceRunReset>>
 type _CaptureObserve = Assert<V<'capture:observe', CaptureObserve>>
+type _SessionStream = Assert<V<'session:stream', SessionStream>>
 type _OpenUrl = Assert<V<'open-url', OpenUrl>>
 type _InputTouchStart = Assert<V<'input:touch:start', InputTouchStart>>
 type _InputTouchMove = Assert<V<'input:touch:move', InputTouchMove>>

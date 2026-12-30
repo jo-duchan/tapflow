@@ -62,7 +62,7 @@ function entries(src) {
 const table_entries = entries(table)
 
 describe('inbound disposition', () => {
-  it('parsed every entry — 42, the browser-inbound surface', () => {
+  it('parsed every entry: 53, the browser-inbound surface', () => {
     // The compiler already refuses a missing key, so this is not the coverage assertion; it is the
     // parser's own honesty check. Without it the two assertions below pass on an empty map.
     // 29 as of #542: `device:shutdown-error` gave the shutdown pair the failure member it lacked.
@@ -70,8 +70,8 @@ describe('inbound disposition', () => {
     // `device:boot-waiting` (L2). 40 with the lease pair (S5), which the dashboard never asks for. 42 with the
     // keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds `app:log`, 46 `app:log:run`. 49 with
     // MCP Flow Capture's observation (L6a), which only an MCP holder is ever sent. 50 with `watch:capture-phase` (#1400), 51 with
-    // `watch:capturing`.
-    expect(table_entries.size).toBe(51)
+    // `watch:capturing`. 53 with the `session:stream` pair (#1065), which the dashboard never asks for.
+    expect(table_entries.size).toBe(53)
   })
 
   it('every entry is exactly one of at / ignored', () => {
@@ -175,6 +175,9 @@ describe('inbound disposition', () => {
       // when the viewer landed. It has, and they did — which is the whole point of writing "no branch
       // yet" down rather than leaving an absent branch to speak for itself.
       'session:deviceInfo',
+      // Only an MCP holder turns its stream on to record, and only it is answered (#1065).
+      'session:stream-done',
+      'session:stream-error',
     ])
   })
 })

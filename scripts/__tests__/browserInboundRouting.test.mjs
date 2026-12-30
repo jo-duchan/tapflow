@@ -421,6 +421,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'device:keyboard-set': 'payload requestId sessionId',
       'device:run-reset': 'payload requestId sessionId',
       'capture:observe': 'payload requestId sessionId',
+      // #1065: the holder turns its own stream on to record; the relay answers it itself.
+      'session:stream': 'payload requestId sessionId',
       'open-url': 'payload requestId sessionId',
       'input:touch:start': 'payload sessionId',
       'input:touch:move': 'payload sessionId',
@@ -501,6 +503,9 @@ describe('browser-inbound routing matches the protocol union', () => {
       'capture:observe-done': 'observing requestId sessionId',
       'capture:observe-error': 'message requestId sessionId',
       'capture:observation': 'landed? requestId sessionId touched?',
+      // #1065: the relay's answer to `session:stream`, under its requestId.
+      'session:stream-done': 'on requestId sessionId',
+      'session:stream-error': 'message requestId sessionId',
     },
   }
 

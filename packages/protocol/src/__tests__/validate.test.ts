@@ -638,3 +638,21 @@ describe('a touch landing', () => {
     expect(directionOf('capture:landed')).toBe('agent')
   })
 })
+
+describe('session:stream at the door (#1065)', () => {
+  it('parses a holder turning its stream on, as a browser-direction message', () => {
+    const r = ok({ type: 'session:stream', sessionId: 's', requestId: 'r1', payload: { on: true } })
+    expect(r.msg).toEqual({ type: 'session:stream', sessionId: 's', requestId: 'r1', payload: { on: true } })
+    expect(directionOf('session:stream')).toBe('browser')
+  })
+
+  it('answers a malformed payload under its requestId, so the waiter is told', () => {
+    const r = fail({ type: 'session:stream', sessionId: 's', requestId: 'r1', payload: { on: 'yes' } })
+    expect(r).toMatchObject({ reason: 'bad-payload', type: 'session:stream', sessionId: 's', requestId: 'r1' })
+  })
+
+  it('drops a request with no requestId, which no reply could be correlated to', () => {
+    const r = fail({ type: 'session:stream', sessionId: 's', payload: { on: true } })
+    expect(r.reason).toBe('bad-shape')
+  })
+})

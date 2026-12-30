@@ -1565,8 +1565,10 @@ export interface AgentsListed {
  *  still answers `app:launch-done`, so a client checks this before sending either.
  *  `'launch-restart'`: the same for `restart`, which an older relay strips.
  *  `'capture-observe'`: the relay takes `capture:observe` (L6a). An older one drops it unanswered while still passing an
- *  agent's `capture-observe` capability through, so a client needs both before it sends one. */
-export type RelayFeature = 'device-lease' | 'launch-options' | 'launch-restart' | 'capture-observe'
+ *  agent's `capture-observe` capability through, so a client needs both before it sends one.
+ *  `'session-stream'`: the relay takes `session:stream` (#1065). An older one drops it unanswered, so a
+ *  recording client checks this before it waits for a `session:stream-done` that cannot come. */
+export type RelayFeature = 'device-lease' | 'launch-options' | 'launch-restart' | 'capture-observe' | 'session-stream'
 
 export interface SessionJoined {
   type: 'session:joined'
@@ -1905,6 +1907,8 @@ export type RelayToBrowser =
   | CaptureObserveDone
   | CaptureObserveError
   | CaptureObservation
+  | SessionStreamDone
+  | SessionStreamError
 
 export interface DeviceBooting {
   type: 'device:booting'
@@ -2572,6 +2576,39 @@ export interface NetworkSet {
 }
 
 
+/**
+ * Turn the holder's own stream frames on or off mid-session (#1065). A holder that joined with
+ * `stream: false` on `session:start` (the MCP server) sends `on: true` when it starts recording
+ * video and `on: false` when it stops, so it pays the stream's bandwidth only while recording.
+ * Relay-local: nothing reaches the agent except the IDR request a turn-on asks for, so a recording
+ * can start at a decodable keyframe. Only the session's holder may send it; watchers are
+ * unaffected either way. Send only to a relay listing `'session-stream'` in
+ * `AgentsListed.features`: an older relay drops the unknown type unanswered.
+ */
+export interface SessionStream {
+  type: 'session:stream'
+  sessionId: string
+  requestId: string
+  payload: { on: boolean }
+}
+
+/** Relay to the holder that sent `session:stream`: `on` is whether the relay now sends this
+ *  holder the session's stream frames. It says nothing about whether the device is streaming. */
+export interface SessionStreamDone {
+  type: 'session:stream-done'
+  sessionId: string
+  requestId: string
+  on: boolean
+}
+
+/** Refused: the session is not there, the sender does not hold it, or the request was malformed.
+ *  The holder's stream setting is unchanged. */
+export interface SessionStreamError extends SessionScoped {
+  type: 'session:stream-error'
+  message: string
+  requestId: string
+}
+
 export interface AgentsList {
   type: 'agents:list'
 }
@@ -2583,9 +2620,10 @@ export interface SessionStart {
    *  a session nobody may watch — no inference from the credential, which a new auth method would break.
    *  See `ClientKind`. */
   clientKind?: ClientKind
-  /** `false` from a client that never reads the stream (the MCP server; the flow runner when it is not recording
-   *  video): the relay sends this holder no stream frames, video or audio. Watchers are unaffected. Absent or `true`
-   *  is as before. An older relay drops the key and keeps sending. */
+  /** `false` from a client that does not read the stream now (the MCP server outside a recording; the flow runner
+   *  when it is not recording video): the relay sends this holder no stream frames, video or audio, until the
+   *  holder turns them on with `session:stream`. Watchers are unaffected. Absent or `true` is as before. An older
+   *  relay drops the key and keeps sending. */
   stream?: boolean
 }
 
@@ -2951,6 +2989,7 @@ export interface InputKeyboardToggle {
 export type BrowserToRelay =
   | AgentsList
   | SessionStart
+  | SessionStream
   | SessionEnd
   | SessionLeave
   | DeviceBoot

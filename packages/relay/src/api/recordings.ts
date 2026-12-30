@@ -6,7 +6,7 @@ import { trackBuildUse } from '../lib/buildUsage.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import busboy from 'busboy'
-import { requireAuth, getAuth } from '../middleware/auth.js'
+import { requireAuth, requireViewAuth, getAuth } from '../middleware/auth.js'
 import { getDb } from '../db.js'
 import { json } from '../router.js'
 
@@ -30,7 +30,11 @@ export function handleUploadRecording(
   res: http.ServerResponse,
   recordingsDir: string,
 ): void {
-  const auth = requireAuth(req, res)
+  // Cookie or a `view` API token (#1065): the MCP server records with the same token it drives
+  // the device with, and it has no browser session. `view` is the scope that already lets that
+  // token watch the screen live, so an upload of the same screen grants it nothing new. Listing
+  // and downloading stay cookie-only below: the person opens the returned link signed in.
+  const auth = requireViewAuth(req, res)
   if (!auth) return
 
   const u = new URL(req.url ?? '/', 'http://x')

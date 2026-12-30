@@ -650,7 +650,13 @@ export class TapflowClient {
         reject(e instanceof Error && e.message.trim().length > 0 ? e : new Error(formatError(e), { cause: e }))
       })
       ws.on('message', (data, isBinary) => {
-        if (isBinary) return
+        if (isBinary) {
+          // Stream frames, for a recording in progress (#1065). The envelope names no session, so
+          // the listener is the one recording this process allows itself; every other session it
+          // holds joined with `stream: false` and is sent none.
+          for (const listener of this.frameListeners) listener(data as Buffer)
+          return
+        }
         try {
           const msg = JSON.parse((data as Buffer).toString()) as RelayMsg
           this.dispatch(msg)
@@ -927,6 +933,7 @@ export class TapflowClient {
 
   private readonly sendListeners = new Set<(msg: BrowserToRelay) => void>()
   private readonly observationListeners = new Set<(msg: CaptureObservation) => void>()
+  private readonly frameListeners = new Set<(frame: Buffer) => void>()
 
   /**
    * Told of every message as it leaves, after it left: how MCP Flow Capture (L6a) learns the `requestId` of a touch an
@@ -941,6 +948,13 @@ export class TapflowClient {
   onNetworkState(listener: (sessionId: string, state: NetworkStatePayload) => void): () => void {
     this.networkListeners.add(listener)
     return () => { this.networkListeners.delete(listener) }
+  }
+
+  /** Told of each binary stream frame the relay sends this holder: a recording's input (#1065).
+   *  Attached only while one runs, so a server that never records pays nothing per frame. */
+  onFrame(listener: (frame: Buffer) => void): () => void {
+    this.frameListeners.add(listener)
+    return () => { this.frameListeners.delete(listener) }
   }
 
   /** Told of each `capture:observation` the relay passes on: what the agent saw of a touch this client sent. */
@@ -964,6 +978,57 @@ export class TapflowClient {
     )
     if (msg['type'] === 'capture:observe-error') throw this.failed(sessionId, (msg['message'] as string) ?? 'Observation was refused')
     return msg['observing'] === true
+  }
+
+  /**
+   * Turn this holder's stream frames on or off mid-session (`session:stream`, #1065), for a video
+   * recording. Resolves the setting the relay now holds. A relay that predates it drops the
+   * request unanswered, so the feature list is asked first and its absence is the refusal.
+   */
+  async setSessionStream(sessionId: string, on: boolean): Promise<boolean> {
+    if (!(await this.relayFeatures()).includes('session-stream')) {
+      throw this.failed(sessionId, 'this relay predates session:stream, so it cannot send this client the stream to record: update the relay')
+    }
+    const requestId = randomUUID()
+    this.send({ type: 'session:stream', sessionId, requestId, payload: { on } })
+    const msg = await this.waitFor(
+      (m) => (m['type'] === 'session:stream-done' || m['type'] === 'session:stream-error') && m['requestId'] === requestId,
+      5_000,
+      sessionId,
+    )
+    if (msg['type'] === 'session:stream-error') {
+      throw this.failed(sessionId, (msg['message'] as string) ?? 'The relay refused to change the stream')
+    }
+    return msg['on'] === true
+  }
+
+  /**
+   * Upload a finished recording to the relay's recordings store and return the link a person
+   * opens. The token goes with it: the route takes a `view` API token as well as the dashboard
+   * cookie (#1065), which is what this client holds. The link is built from the address this
+   * client dialled, as a watch link's fallback is.
+   */
+  async uploadRecording(sessionId: string, mp4: Buffer): Promise<string> {
+    const url = new URL('/api/v1/recordings/upload', this.httpBase())
+    url.searchParams.set('sessionId', sessionId)
+    const form = new FormData()
+    form.append('file', new Blob([new Uint8Array(mp4)], { type: 'video/mp4' }), 'recording.mp4')
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, url.toString(), { method: 'POST', body: form })
+    } catch (e) {
+      throw this.failed(sessionId, `recording upload failed: ${this.fetchDetail(e)}`)
+    }
+    const text = await res.text().catch(() => '')
+    let body: { url?: unknown; error?: unknown } = {}
+    try { body = JSON.parse(text) as { url?: unknown; error?: unknown } } catch { /* not JSON: a proxy's page */ }
+    if (!res.ok || typeof body.url !== 'string') {
+      const detail = res.status === 401 ? tokenRefusal(this.tokens)
+        : typeof body.error === 'string' && body.error ? body.error
+        : shortText(text) ?? String(res.status)
+      throw this.failed(sessionId, `recording upload failed: ${detail}`)
+    }
+    return new URL(body.url, this.httpBase()).toString()
   }
 
   /**
@@ -1040,7 +1105,8 @@ export class TapflowClient {
   /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
   async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
     const heard = this.networks.get(sessionId)
-    // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
+    // Nothing here reads the stream outside a recording (screenshots are REST), so the relay sends none
+    // until `setSessionStream` turns it on for one (#1065).
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
       (m) =>
@@ -1174,9 +1240,9 @@ export class TapflowClient {
   // viewer, and an Android stream that dies mid-session reports it as a boot error. A strict match
   // would be the wrong shape for those, and dropping them is not free either: this waiter is the only
   // thing between `boot_device` and its full deadline. See 「Lifecycle correlation」 in protocol/AGENTS.md.
-  async bootDevice(sessionId: string, deviceId: string): Promise<void> {
+  async bootDevice(sessionId: string, deviceId: string, opts: { acceptH264?: boolean } = {}): Promise<void> {
     const requestId = randomUUID()
-    this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })
+    this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId, ...(opts.acceptH264 ? { acceptH264: true } : {}) } })
     const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'device:ready' || m['type'] === 'device:boot-error') &&

@@ -25,6 +25,7 @@ import type {
   UiKeyboardRequest, UiKeyboardResponse, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
   DeviceRunReset, DeviceRunResetDone, DeviceRunResetError,
   CaptureObserve, CaptureObserveDone, CaptureObserveError, CaptureObservation,
+  SessionStream, SessionStreamDone, SessionStreamError,
   NetworkRequestState,
   InputPosture, DevicePostures,
   WatchStart, WatchStop, WatchStarted, WatchRefused, WatchHolderLeft, WatchEnded, WatchAction, SessionActivity, WatchCapturePhase, WatchCapturing, SessionCapturePhase,
@@ -242,6 +243,9 @@ export const _CaptureObserve: CaptureObserve['type'] = 'capture:observe'
 export const _CaptureObserveDone: CaptureObserveDone['type'] = 'capture:observe-done'
 export const _CaptureObserveError: CaptureObserveError['type'] = 'capture:observe-error'
 export const _CaptureObservation: CaptureObservation['type'] = 'capture:observation'
+export const _SessionStream: SessionStream['type'] = 'session:stream'
+export const _SessionStreamDone: SessionStreamDone['type'] = 'session:stream-done'
+export const _SessionStreamError: SessionStreamError['type'] = 'session:stream-error'
 export const _AgentRegister: AgentRegister['type'] = 'agent:register'
 export const _AgentDevices: AgentDevices['type'] = 'agent:devices'
 export const _AgentResourceReport: AgentResourceReport['type'] = 'agent:resources'

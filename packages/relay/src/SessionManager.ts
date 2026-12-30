@@ -39,8 +39,9 @@ export interface Session {
   holderLabel: string | null
   /** What to call a person holder (#1087): display name, else the email's local part. */
   holderName?: string | null
-  /** False when the holder said on `session:start` it does not read the stream (`stream: false`): the relay sends
-   *  it no frames. Kept with the holder rather than on its socket, so it resets with every change of holder. */
+  /** False when the holder does not read the stream now: it said so on `session:start` (`stream: false`) or
+   *  turned it off with `session:stream` (#1065). The relay sends it no frames. Kept with the holder rather
+   *  than on its socket, so it resets with every change of holder, and a re-join restates it. */
   holderStream: boolean
   /** Where the holder's current touch began and last was, so its end can be told to watchers as a tap or a swipe
    *  (A2). Kept whether or not anyone watches: a watcher can arrive mid-gesture. Cleared at the end and with the holder. */
@@ -506,6 +507,15 @@ export class SessionManager {
     if (!held) { held = new Set(); this.browserSocketIndex.set(browserSocket, held) }
     held.add(session)
     return { ok: true, personChanged }
+  }
+
+  /** The holder turned its own stream frames on or off mid-session (`session:stream`, #1065).
+   *  Returns whether the setting changed, so the relay asks for an IDR only on a real turn-on. */
+  setHolderStream(sessionId: string, on: boolean): boolean {
+    const session = this.sessions.get(sessionId)
+    if (!session || session.holderStream === on) return false
+    session.holderStream = on
+    return true
   }
 
   remove(sessionId: string): void {

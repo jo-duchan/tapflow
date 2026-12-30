@@ -1,4 +1,4 @@
-import { CODEC_AUDIO, CODEC_H264, HEADER_SIZE, hasEnvelope, readEnvelopeFlags } from '@tapflowio/agent-core/utils'
+import { CODEC_AUDIO, CODEC_H264, HEADER_SIZE, hasEnvelope, readEnvelopeFlags, splitNalUnits } from '@tapflowio/agent-core/utils'
 import type { SentTouch } from './SocketFlowDriver.js'
 
 /**
@@ -75,11 +75,8 @@ interface Pending { at: number; kind: number; payload: Buffer; decodable: boolea
 export function carriesParameterSets(payload: Buffer): boolean {
   let sps = false
   let pps = false
-  for (let i = 0; i + 3 < payload.length; i++) {
-    if (payload[i] !== 0 || payload[i + 1] !== 0) continue
-    const at = payload[i + 2] === 1 ? i + 3 : payload[i + 2] === 0 && payload[i + 3] === 1 ? i + 4 : -1
-    if (at <= 0 || at >= payload.length) continue
-    const type = payload[at]! & 0x1f
+  for (const nal of splitNalUnits(payload)) {
+    const type = nal[0]! & 0x1f
     if (type === 7) sps = true
     else if (type === 8) pps = true
     if (sps && pps) return true

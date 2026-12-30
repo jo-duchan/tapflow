@@ -193,7 +193,8 @@ describe('protocol message interfaces', () => {
     // relay → agent), and the relay's `CaptureObserveDone`, `CaptureObserveError` and `CaptureObservation`. 112 with an MCP capture's Verify
     // phases (#1400): `SessionCapturePhase` (holder → relay) and `WatchCapturePhase` (relay → watchers). 113 with
     // `WatchCapturing`, whether a capture is open. 114 is `CaptureMissed`: what a recorded tap hit was not read in time.
-    expect(messages.size).toBe(114)
+    // 117 with `session:stream` and its two replies (#1065): a holder turning its own stream on to record.
+    expect(messages.size).toBe(117)
     // `InputKey` predates L1 and has always been named; it must be in here too.
     expect(messages.has('InputKey')).toBe(true)
   })
@@ -306,8 +307,8 @@ describe('protocol message interfaces', () => {
     expect(offenders).toEqual([])
     // 12 with `watch:refused`. The other three `watch:*` replies are not failures and carry `sessionId` directly.
     // 13 with `device:keyboard-set-error` (#1135), 14 with `device:run-reset-error` (#1139), 15 with
-    // `capture:observe-error` (L6a).
-    expect([...messages].filter(([, m]) => m.extends === 'SessionScoped')).toHaveLength(15)
+    // `capture:observe-error` (L6a), 16 with `session:stream-error` (#1065).
+    expect([...messages].filter(([, m]) => m.extends === 'SessionScoped')).toHaveLength(16)
     // `error` is the ninth, as of L5d. Pinned by name rather than only by the count, because the count alone
     // would be satisfied by any new member and this is the one whose membership was argued.
     expect(messages.get('GenericError')).toMatchObject({ literal: 'error', extends: 'SessionScoped' })

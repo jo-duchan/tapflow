@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
+  parseSpsDimensions,
   parseSpsVui,
   rewriteSpsLowLatency,
   rewriteLowLatencySpsInFrame,
+  splitNalUnits,
 } from '../utils/sps.js'
 
 // Mirror of the parser's Exp-Golomb encoding, to build controlled SPS fixtures.
@@ -128,5 +130,42 @@ describe('rewriteLowLatencySpsInFrame (agent-core)', () => {
     const restricted = rewriteSpsLowLatency(vuiNoRestrictionSps(1))!
     const frame = annexB(FOUR, restricted, PPS, IDR)
     expect(rewriteLowLatencySpsInFrame(frame)).toBe(frame)
+  })
+})
+
+describe('parseSpsDimensions and splitNalUnits (agent-core)', () => {
+  // 40x30 macroblocks at frame_mbs_only: 640x480, the size an MP4 track header carries.
+  function sizedSps(crop?: { right: number; bottom: number }): Uint8Array {
+    const w = new BitWriter()
+    w.bitsN(66, 8); w.bitsN(0, 8); w.bitsN(40, 8)
+    w.ue(0); w.ue(0); w.ue(0); w.ue(0); w.ue(1); w.bit(0)
+    w.ue(39); w.ue(29) // width and height, minus one
+    w.bit(1); w.bit(1) // frame_mbs_only, direct_8x8
+    if (crop) { w.bit(1); w.ue(0); w.ue(crop.right); w.ue(0); w.ue(crop.bottom) }
+    else w.bit(0)
+    w.bit(0) // no VUI
+    return w.toNal()
+  }
+
+  it('reads the picture size, cropping applied in chroma units', () => {
+    expect(parseSpsDimensions(sizedSps())).toEqual({ width: 640, height: 480 })
+    // 4:2:0 crop units are 2 px each way on a frame: right 2 and bottom 1 cut 4 and 2.
+    expect(parseSpsDimensions(sizedSps({ right: 2, bottom: 1 }))).toEqual({ width: 636, height: 478 })
+  })
+
+  it('answers null for a NAL that is not an SPS, and for one too short to hold a size', () => {
+    expect(parseSpsDimensions(new Uint8Array([0x68, 0xce, 0x3c, 0x80]))).toBeNull()
+    expect(parseSpsDimensions(new Uint8Array([0x67, 66, 0]))).toBeNull()
+  })
+
+  it('splits 3- and 4-byte start codes alike, keeping each NAL whole', () => {
+    const pps = new Uint8Array([0x68, 0xce])
+    const idr = new Uint8Array([0x65, 1, 0, 0, 3, 2]) // emulation prevention stays inside the NAL
+    for (const start of [FOUR, THREE]) {
+      const nals = splitNalUnits(annexB(start, sizedSps(), pps, idr))
+      expect(nals.map((n) => n[0]! & 0x1f)).toEqual([7, 8, 5])
+      expect(Array.from(nals[2]!)).toEqual(Array.from(idr))
+    }
+    expect(splitNalUnits(new Uint8Array([1, 2, 3]))).toEqual([])
   })
 })

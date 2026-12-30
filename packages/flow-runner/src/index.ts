@@ -42,6 +42,8 @@ export {
 export type { AgentSession, AdmissionReason, BootOutcome, DeviceInfo, Lease, LeaseRequest, StreamListener } from './RelayClient.js'
 export { VideoTap, VIDEO_FORMAT_VERSION, MAX_FLOW_VIDEO_BYTES, carriesParameterSets } from './video.js'
 export type { VideoChunk, VideoEndReason, VideoMeta, VideoSink } from './video.js'
+export { Mp4Recorder, RecordingNotReadyError, muxH264Mp4, MAX_MP4_RECORDING_BYTES } from './mp4.js'
+export type { FinishedRecording, Mp4SampleInput, RecordingNotReadyReason, RecordingStatus } from './mp4.js'
 export { isBackOnline, isNetworkState, NETWORK_ANSWER_MS, positionOf, switchNetwork } from './network.js'
 export type { NetworkPosition } from './schema.js'
 export { RelayDriver } from './RelayDriver.js'
