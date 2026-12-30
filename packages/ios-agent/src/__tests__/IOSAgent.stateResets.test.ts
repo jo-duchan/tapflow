@@ -712,6 +712,62 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
     expect(spy.tree).toHaveBeenLastCalledWith(A, 'com.example.other', PID)
   })
 
+  // Starting a runner boots a shut-down simulator: one started now would bring the device up under the erase or the tier.
+  describe.each<[string, Record<string, unknown>]>([
+    ['a restart onto another service tier', { serviceTier: { name: 'slim', keep: [] } }],
+    ['a Full reset', { resetMode: 'full-erase' }],
+  ])('while %s takes the device down', (_, how) => {
+    const goingDown = async () => {
+      await connect()
+      await boot(A)
+      await launch(A)
+      let land!: () => void
+      vi.mocked(simctl.shutdown).mockImplementationOnce(() => new Promise<void>((r) => { land = () => { status(A, 'shutdown'); r() } }))
+      return { land: () => land() }
+    }
+
+    it('starts no runner for a tree or a reach asked for then', async () => {
+      const { land } = await goingDown()
+      spy.tree.mockResolvedValue({ kind: 'silent' })
+      expect(await tree(A)).toBe('from runner') // what a read does while the device is up
+      spy.runner.mockClear()
+      const booted = ask(A, 'device:boot', { deviceId: A, ...how })
+      await vi.waitFor(() => expect(simctl.shutdown).toHaveBeenCalled(), WAIT)
+      expect(await tree(A)).toMatch(/no app launched/)
+      await ask(A, 'ui:reach:request', undefined, { targets: [{ identifier: 'ok' }] })
+      expect(spy.runner).not.toHaveBeenCalled()
+      expect(spy.reach.mock.calls.filter(([, bundleId]) => bundleId !== '')).toEqual([])
+      land()
+      expect((await booted).type).toBe('device:ready')
+    })
+
+    it.each(['ui:tree:request', 'ui:reach:request'])('starts no runner for a %s the app was still being asked for', async (type) => {
+      const { land } = await goingDown()
+      spy.tree.mockResolvedValue({ ...treeAnswer(), reach: true } as ObserverTreeRead)
+      await tree(A) // says the app answers reach too
+      spy.reach.mockClear()
+      let list!: () => void
+      vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { list = () => r(devices) }))
+      let answer!: () => void
+      const silentLater = () => new Promise<{ kind: 'silent' }>((r) => { answer = () => r({ kind: 'silent' }) })
+      spy.tree.mockImplementationOnce(silentLater)
+      vi.spyOn(AppObserver.prototype, 'reach').mockImplementationOnce(silentLater)
+      const booted = ask(A, 'device:boot', { deviceId: A, ...how })
+      await vi.waitFor(() => expect(list).toBeDefined(), WAIT)
+      const read = ask(A, type, undefined, { targets: [{ identifier: 'ok' }] })
+      await vi.waitFor(() => expect(answer).toBeDefined(), WAIT)
+      list()
+      await vi.waitFor(() => expect(simctl.shutdown).toHaveBeenCalled(), WAIT)
+      answer()
+      const reply = await read
+      expect(JSON.stringify(reply)).toMatch(/shut down or booted again/)
+      expect(spy.runner).not.toHaveBeenCalled()
+      expect(spy.reach).not.toHaveBeenCalled()
+      land()
+      expect((await booted).type).toBe('device:ready')
+    })
+  })
+
   // A simulator left with it shown comes up with it hidden (iOS 26.5, once it has ever been hidden). Remembered as
   // shown, the first press asked for it to be hidden and nothing happened.
   describe('the soft keyboard, shown', () => {

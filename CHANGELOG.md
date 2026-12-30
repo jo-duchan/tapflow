@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.
 - **The keyboard button shows the keyboard on the first press after an iOS simulator restarts.** When the simulator was shut down with the soft keyboard on screen, the first press did nothing and the keyboard came up on the second. The button also no longer looks pressed after the restart.
-- **An iOS simulator shut down soon after it booted stays off.** A UI tree read or an app install that was waiting for the UI tree runner to start used to start a new one once the shutdown cancelled it, which booted the simulator again.
+- **An iOS simulator that tapflow shuts down stays off.** A UI tree read that was waiting for the UI tree runner to start, or an app install that came right after the shutdown, could start a new runner, which booted the simulator again. A read that came while a Full reset or a change of service tier was taking the simulator down could start one too.
 
 ## [0.39.1] - 2026-12-30
 

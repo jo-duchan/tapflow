@@ -254,7 +254,7 @@ export class XCUITreeReader {
       if (h && this.ready(h) && this.runners.get(udid) === h) return h
       // The launch ended because the device was shut down: one of our own would boot it again (seen on iOS 26.5, a tree
       // read waiting on the warm-up's launch).
-      if (this.life(udid) !== life) throw new PlatformError('tree runner start cancelled — the device was shut down while it was starting')
+      if (this.life(udid) !== life) throw new PlatformError('tree runner start cancelled — the device was shut down, or the agent stopped, while it was starting')
     }
     const starting = this.launchRunner(udid)
     this.starting.set(udid, starting)

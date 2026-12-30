@@ -1508,7 +1508,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // dashboard change that consumes the toggle after one use. The erase failing is what used
         // to stand between a stale toggle and a wiped device.
         // A runner still starting for this device would boot it back up mid-erase (`test-without-building` boots its
-        // destination), and one already serving would outlive the simulator it reads.
+        // destination), and one already serving would outlive the simulator it reads. The app is forgotten with it, as at
+        // a shutdown: a tree or a reach asked for until the next launch or install would start another.
+        this.app.forget(deviceId)
         this.uiTreeReader.stopIfDevice(deviceId)
         if (target.status !== 'shutdown') await this.simctl.shutdown(deviceId)
         state.softKeyboardVisible = false // before the seq check: a newer boot may find the device up already
@@ -1552,6 +1554,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (retier) {
           logger.info(`Service tier: restarting ${target.name} onto ${serviceTier!.name}`)
           // As for a Full reset: a runner starting for this device would boot it back up mid-change.
+          this.app.forget(deviceId)
           this.uiTreeReader.stopIfDevice(deviceId)
           await this.simctl.shutdown(deviceId)
           state.softKeyboardVisible = false
@@ -1658,7 +1661,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!ready) {
           const reason = guest.unavailableReason() ?? `the input helper was not ready within ${this.helperBootReadyMs / 1000}s`
           this.stopGuest(deviceId)
-          if (cold) await this.simctl.shutdown(deviceId).catch(() => { /* reported below either way */ })
+          if (cold) {
+            // As at any shutdown: a tree read during this boot may have a runner starting, which would boot it again.
+            this.app.forget(deviceId)
+            this.uiTreeReader.stopIfDevice(deviceId)
+            await this.simctl.shutdown(deviceId).catch(() => { /* reported below either way */ })
+          }
           throw new PlatformError(`${bootedDevice.name} cannot be used on this Mac: ${reason}`)
         }
         // A run replays from the same orientation, as a single-panel device's does (the stand-up above); the Duo
@@ -3969,7 +3977,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (fromApp) return fromApp
       // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
       // `test-without-building` would boot the device again.
-      if (stale()) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
+      // The app is forgotten by a boot that takes the device down after this read began, which `stale` does not see.
+      if (stale() || !this.app.current(state.deviceId)) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
     }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
@@ -3997,7 +4006,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const stale = staleFor(state)
     const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
     // A runner started now would boot the device again (`test-without-building`), as for a tree read.
-    if (stale()) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
+    if (stale() || !this.app.current(deviceId)) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
     if (read.kind === 'silent') this.inApp.markReachSilent(deviceId)
     const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
     const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))

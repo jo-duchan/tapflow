@@ -13,8 +13,8 @@ export interface PasteAttempt {
  *
  * **It outlives a relay reconnect**, which rebuilds the agent's per-session state while the app keeps running in the
  * simulator, so nothing calls `forget` from a session's cleanup. A device quit while no stream is up is not noticed, and
- * keeps its last app until the next install, launch or shutdown. What a boot's own arming decides about the app is
- * `InAppReader`'s, which a reconnect does drop.
+ * keeps its last app until the next install, launch, shutdown, Full reset or change of service tier. What a boot's own
+ * arming decides about the app is `InAppReader`'s, which a reconnect does drop.
  */
 export class AppUnderTest {
   // Last app installed or launched per device (udid → bundleId). The XCUITest tree backend queries by bundleId.
@@ -48,7 +48,8 @@ export class AppUnderTest {
     this.resetPasteGaveUp(udid)
   }
 
-  /** A shutdown was asked for (whether or not it then succeeds), or the device was found quit under its stream. */
+  /** A shutdown was asked for, or a boot takes the device down (a Full reset, another service tier, a multi-panel
+   *  device it cannot use), whether or not it then goes down; or the device was found quit under its stream. */
   forget(udid: string): void {
     this.lastBundleIds.delete(udid)
     this.resetPasteGaveUp(udid)
