@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **The agents refuse a boot or a shutdown of another session's device too.** The relay has done so since 0.38.0 ([GHSA-5vwh-v5pm-gjc2](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-5vwh-v5pm-gjc2)), and that alone closes the hole. The iOS and Android agents now check it as well, which also covers an updated agent connected to an older relay.
+- **The relay's Docker image ships `node-forge` 1.6.0.** It comes in through `acme-client`, which issues LAN HTTPS certificates with Node's own crypto and not with forge, so the relay does not reach the code the advisories are about, such as [GHSA-9qhm-wq3j-j774](https://github.com/advisories/GHSA-9qhm-wq3j-j774). This only clears reports from image scanners. For a relay installed from npm, `npm install -g tapflow` takes the fixed version; `npm update -g` can keep the old one.
 
 ## [0.38.1] - 2026-12-27
 
