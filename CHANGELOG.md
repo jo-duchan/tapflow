@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Admins can see and revoke pending invitations.** Settings, Team lists each invitation that has not been used or expired, with the role it grants, who sent it and when it expires, and Revoke turns its link off at once. Demoting an Admin or removing them from the team revokes the pending invitations they sent, so a link never outlives the authority that issued it. Invitations sent before this change have no recorded sender and stay pending until they expire, but any Admin can now see and revoke them.
+
 ### Fixed
 
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.

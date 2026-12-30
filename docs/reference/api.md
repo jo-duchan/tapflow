@@ -902,6 +902,41 @@ Invitations expire after **7 days**. A `role` that is not one of the four become
 
 `inviteUrl` is the link the invitation email carries, with one difference: when there is no address a teammate can open, the email falls back to a `localhost` link while `inviteUrl` is `null`. It is built from the tunnel's `publicUrl`, otherwise `relay.url` (`TAPFLOW_RELAY_URL`). When `tapflow start` or `tapflow relay start` runs the tunnel, the tunnel's `publicUrl` is the address the tunnel got, including one Tailscale detected. A standalone relay uses the configured value. An `http://` tunnel address is not used when the relay serves HTTPS. `inviteUrl` is `null` when there is no candidate, or when the only one is an address a teammate cannot open, such as `localhost`.
 
+### `GET /api/v1/team/invitations`
+
+Return pending invitations, soonest to expire first. A pending invitation has not been used, revoked or expired.
+
+**Auth:** cookie · **Role:** Admin
+
+**Response `200`**
+
+```json
+[
+  {
+    "id": 1,
+    "email": "qa@example.com",
+    "role": "QA",
+    "created_at": "2026-12-06T09:30:00.000Z",
+    "expires_at": "2026-12-13T09:30:00.000Z",
+    "invited_by": 1,
+    "inviter_email": "admin@example.com",
+    "inviter_display_name": "Admin"
+  }
+]
+```
+
+The token is never returned. `email` is `null` for an invitation made without one. `created_at`, `invited_by`, `inviter_email` and `inviter_display_name` are `null` for invitations made before the relay recorded who sent them.
+
+### `DELETE /api/v1/team/invitations/:id`
+
+Revoke a pending invitation. Its link stops working at once.
+
+**Auth:** cookie · **Role:** Admin
+
+**Response `204`** (no body)
+
+An invitation that was already used, revoked or expired, or that does not exist, gets `404`.
+
 ### `PATCH /api/v1/team/members/:id`
 
 Change a member's role.
@@ -919,7 +954,7 @@ Body (JSON):
 { "ok": true }
 ```
 
-Returns `400` when `role` is not one of the four, and `404` when the member does not exist.
+Returns `400` when `role` is not one of the four, and `404` when the member does not exist. Changing a member to a role other than Admin revokes the pending invitations they sent.
 
 ### `DELETE /api/v1/team/members/:id`
 
@@ -929,7 +964,7 @@ Delete a member.
 
 **Response `204`** (no body)
 
-The member's PATs are revoked with them, and the member's open connections, agents included, are closed. Deleting yourself gets `400`. An unknown member gets `404`.
+The member's PATs are revoked with them, the pending invitations they sent are revoked, and the member's open connections, agents included, are closed. Deleting yourself gets `400`. An unknown member gets `404`.
 
 ## Tokens (Personal Access Tokens) {#tokens-personal-access-tokens}
 
