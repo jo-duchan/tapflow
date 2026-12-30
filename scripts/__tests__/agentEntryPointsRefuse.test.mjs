@@ -13,6 +13,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { sources } from './sourceFiles.mjs'
 
 const ROOT = join(import.meta.dirname, '..', '..')
 
@@ -35,11 +36,13 @@ const ROOT = join(import.meta.dirname, '..', '..')
  */
 const AGENTS = [
   {
+    dir: 'packages/android-agent/src',
     file: 'packages/android-agent/src/AndroidAgent.ts',
     allowed: ['get sessionId()'],
     refuser: 'private soleLiveOrNone()',
   },
   {
+    dir: 'packages/ios-agent/src',
     file: 'packages/ios-agent/src/IOSAgent.ts',
     allowed: ['get sessionId()'],
     refuser: 'private soleOf(',
@@ -68,8 +71,13 @@ function insertionOrderPicks(src) {
   return found
 }
 
-describe.each(AGENTS)('$file resolves a device through its refuser', ({ file, allowed, refuser }) => {
+describe.each(AGENTS)('$file resolves a device through its refuser', ({ dir, file, allowed, refuser }) => {
   const src = readFileSync(join(ROOT, file), 'utf8')
+  // The whole package, not the agent's file: a handler moved out of the class takes its device lookup with
+  // it, and a scan of the class alone would go on passing over the part that stayed.
+  const picks = sources(dir).flatMap((f) =>
+    insertionOrderPicks(readFileSync(join(ROOT, f), 'utf8')).map((p) => ({ ...p, file: f })))
+  const isExempt = (p) => p.file === file && allowed.includes(p.member)
 
   it('reads a real file with the refuser in it', () => {
     // Anti-vacuity: if the helper were renamed away, every assertion below would pass by finding
@@ -80,9 +88,9 @@ describe.each(AGENTS)('$file resolves a device through its refuser', ({ file, al
   })
 
   it('leaves only the named exemptions picking the first entry', () => {
-    const offenders = insertionOrderPicks(src)
-      .filter((f) => !allowed.includes(f.member))
-      .map((f) => `${f.member} at ${file}:${f.line}`)
+    const offenders = picks
+      .filter((p) => !isExempt(p))
+      .map((p) => `${p.member} at ${p.file}:${p.line}`)
     expect(
       offenders,
       'These resolve their device by insertion order — the entry the relay happened to register\n'
@@ -96,7 +104,7 @@ describe.each(AGENTS)('$file resolves a device through its refuser', ({ file, al
   it('still has the exemptions, so the list is not stale', () => {
     // The other direction: if `get sessionId()` were changed to refuse, `allowed` would name a member
     // that no longer needs it and the next person would inherit an exemption for nothing.
-    expect(insertionOrderPicks(src).map((f) => f.member), 'an exemption is named that no longer picks')
+    expect(picks.filter((p) => p.file === file).map((p) => p.member), 'an exemption is named that no longer picks')
       .toEqual(allowed)
   })
 })

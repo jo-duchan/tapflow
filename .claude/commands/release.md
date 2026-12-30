@@ -271,6 +271,10 @@ model: claude-opus-5
   일부러 깨뜨려 재봤다: 없는 태그 → 바닥 판정으로 exit 1, 낡은 태그 → `latest points elsewhere`로 exit 1,
   없는 패키지 → `no document`, 발행된 적 없는 버전 → `absent`, tarball이 404 → `no tarball`. 정상 실행은 `all 9 packages published,
   latest points at them, and their tarballs are served`로 exit 0.
+- **Marketplace가 새 버전을 보여 주는지 본다**: https://github.com/marketplace/actions/run-tapflow-flows. 릴리스를 워크플로가 API로 만들기
+  때문에 자동으로 반영되지 않을 수 있다(보고가 엇갈린다: https://github.com/orgs/community/discussions/7941). 예전 버전이면 사용자가 릴리스
+  편집 화면에서 "Publish this Action to the GitHub Marketplace"를 확인하고 Update release를 누른다. Action은 태그로 받으므로 동작에는
+  영향이 없다. 결과를 보면 이 항목을 사실대로 고친다.
 - **마지막으로 레포 밖 임시 폴더(`mktemp -d`)에 실제로 설치하고 relay를 띄워 본다.** 레포 안에 만들면 npm이 상위 `package.json`을 찾아
   레포에 설치한다. 두 가지로 설치한다.
   - 지금 npm: `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`.

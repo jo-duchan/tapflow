@@ -971,6 +971,65 @@ describe('XCUITreeReader', () => {
       reader.stop()
     })
 
+    it('does not spawn for a read that was waiting on the launch the shutdown cancelled', async () => {
+      const { native, finish } = building()
+      const reader = new XCUITreeReader(native)
+      reader.warm('udid-A')
+      await vi.waitFor(() => expect(native.build).toHaveBeenCalled())
+      const read = reader.read('udid-A', 'com.app').then(() => 'read', (e: unknown) => (e as Error).message)
+      await new Promise((r) => setTimeout(r, 0))
+      reader.stopIfDevice('udid-A')
+      finish()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(native.spawn).not.toHaveBeenCalled()
+      expect(await read).toMatch(/cancelled/)
+      reader.stop()
+    })
+
+    it.each([
+      ['the device was shut down', (r: XCUITreeReader) => r.stopIfDevice('udid-A')],
+      ['the agent stopped', (r: XCUITreeReader) => r.stop()],
+    ])('does not spawn for a replacement asked for before the cancelled launch has ended: %s', async (_, stop) => {
+      const { native, finish } = building()
+      const reader = new XCUITreeReader(native)
+      reader.warm('udid-A')
+      await vi.waitFor(() => expect(native.build).toHaveBeenCalled())
+      stop(reader)
+      const recycled = reader.recycle('udid-A')
+      finish()
+      await recycled.catch(() => {})
+      expect(native.spawn).not.toHaveBeenCalled()
+      reader.stop()
+    })
+
+    it('does not spawn for a read that was waiting when the agent stopped', async () => {
+      const { native, finish } = building()
+      const reader = new XCUITreeReader(native)
+      reader.warm('udid-A')
+      await vi.waitFor(() => expect(native.build).toHaveBeenCalled())
+      const read = reader.read('udid-A', 'com.app').then(() => 'read', (e: unknown) => (e as Error).message)
+      await new Promise((r) => setTimeout(r, 0))
+      reader.stop()
+      finish()
+      expect(await read).toMatch(/cancelled/)
+      expect(native.spawn).not.toHaveBeenCalled()
+    })
+
+    it('warms the device booted again before the cancelled launch has ended', async () => {
+      const { native, finish } = building()
+      const reader = new XCUITreeReader(native)
+      reader.warm('udid-A')
+      await vi.waitFor(() => expect(native.build).toHaveBeenCalled())
+      reader.stopIfDevice('udid-A')
+      reader.warm('udid-A')
+      await new Promise((r) => setTimeout(r, 0))
+      finish()
+      await vi.waitFor(() => expect(native.spawn).toHaveBeenCalledTimes(1))
+      await reader.read('udid-A', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(1)
+      reader.stop()
+    })
+
     it('stays cancelled when the device is stopped twice', async () => {
       // A count that went back to 0 would match the launch that began before it.
       const { native, finish } = building()
@@ -1013,6 +1072,23 @@ describe('XCUITreeReader', () => {
       await vi.waitFor(() => expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-B')).toHaveLength(2), { timeout: 1000 })
       await new Promise((r) => setTimeout(r, 90))
       expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-A')).toHaveLength(1)
+      reader.stop()
+    })
+
+    it('is what a read waiting on the launch it cancelled is answered by', async () => {
+      let finishBuild!: () => void
+      const build = vi.fn(() => new Promise<void>((r) => { finishBuild = r }))
+      const native = setup({ builtStamp: vi.fn(() => undefined), build })
+      const reader = new XCUITreeReader(native)
+      reader.warm('udid-A')
+      await vi.waitFor(() => expect(build).toHaveBeenCalled())
+      const read = reader.read('udid-A', 'com.app').then(() => 'read', (e: unknown) => (e as Error).message)
+      await new Promise((r) => setTimeout(r, 0))
+      const recycled = reader.recycle('udid-A')
+      finishBuild()
+      await recycled
+      expect(await read).toBe('read')
+      expect(native.spawn).toHaveBeenCalledTimes(1)
       reader.stop()
     })
 

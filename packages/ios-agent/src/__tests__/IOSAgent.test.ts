@@ -865,12 +865,12 @@ describe('IOSAgent', () => {
       await waitForType(browser, 'device:ready')
       // Driven at the agent's dispatcher: the relay sends `ui:tree:request` for an HTTP caller, not a browser one.
       const internals = agent as unknown as {
-        lastBundleIds: Map<string, string>
+        app: { lastBundleIds: Map<string, string> }
         multiPanelDevices: Set<string>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
       }
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       if (multiPanel) internals.multiPanelDevices.add('dev-1')
       const sent: Array<{ type: string; interfaceTurn?: number; aspect?: number }> = []
       const real = internals.sendMsg.bind(agent)
@@ -908,16 +908,15 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-tree', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
       await waitForType(browser, 'device:ready')
       const internals = agent as unknown as {
-        lastBundleIds: Map<string, string>
+        app: { lastBundleIds: Map<string, string> }
         multiPanelDevices: Set<string>
-        treeInApp: Set<string>
-        treeSilent: Map<string, { bundle: string; wait: AbortController }>
+        inApp: { treeInApp: Set<string>; treeSilent: Map<string, { bundle: string; wait: AbortController }> }
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
       }
-      internals.lastBundleIds.set('dev-1', 'com.app')
-      if (opts.armed ?? true) internals.treeInApp.add('dev-1')
-      else internals.treeInApp.delete('dev-1')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
+      if (opts.armed ?? true) internals.inApp.treeInApp.add('dev-1')
+      else internals.inApp.treeInApp.delete('dev-1')
       if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
       const sent: Array<{ type: string; requestId?: string; elements?: Array<{ label: string }>; interfaceTurn?: number; aspect?: number; message?: string }> = []
       const real = internals.sendMsg.bind(agent)
@@ -967,13 +966,13 @@ describe('IOSAgent', () => {
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
       const simctl = mockSimctl(true)
       const { agent, internals, read, close } = await setup({}, simctl)
-      ;(agent as unknown as { insertArmed: Set<string> }).insertArmed.add('dev-1')
+      ;(agent as unknown as { inApp: { insertArmed: Set<string> } }).inApp.insertArmed.add('dev-1')
       vi.mocked(simctl.launchApp).mockResolvedValue(41)
-      const launched = (agent as unknown as { insertHooked: Map<string, unknown> }).insertHooked
+      const launched = (agent as unknown as { inApp: { insertHooked: Map<string, unknown> } }).inApp.insertHooked
       internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: 'l-1', payload: { bundleId: 'com.app' } } as never)
       await vi.waitFor(() => expect(launched.has('dev-1')).toBe(true), { timeout: 2000 })
       await read()
-      internals.lastBundleIds.set('dev-1', 'com.other')
+      internals.app.lastBundleIds.set('dev-1', 'com.other')
       await read()
       expect(tree.mock.calls.map((c) => c[2])).toEqual([41, undefined])
       close()
@@ -999,7 +998,7 @@ describe('IOSAgent', () => {
       expect(runner).toHaveBeenCalledTimes(3)
       expect(wait.map((w) => w.bundle)).toEqual(['com.app'])
       wait[0]!.end('answered')
-      await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(false))
+      await vi.waitFor(() => expect(internals.inApp.treeSilent.has('dev-1')).toBe(false))
       expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
       expect(runner).toHaveBeenCalledTimes(3)
       close()
@@ -1016,7 +1015,7 @@ describe('IOSAgent', () => {
       await read()
       wait[0]!.end('expired')
       await vi.waitFor(() => expect(isAway).toHaveBeenCalled())
-      await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(!away))
+      await vi.waitFor(() => expect(internals.inApp.treeSilent.has('dev-1')).toBe(!away))
       await read()
       expect(tree).toHaveBeenCalledTimes(asked)
       close()
@@ -1027,14 +1026,27 @@ describe('IOSAgent', () => {
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
       const { internals, read, close } = await setup()
       await read()
-      internals.lastBundleIds.set('dev-1', 'com.other')
+      internals.app.lastBundleIds.set('dev-1', 'com.other')
       await read()
       expect(tree).toHaveBeenCalledTimes(2)
       expect(wait.map((w) => [w.bundle, w.signal.aborted])).toEqual([['com.app', true], ['com.other', false]])
       // The first app's wait ending now says nothing about the second.
       wait[0]!.end('answered')
       await new Promise((r) => setImmediate(r))
-      expect(internals.treeSilent.get('dev-1')?.bundle).toBe('com.other')
+      expect(internals.inApp.treeSilent.get('dev-1')?.bundle).toBe('com.other')
+      close()
+    })
+
+    it('waits once for an app that two reads in flight found silent', async () => {
+      const wait = waits()
+      const silents: Array<(r: { kind: 'silent' }) => void> = []
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(() => new Promise((r) => { silents.push(r) }))
+      const { read, close } = await setup()
+      const reads = [read(), read()]
+      await vi.waitFor(() => expect(tree).toHaveBeenCalledTimes(2))
+      for (const silent of silents) silent({ kind: 'silent' })
+      await Promise.all(reads)
+      expect(wait.map((w) => w.signal.aborted)).toEqual([false])
       close()
     })
 
@@ -1045,7 +1057,7 @@ describe('IOSAgent', () => {
       const comeBack = async (i: number) => {
         await read()
         wait[i]!.end('answered')
-        await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(false))
+        await vi.waitFor(() => expect(internals.inApp.treeSilent.has('dev-1')).toBe(false))
       }
       await comeBack(0)
       await comeBack(1)
@@ -1066,7 +1078,7 @@ describe('IOSAgent', () => {
       const wait = waits()
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
       const { agent, internals, read, close } = await setup()
-      const counts = internals as unknown as { treeComebacks: Map<string, { bundle: string; count: number }> }
+      const counts = internals.inApp as unknown as { treeComebacks: Map<string, { bundle: string; count: number }> }
       counts.treeComebacks.set('dev-1', { bundle: 'com.app', count: 2 })
       // Asked before the silence, and answered after it.
       let late = (_: unknown) => {}
@@ -1093,18 +1105,18 @@ describe('IOSAgent', () => {
       silent({ kind: 'silent' })
       await new Promise((r) => setImmediate(r))
       expect(wait).toEqual([])
-      expect(internals.treeSilent.has('dev-1')).toBe(false)
+      expect(internals.inApp.treeSilent.has('dev-1')).toBe(false)
     })
 
     it('ends the wait at a launch, and when the agent disconnects', async () => {
       const wait = waits()
       vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
       const { internals, read, close } = await setup()
-      const resets = internals as unknown as { resetTreeSilences(id: string): void }
+      const resets = internals.inApp as unknown as { resetTreeSilences(id: string): void }
       await read()
       resets.resetTreeSilences('dev-1')   // what a launch, an install and a boot call
       expect(wait[0]!.signal.aborted).toBe(true)
-      expect(internals.treeSilent.has('dev-1')).toBe(false)
+      expect(internals.inApp.treeSilent.has('dev-1')).toBe(false)
       await read()
       expect(wait[1]!.signal.aborted).toBe(false)
       close()
@@ -1113,13 +1125,13 @@ describe('IOSAgent', () => {
 
     it('does not count a silence from a request asked before the app was launched again', async () => {
       const { internals, read, close } = await setup()
-      const resets = internals as unknown as { resetTreeSilences(id: string): void }
+      const resets = internals.inApp as unknown as { resetTreeSilences(id: string): void }
       vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
         resets.resetTreeSilences('dev-1')   // a launch while this request waited
         return { kind: 'silent' }
       })
       await read()
-      expect(internals.treeSilent.has('dev-1')).toBe(false)
+      expect(internals.inApp.treeSilent.has('dev-1')).toBe(false)
       close()
     })
 
@@ -1168,22 +1180,20 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-reach', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
       await waitForType(browser, 'device:ready')
       const internals = agent as unknown as {
-        lastBundleIds: Map<string, string>
+        app: { lastBundleIds: Map<string, string> }
         multiPanelDevices: Set<string>
-        treeInApp: Set<string>
-        reachInApp: Set<string>
-        treeSilent: Map<string, { bundle: string; wait: AbortController }>
+        inApp: { treeInApp: Set<string>; reachInApp: Set<string>; treeSilent: Map<string, { bundle: string; wait: AbortController }> }
         deviceStates: Map<string, { bootSeq: number }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; targets?: unknown }): void
         sendMsg(msg: { type: string }): void
       }
-      internals.lastBundleIds.set('dev-1', 'com.app')
-      if (opts.armed ?? true) internals.treeInApp.add('dev-1')
-      else internals.treeInApp.delete('dev-1')
-      if (opts.reach ?? true) internals.reachInApp.add('dev-1')
-      else internals.reachInApp.delete('dev-1')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
+      if (opts.armed ?? true) internals.inApp.treeInApp.add('dev-1')
+      else internals.inApp.treeInApp.delete('dev-1')
+      if (opts.reach ?? true) internals.inApp.reachInApp.add('dev-1')
+      else internals.inApp.reachInApp.delete('dev-1')
       if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
-      if (opts.silent) internals.treeSilent.set('dev-1', { bundle: 'com.app', wait: new AbortController() })
+      if (opts.silent) internals.inApp.treeSilent.set('dev-1', { bundle: 'com.app', wait: new AbortController() })
       const sent: Array<{ type: string; requestId?: string; results?: unknown[] }> = []
       const real = internals.sendMsg.bind(agent)
       internals.sendMsg = (msg) => { sent.push(msg as never); real(msg as never) }
@@ -1239,7 +1249,7 @@ describe('IOSAgent', () => {
       const { internals, runner, reach, close } = await setup()
       expect(await reach([T('a'), T('b')])).toEqual([{ state: 'occluded', by: 'runner:a' }, { state: 'occluded', by: 'runner:b' }])
       expect(runner).toHaveBeenCalledTimes(1)
-      expect(internals.treeSilent.has('dev-1')).toBe(false)
+      expect(internals.inApp.treeSilent.has('dev-1')).toBe(false)
       close()
     })
 
@@ -1282,7 +1292,7 @@ describe('IOSAgent', () => {
     it('forgets at a boot that the app answered reach: the injected library is the boot\'s', async () => {
       const { agent, internals, close } = await setup()
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-reboot', payload: { deviceId: 'dev-1' } } as never)
-      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(false), { timeout: 3000 })
+      await vi.waitFor(() => expect(internals.inApp.reachInApp.has('dev-1')).toBe(false), { timeout: 3000 })
       close()
     })
 
@@ -1291,7 +1301,7 @@ describe('IOSAgent', () => {
       vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 0, aspect: 2 } as never)
       const { internals, close, agent } = await setup({ reach: false })
       internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-tree-1' })
-      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(true), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.inApp.reachInApp.has('dev-1')).toBe(true), { timeout: 2000 })
       close()
     })
 
@@ -1301,7 +1311,7 @@ describe('IOSAgent', () => {
       const { internals, close, agent } = await setup()
       internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-tree-1' })
       await vi.waitFor(() => expect(tree).toHaveBeenCalled(), { timeout: 2000 })
-      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.inApp.reachInApp.has('dev-1')).toBe(false), { timeout: 2000 })
       close()
     })
 
@@ -1321,9 +1331,9 @@ describe('IOSAgent', () => {
     afterEach(() => { vi.restoreAllMocks() })
 
     type Internals = {
-      lastBundleIds: Map<string, string>
+      app: { lastBundleIds: Map<string, string> }
       touchWatch: Map<string, unknown>
-      observeChains: Map<string, Promise<void>>
+      captures: { observeChains: Map<string, Promise<void>> }
       handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
       sendMsg(msg: { type: string }): void
     }
@@ -1354,7 +1364,7 @@ describe('IOSAgent', () => {
     it('answers a field read with the observer\'s field, for the app last installed or launched', async () => {
       const readField = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValue(answer({ identifier: 'form.email', placeholder: 'Email', frame: { x: 0, y: 0, width: 1, height: 1 }, type: 'text', value: '안녕' }))
       const { agent, browser, internals, sent } = await bootedAgent()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'ui:field:request', sessionId: agent.sessionId!, requestId: 'rq-f' })
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'ui:field:response')).toBe(true), { timeout: 2000 })
       expect(readField).toHaveBeenCalledWith('dev-1', 'com.app')
@@ -1474,7 +1484,7 @@ describe('IOSAgent', () => {
       expect(enable).toHaveBeenCalledWith('dev-1')
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       // Both observe messages reached the setting (each an `enable`: the boot's reason holds it on), and none restored.
       expect(enable).toHaveBeenCalledTimes(3)
       expect(restore).not.toHaveBeenCalled()
@@ -1572,11 +1582,11 @@ describe('IOSAgent', () => {
       const holds: Array<((stillDown: () => boolean) => Promise<unknown>) | undefined> = []
       state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: (hold?: (stillDown: () => boolean) => Promise<unknown>) => { holds.push(hold); return Promise.resolve(true) } } }) as object
       const touch = (type: string, requestId?: string) => internals.handleRelayMessage({ type: `input:touch:${type}`, sessionId: agent.sessionId!, requestId, payload: { x: 0.4, y: 0.5 } } as never)
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       touch('start'); touch('end', 'tap')
       touch('start'); touch('move'); touch('end', 'drag')
       touch('start'); touch('end', 'tap-after-drag')
-      internals.lastBundleIds.delete('dev-1')
+      internals.app.lastBundleIds.delete('dev-1')
       touch('start'); touch('end', 'no-app')
       expect(holds.map((h) => h !== undefined)).toEqual([true, false, true, false])
       const stillDown = () => true
@@ -1623,7 +1633,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       expect(watch).toHaveBeenLastCalledWith('dev-1', true)
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toBeDefined(), { timeout: 2000 })
@@ -1659,7 +1669,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toBeDefined(), { timeout: 2000 })
@@ -1693,7 +1703,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-l', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       clock = Date.now()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const down = clock
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'late' } as never)
@@ -1748,7 +1758,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-st', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       clock = Date.now()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
@@ -1788,7 +1798,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-ds', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       clock = Date.now()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const helper = MockTouchHelper.mock.results.at(-1)!.value as { touchStart: { mockImplementationOnce: (f: () => boolean) => void } }
       // The write takes 10 ms of the agent's time.
       helper.touchStart.mockImplementationOnce(() => { ahead += 10; return true })
@@ -1821,7 +1831,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -1860,7 +1870,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const downs: number[] = []
       for (const id of ['first', 'second', 'third']) {
         if (downs.length) await new Promise((r) => setTimeout(r, 5))
@@ -1895,7 +1905,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       const report = (seq: number, at: number, label: string) =>
         ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
@@ -1931,7 +1941,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
@@ -1968,7 +1978,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
@@ -2012,7 +2022,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
@@ -2049,7 +2059,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'only' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -2072,7 +2082,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       // Read once, found nothing, asleep before the next read.
@@ -2106,7 +2116,7 @@ describe('IOSAgent', () => {
       expect(enable).toHaveBeenCalledWith('dev-1')
       // Not a boot: no second ready.
       expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(readies)
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const before = internals.touchWatch.get('dev-1')
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: true } } as never)
       await vi.waitFor(() => expect(enable).toHaveBeenCalledTimes(2), { timeout: 2000 })
@@ -2143,7 +2153,7 @@ describe('IOSAgent', () => {
           send('device:boot', `rq-b${n}`, { deviceId: 'dev-1', touchObservations: true, ...(observed ? { observed: true } : {}) })
           await vi.waitFor(() => expect(booted.sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
         }
-        const settled = () => vi.waitFor(() => expect(booted.internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+        const settled = () => vi.waitFor(() => expect(booted.internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
         const install = async (id: string) => {
           send('app:install', id, { filePath: '/b.zip', bundleId: 'com.app' })
           await vi.waitFor(() => expect(booted.sent.some((m) => m.requestId === id && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
@@ -2395,7 +2405,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'i1', payload: { filePath: '/b.zip', bundleId: 'com.app' } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
       // The overtaking boot was warm (the device was running): it marked the runner it kept.
@@ -2443,7 +2453,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       // o1 was already writing when the boot came; o2 had not started, and starts nothing.
       expect(enable).toHaveBeenCalledTimes(1)
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
@@ -2474,7 +2484,7 @@ describe('IOSAgent', () => {
       const newer = internals.touchWatch.get('dev-1')
       expect(newer).toBeDefined()
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       expect(internals.touchWatch.get('dev-1')).toBe(newer)
       expect(internals.touchWatch.has('dev-1')).toBe(true)
       expect(stop.mock.calls.filter(([id]) => id === 'dev-1').length).toBe(0)
@@ -2492,7 +2502,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const report = (seq: number, at: number, moving: boolean): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving } })
       // The first gesture finds nothing at first and keeps asking; both reports arrive while it does, each at its own
       // gesture's moment, so whichever pairing runs first takes its own.
@@ -2522,7 +2532,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const down = (seq: number, at: number, tapCount: number): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false, tapCount } })
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       const t1 = Date.now()
@@ -2567,7 +2577,7 @@ describe('IOSAgent', () => {
       const boot = async (n: number) => {
         internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${n}`, payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
         await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
-        internals.lastBundleIds.set('dev-1', 'com.app')
+        internals.app.lastBundleIds.set('dev-1', 'com.app')
       }
       await boot(1)
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.9, y: 0.9 } } as never)
@@ -2606,7 +2616,7 @@ describe('IOSAgent', () => {
       const boot = async (n: number) => {
         internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${n}`, payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
         await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
-        internals.lastBundleIds.set('dev-1', 'com.app')
+        internals.app.lastBundleIds.set('dev-1', 'com.app')
       }
       await boot(1)
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.9, y: 0.9 } } as never)
@@ -2642,7 +2652,7 @@ describe('IOSAgent', () => {
       const boot = async (n: number) => {
         internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${n}`, payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
         await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
-        internals.lastBundleIds.set('dev-1', 'com.app')
+        internals.app.lastBundleIds.set('dev-1', 'com.app')
       }
       await boot(1)
       const t1 = Date.now()
@@ -2673,7 +2683,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       const t = Date.now()
       queue.push([{ seq: 7, at: t, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }], [{ seq: 7, at: t, bundle: 'com.app', end: true }])
@@ -2757,7 +2767,7 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       await vi.waitFor(() => expect(d.procs).toHaveLength(1))
       expect(d.factory).toHaveBeenCalledWith('dev-1')
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const gesture = async (id: string, bundle: string, window: string) => {
         internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
         d.emit(Date.now() + 5, bundle, window)
@@ -2788,7 +2798,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       for (const id of ['a1', 'a2', 'a3']) {
         internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.6 } } as never)
         d.emit(Date.now() + 5, 'com.apple.springboard', 'SBAlertItemWindow')
@@ -2812,7 +2822,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       // A swipe on the home screen whose log trails it by 400 ms, then an app tap 50 ms after its lift.
       const t0 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.8, y: 0.5 } } as never)
@@ -2855,7 +2865,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const gesture = async (id: string, window: string) => {
         internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
         d.emit(Date.now() + 2, 'com.apple.springboard', window)
@@ -2883,7 +2893,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       for (const [id, window] of [['f1', 'UIRemoteKeyboardWindow'], ['f2', 'SBHomeScreenWindow']] as const) {
         internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
         d.emit(Date.now() + 2, 'com.apple.springboard', window)
@@ -2905,7 +2915,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       // A touch whose own event never came (before the stream attached, say), then a pinch in the app.
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.3, y: 0.4 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
@@ -2929,7 +2939,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       const warned = () => warn.mock.calls.filter((c) => c.some((a) => String(a).includes('placed none of the last'))).length
       const gestures = async (n: number, window: string) => {
         for (let k = 0; k < n; k++) {
@@ -2959,7 +2969,7 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       // Twelve taps 120 ms apart; each one's line is stamped 5 ms after its down but delivered only after the burst.
       const downs: number[] = []
       for (let k = 0; k < 12; k++) {
@@ -3158,7 +3168,7 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(true)
       ;(simctl.keyboardLanguage as ReturnType<typeof vi.fn>).mockResolvedValue('ko_KR@sw=Korean;hw=Automatic')
       const { agent, browser, internals, sent } = await bootedAgent(simctl)
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'ui:field:request', sessionId: agent.sessionId!, requestId: 'rq-fl' })
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'ui:field:response')).toBe(true), { timeout: 2000 })
       expect(sent.find((m) => m.type === 'ui:field:response')).toMatchObject({
@@ -3174,7 +3184,7 @@ describe('IOSAgent', () => {
       const reached = { state: 'reachable', point: [0.1, 0.885], atCentre: false, frame: target.frame }
       const reach = vi.spyOn(XCUITreeReader.prototype, 'reach').mockResolvedValueOnce([reached] as never).mockRejectedValueOnce(new Error('gone\nstack'))
       const { agent, browser, internals, sent } = await bootedAgent()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'ui:reach:request', sessionId: agent.sessionId!, requestId: 'rq-r1', targets: [target] } as never)
       internals.handleRelayMessage({ type: 'ui:reach:request', sessionId: agent.sessionId!, requestId: 'rq-r2', targets: [target] } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'ui:reach:response')).toHaveLength(2), { timeout: 2000 })
@@ -3198,7 +3208,7 @@ describe('IOSAgent', () => {
     it('answers ui:keyboard:request from the observer, and unknown when it fails', async () => {
       const read = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValueOnce(answer({ reason: 'no-focus' })).mockRejectedValueOnce(new Error('gone'))
       const { agent, browser, internals, sent } = await bootedAgent()
-      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.app.lastBundleIds.set('dev-1', 'com.app')
       internals.handleRelayMessage({ type: 'ui:keyboard:request', sessionId: agent.sessionId!, requestId: 'rq-k1' })
       internals.handleRelayMessage({ type: 'ui:keyboard:request', sessionId: agent.sessionId!, requestId: 'rq-k2' })
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'ui:keyboard:response')).toHaveLength(2), { timeout: 2000 })
@@ -3282,7 +3292,7 @@ describe('IOSAgent', () => {
         const { simctl, calls } = heldResetSimctl()
         const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { calls.push('recycle') })
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
-        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        ;(agent as unknown as { captures: { runnerFromCapture: Set<string> } }).captures.runnerFromCapture.add('dev-1')
         calls.length = 0
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rc', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rc')).toBeDefined(), { timeout: 3000 })
@@ -3301,7 +3311,7 @@ describe('IOSAgent', () => {
         const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => new Promise<void>((r) => { calls.push('recycle'); release = r }))
         vi.mocked(simctl.setKeyboardLanguage).mockImplementation(async () => { calls.push('keyboard-set'); return true })
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
-        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        ;(agent as unknown as { captures: { runnerFromCapture: Set<string> } }).captures.runnerFromCapture.add('dev-1')
         calls.length = 0
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-q1', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(calls).toContain('recycle'), { timeout: 2000 })
@@ -4165,6 +4175,23 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-silent', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
       expect(String((await err).message)).toContain('not ready within 0.3s')
       expect(simctl.shutdown).toHaveBeenCalledWith('dev-1')
+      agent.disconnect()
+      browser.close()
+    })
+
+    // A device quit outside tapflow with no stream up keeps its last app, so a tree read during its next boot starts a
+    // runner, which boots a shut-down simulator.
+    it.each([[false], [true]])('with its helper refused, stops its runner and forgets its app only when it is shut down (was up: %s)', async (booted) => {
+      const { agent, browser, simctl } = await bootedDuo({ fatal: 'HIDVirtualEventService missing', booted, boot: false })
+      const inner = agent as unknown as { app: { markLaunched(u: string, b: string): void; current(u: string): string | undefined }; uiTreeReader: { stopIfDevice(u: string): void } }
+      inner.app.markLaunched('dev-1', 'com.example.app')
+      const stop = vi.spyOn(inner.uiTreeReader, 'stopIfDevice')
+      const err = waitForType(browser, 'device:boot-error')
+      browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-runner', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+      await err
+      expect(inner.app.current('dev-1')).toBe(booted ? 'com.example.app' : undefined)
+      if (booted) expect(stop).not.toHaveBeenCalled()
+      else expect(stop.mock.invocationCallOrder[0]).toBeLessThan((simctl.shutdown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!)
       agent.disconnect()
       browser.close()
     })
@@ -5123,8 +5150,8 @@ describe('IOSAgent', () => {
         // A clock a sleep moves, and a field that shows the paste once a key was sent: the ⌘V path confirms at once.
         const c = { t: 0 }
         const s = await bootedSession(mockSimctl(true), { pasteTiming: { now: () => c.t, sleep: async (ms: number) => { c.t += ms } } })
-        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver }
-        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        const inner = s.agent as unknown as { app: { lastBundleIds: Map<string, string> }; appObserver: AppObserver }
+        inner.app.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
         vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => (s.th.sendKey.mock.calls.length > 0 && read.kind === 'answer'
           ? { ...read, field: { ...(read.field as object), value: 'pasted' } } : read))
         const insert = vi.spyOn(inner.appObserver, 'insert').mockResolvedValue(outcome)
@@ -5185,9 +5212,9 @@ describe('IOSAgent', () => {
         ['not launched on an armed device', undefined, true, 0, 1],
       ] as const)('a silent app, %s', async (_, hooked, started, inserts, pastes) => {
         const { browser, agent, th, insert } = await insertSession({ kind: 'silent' }, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { insertHooked: Map<string, { bundle: string; pid: number }>; appObserver: AppObserver }
-        if (hooked) inner.insertHooked.set('dev-1', { ...hooked })
-        else inner.insertHooked.delete('dev-1')
+        const inner = agent as unknown as { inApp: { insertHooked: Map<string, { bundle: string; pid: number }> }; appObserver: AppObserver }
+        if (hooked) inner.inApp.insertHooked.set('dev-1', { ...hooked })
+        else inner.inApp.insertHooked.delete('dev-1')
         const startedIn = vi.spyOn(inner.appObserver, 'startedIn').mockResolvedValue(started)
         // Inserted: done. Pasted: the app silent after it too is unanswered.
         const answered = waitForType(browser, inserts ? 'input:type-done' : 'input:type-error')
@@ -5203,13 +5230,13 @@ describe('IOSAgent', () => {
       // CodeRabbit (#1452): a boot a shutdown replaced while the observer was being prepared does not arm the device.
       it.each([[false, true], [true, false]])('a boot replaced during the prepare %s leaves the device armed %s', async (replaced, armed) => {
         const { browser, agent } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { insertArmed: Set<string>; appObserver: AppObserver; deviceStates: Map<string, { bootSeq: number }> }
+        const inner = agent as unknown as { inApp: { insertArmed: Set<string> }; appObserver: AppObserver; deviceStates: Map<string, { bootSeq: number }> }
         let release: (() => void) | undefined
         const prepare = vi.spyOn(inner.appObserver, 'prepare').mockImplementation(() => new Promise<void>((r) => { release = r }))
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-rb', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
         await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), { timeout: 3000 })
-        expect(inner.insertArmed.has('dev-1')).toBe(false)
+        expect(inner.inApp.insertArmed.has('dev-1')).toBe(false)
         // What a shutdown does to this boot: its count moves on, and the mark it cleared stays cleared.
         if (replaced) for (const s of inner.deviceStates.values()) s.bootSeq++
         // The boot's own outcome, by its request id, before the mark is read: an abandoned boot answers boot-error.
@@ -5221,7 +5248,7 @@ describe('IOSAgent', () => {
         })()
         release!()
         expect((await outcome).type).toBe(replaced ? 'device:boot-error' : 'device:ready')
-        expect(inner.insertArmed.has('dev-1')).toBe(armed)
+        expect(inner.inApp.insertArmed.has('dev-1')).toBe(armed)
         agent.disconnect()
         browser.close()
       })
@@ -5240,16 +5267,16 @@ describe('IOSAgent', () => {
 
       it('records the launched pid on an armed device, and nothing for a launch with no pid', async () => {
         const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { insertHooked: Map<string, unknown>; insertArmed: Set<string>; handleRelayMessage: (m: Record<string, unknown>) => void }
-        inner.insertArmed.add('dev-1')
+        const inner = agent as unknown as { inApp: { insertHooked: Map<string, unknown>; insertArmed: Set<string> }; handleRelayMessage: (m: Record<string, unknown>) => void }
+        inner.inApp.insertArmed.add('dev-1')
         const launch = (pid: number | null) => {
           vi.mocked(simctl.launchApp).mockResolvedValueOnce(pid)
           inner.handleRelayMessage({ type: 'app:launch', requestId: `rq-l${pid}`, sessionId: agent.sessionId, payload: { bundleId: 'dev.tapflow.sample' } })
         }
         launch(4242)
-        await vi.waitFor(() => expect(inner.insertHooked.get('dev-1')).toEqual({ bundle: 'dev.tapflow.sample', pid: 4242 }))
+        await vi.waitFor(() => expect(inner.inApp.insertHooked.get('dev-1')).toEqual({ bundle: 'dev.tapflow.sample', pid: 4242 }))
         launch(null)
-        await vi.waitFor(() => expect(inner.insertHooked.has('dev-1')).toBe(false))
+        await vi.waitFor(() => expect(inner.inApp.insertHooked.has('dev-1')).toBe(false))
         agent.disconnect()
         browser.close()
       })
@@ -5343,10 +5370,10 @@ describe('IOSAgent', () => {
       async function launchedSession(read: (t: number) => ObserverRead) {
         const { c, timing } = fakeTiming()
         const s = await bootedSession(mockSimctl(true), { pasteTiming: timing })
-        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver; insertArmed: Set<string> }
-        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        const inner = s.agent as unknown as { app: { lastBundleIds: Map<string, string> }; appObserver: AppObserver; inApp: { insertArmed: Set<string> } }
+        inner.app.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
         // The paste path, as on a device booted before the insert path (#1404): a silent app is pasted to, not asked to insert.
-        inner.insertArmed.clear()
+        inner.inApp.insertArmed.clear()
         const reads = vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => read(c.t))
         return { ...s, c, reads }
       }
@@ -8699,6 +8726,31 @@ describe('IOSAgent', () => {
       expect(helperPort).toBe(54321) // AudioCaptureStreamer.listen() mock
       expect(pids).toEqual([101, 102, 103]) // enumerateSimPids mock — whole-sim, not a single app
       agent.disconnect(); browser.close()
+    })
+
+    it('a device shutdown stops the audio streamer and its poll', async () => {
+      const setSpy = vi.spyOn(globalThis, 'setInterval')
+      const clearSpy = vi.spyOn(globalThis, 'clearInterval')
+      let session: Awaited<ReturnType<typeof bootSession>> | undefined
+      try {
+        session = await bootSession()
+        const { agent, browser } = session
+        const pollAt = () => setSpy.mock.calls.findIndex(([, ms]) => ms === 1500)
+        await vi.waitFor(() => expect(pollAt()).toBeGreaterThanOrEqual(0))
+        const poll = setSpy.mock.results[pollAt()].value as unknown
+        const instance = MockAudioStreamer.mock.results[0].value as { stop: ReturnType<typeof vi.fn> }
+        expect(instance.stop).not.toHaveBeenCalled()
+        expect(clearSpy).not.toHaveBeenCalledWith(poll)
+
+        browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-off', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+        await waitForType(browser, 'device:shutdown-done')
+        expect(instance.stop).toHaveBeenCalled()
+        expect(clearSpy).toHaveBeenCalledWith(poll)
+      } finally {
+        session?.agent.disconnect(); session?.browser.close()
+        setSpy.mockRestore()
+        clearSpy.mockRestore()
+      }
     })
 
     it('cleanup on disconnect stops the audio streamer', async () => {

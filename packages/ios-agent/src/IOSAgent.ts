@@ -49,11 +49,6 @@ class InputRejectedError extends PlatformError {}
  * type 15 s: the read (1.5 s), the focus wait (1 s, one more read) and this must fit. Given up on, the request is taken
  * back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
  */
-/** How long an app that let a tree request pass in silence is waited for before it is taken as one that never answers. */
-const TREE_ANSWER_EXPIRY_MS = 30_000
-/** Times in a row an app may answer the wait and then let the next read pass in silence, before it is taken as one whose
- *  screen always takes longer than a read waits. */
-const TREE_COMEBACKS = 3
 const INSERT_ANSWER_MS = 8_000
 /** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
  *  and an app launched without it is read by the tree runner, not refused. */
@@ -225,7 +220,10 @@ import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConf
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
 import { observerReachResults } from './observerReach.js'
-import { observerTreeElements, treeInAppSupported, turnOfOrientation } from './observerTree.js'
+import { AppUnderTest } from './AppUnderTest.js'
+import { CaptureRunners } from './CaptureRunners.js'
+import { InAppReader } from './InAppReader.js'
+import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRINGBOARD, springBoardSurface, type GestureSpan } from './touchLanding.js'
 import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
@@ -515,18 +513,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * around it.
    */
   private readonly ownedDevices = new Set<string>()
-  // Last app launched per device (deviceId → bundleId). The XCUITest tree backend
-  // queries by bundleId; kept outside DeviceState so it survives a relay reconnect
-  // (which clears deviceStates) while the app keeps running in the simulator.
-  private lastBundleIds = new Map<string, string>()
-  /** An app a paste waited for in vain and the observer has not answered for since (deviceId → bundleId): its next
-   *  pastes do not wait. An app launched before the observer was named, or with no library injected, never answers,
-   *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
-   *  answer, or the device going. */
-  private readonly pasteGaveUp = new Map<string, string>()
-  /** How many times each device's `pasteGaveUp` was cleared (an answer, a launch, an install, the device going), so a
-   *  paste still running when one happened does not set the marker again after it. Only compared, never reset. */
-  private readonly pasteGaveUpResets = new Map<string, number>()
+  // Kept across a relay reconnect, unlike `deviceStates`: the app goes on running in the simulator.
+  private readonly app = new AppUnderTest()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -567,35 +555,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
   private readonly appObserver: AppObserver
-  /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
-  private readonly insertArmed = new Set<string>()
-  /**
-   * The app per device that let a tree request (#1505) pass in silence: its trees come from the runner until it answers
-   * one (`AppObserver.awaitAnswer`, in the background), or it is launched or installed again, or the device boots again.
-   * A silent observer costs a read its whole deadline, so no read asks it meanwhile. An app that is only busy comes back
-   * by itself; one that never answers (an app under Rosetta, which never loads the observer) stays here, given up on
-   * after `TREE_ANSWER_EXPIRY_MS`, and costs one deadline a launch. Two silences used to end it for good, and on iOS
-   * 27.0 a launch alone made both: 56 of 60 flow runs read every tree from the runner (Mac mini, measured).
-   */
-  private readonly treeSilent = new Map<string, { bundle: string; wait: AbortController }>()
-  /** Waits the app answered since it last answered a read: an answer in the background says the app is alive, not that it
-   *  is fast enough for a read. */
-  private readonly treeComebacks = new Map<string, { bundle: string; count: number }>()
-  /** Moved by every reset of `treeSilent` (launch, install, boot, shutdown): a silence from a request asked before one
-   *  is not counted after it. */
-  private readonly treeSilenceResets = new Map<string, number>()
-  /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
-   *  checked on (`treeInAppSupported`). */
-  private readonly treeInApp = new Set<string>()
-  /**
-   * Devices whose app observer answers reach (#1505 PR C): one of its tree answers said so. Asked only of those, since
-   * an observer injected before it could is silent to a `reach:` request, and silence costs the deadline.
-   */
-  private readonly reachInApp = new Set<string>()
-  /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
-   *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
-   *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
-  private readonly insertHooked = new Map<string, { bundle: string; pid: number }>()
+  // What each device's app can be asked from inside it, one boot's worth: the tree, reach, and the launched pid.
+  private readonly inApp: InAppReader
   private readonly appAccessibility: AppAccessibility
   private readonly launchAccessibilityWaitMs: number
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
@@ -604,17 +565,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // Devices whose app reports each touch-down, while a person is recorded on a relay that keeps them (record-time
   // observation): the gestures sent there, newest last, and the reports not yet paired with one.
   private readonly touchWatch = new Map<string, TouchWatch>()
-  /** `capture:observe` changes per device, run in order (L6a). */
-  private readonly observeChains = new Map<string, Promise<void>>()
-  // Devices observed now (record-time observation on, by a boot or by `capture:observe`), and those whose observation has
-  // since ended: their tree runner may have started while observed, and is replaced before the next reinstall or data
-  // clear, which such a runner could not read past on iOS 27 (#1297). An `off` for a device not observed marks nothing,
-  // so a disarm that found nothing armed cannot make the next install wait.
-  private readonly observedNow = new Set<string>()
-  private readonly runnerFromCapture = new Set<string>()
-  // A replacement started and not yet answered, per device: a request that comes after it waits for it too, though the
-  // mark that started it is gone (an abandoned clear's preparation may have taken it; CodeRabbit, #1425).
-  private readonly runnerReplacing = new Map<string, Promise<void>>()
+  // Kept across a relay reconnect and a shutdown: see its comment.
+  private readonly captures = new CaptureRunners(this.uiTreeReader)
   private readonly runnerReplaceWaitMs: { reinstall: number; clear: number; clearBudget?: number }
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
@@ -702,6 +654,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       { appRunning: (udid, bundleId) => this.simctl.appRunning(udid, bundleId), appPid: (udid, bundleId) => this.simctl.appPid(udid, bundleId) },
       process.env.VITEST ? { root: path.join(tmpdir(), 'tapflow-test-observe') } : {},
     )
+    this.inApp = new InAppReader(this.appObserver)
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
     this.runnerReplaceWaitMs = options.runnerReplaceWaitMs ?? { reinstall: REINSTALL_RUNNER_WAIT_MS, clear: CLEAR_RUNNER_WAIT_MS }
@@ -1134,7 +1087,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // so a simulator that goes away while offline would otherwise keep its udid named there for the
     // rest of the Mac's uptime — and the next boot of that same device would come up offline with
     // nothing on screen saying why.
-    this.forgetInsert(state.deviceId)
+    this.inApp.forget(state.deviceId)
     void this.network.forget(state.deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a retired device:', (e as Error).message)
     })
@@ -1534,6 +1487,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // simulator that is gone — shut down outside tapflow (DeviceHub quitting takes every one), or about to be
       // — and kept, the boot waited out its respawn cooldown and started from the panel lit before.
       if (cold) this.stopGuest(deviceId)
+      // Left shown, the soft keyboard is hidden after a restart once it has ever been hidden (iOS 26.5): remembered as
+      // shown, the first press of the keyboard button asked to hide it, and nothing happened. A new simulator comes up
+      // with it shown until then, and there the first press changes nothing either way (measured with both). A device
+      // still up is taken down below, and forgotten there once it is: a shutdown that fails leaves the keyboard shown.
+      if (target.status !== 'booted') state.softKeyboardVisible = false
 
       if (fullErase) {
         // `simctl erase` only accepts a shut-down device, and a device is often already running —
@@ -1550,9 +1508,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // dashboard change that consumes the toggle after one use. The erase failing is what used
         // to stand between a stale toggle and a wiped device.
         // A runner still starting for this device would boot it back up mid-erase (`test-without-building` boots its
-        // destination), and one already serving would outlive the simulator it reads.
+        // destination), and one already serving would outlive the simulator it reads. The app is forgotten with it, as at
+        // a shutdown: a tree or a reach asked for until the next launch or install would start another.
+        this.app.forget(deviceId)
         this.uiTreeReader.stopIfDevice(deviceId)
         if (target.status !== 'shutdown') await this.simctl.shutdown(deviceId)
+        state.softKeyboardVisible = false // before the seq check: a newer boot may find the device up already
         // The shutdown is an await, so a newer boot for this device may have overtaken us while it
         // ran. Without this check the superseded boot goes on to erase a device the tester has
         // since re-picked with the toggle off — the exact wipe-with-no-click this issue is about.
@@ -1593,8 +1554,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (retier) {
           logger.info(`Service tier: restarting ${target.name} onto ${serviceTier!.name}`)
           // As for a Full reset: a runner starting for this device would boot it back up mid-change.
+          this.app.forget(deviceId)
           this.uiTreeReader.stopIfDevice(deviceId)
           await this.simctl.shutdown(deviceId)
+          state.softKeyboardVisible = false
           if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
           this.prepareTier(target, serviceTier)
         } else if (target.status === 'shutdown') {
@@ -1624,15 +1587,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // from a capture is replaced before this reset reinstalls under it (#1297, pre-PR review).
       // A warm boot that leaves observation off ends a capture as an `off` would — and may have overtaken that `off`,
       // which then marks nothing (CodeRabbit, #1425): marked here, before this boot's reset reinstalls.
-      if (!cold && !observed && this.observedNow.has(deviceId)) this.runnerFromCapture.add(deviceId)
-      if (runReset && !cold) await this.runnerForReinstall(deviceId, () => seq !== state.bootSeq, this.runnerReplaceWaitMs.reinstall)
+      if (!cold && !observed) this.captures.markEnded(deviceId)
+      if (runReset && !cold) await this.captures.freshRunner(deviceId, () => seq !== state.bootSeq, this.runnerReplaceWaitMs.reinstall)
       const runResetReport = runReset ? await this.resetForRun(deviceId, runReset, () => seq !== state.bootSeq) : undefined
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       // Arm the network injection while nothing is running on the device yet — dyld reads the
       // environment at process start, so anything launched before this is unhooked for its whole life.
       // Best-effort: the network toggle is opt-in and a device that cannot be armed says so through
       // `network:state.available`, which is a better answer than a boot that fails for it.
-      this.forgetInsert(deviceId)
+      this.inApp.forget(deviceId)
       const armed = await this.network.arm(deviceId).then(() => true, (e: unknown) => {
         logger.warn('could not arm the network injection:', (e as Error).message)
         return false
@@ -1646,9 +1609,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // A boot a shutdown or a newer boot replaced since the prepare must not turn anything on (correctness review),
       // the insert mark included: set before this check, a shutdown during the prepare would clear it and see it set again.
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
-      if (armed && prepared) this.insertArmed.add(deviceId)
-      if (armed && prepared && treeInAppSupported(target.osVersion)) this.treeInApp.add(deviceId)
-      else this.treeInApp.delete(deviceId)
+      if (armed && prepared) this.inApp.arm(deviceId)
+      this.inApp.allowTrees(deviceId, armed && prepared && treeInAppSupported(target.osVersion))
       // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
       // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`applyObservation`).
       // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
@@ -1658,11 +1620,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq, false, warmTree)) || seq !== state.bootSeq) {
         this.abandonBoot(state, seq, sessionId, requestId); return
       }
-      // A cold boot's runner is a new one (the shutdown or erase stopped the last): nothing left from a capture to replace.
-      // A warm one keeps its runner, and the mark with it.
-      if (cold) this.runnerFromCapture.delete(deviceId)
-      if (observed) this.observedNow.add(deviceId)
-      else this.observedNow.delete(deviceId)
+      this.captures.markBooted(deviceId, { cold, observed })
       // **Where it is held, before the first frame says so** (#910). The orientation is the device's, shared with
       // DeviceHub and every viewer, so it is read and reported as it is, and a reload or a second viewer joins it
       // there rather than turning it under the first. It is stood up only when there is nothing to report — no
@@ -1703,7 +1661,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!ready) {
           const reason = guest.unavailableReason() ?? `the input helper was not ready within ${this.helperBootReadyMs / 1000}s`
           this.stopGuest(deviceId)
-          if (cold) await this.simctl.shutdown(deviceId).catch(() => { /* reported below either way */ })
+          if (cold) {
+            // As at any shutdown: a tree read during this boot may have a runner starting, which would boot it again.
+            this.app.forget(deviceId)
+            this.uiTreeReader.stopIfDevice(deviceId)
+            await this.simctl.shutdown(deviceId).catch(() => { /* reported below either way */ })
+          }
           throw new PlatformError(`${bootedDevice.name} cannot be used on this Mac: ${reason}`)
         }
         // A run replays from the same orientation, as a single-panel device's does (the stand-up above); the Duo
@@ -1845,11 +1808,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * range on the home-screen taps a person made while the install ran (a Food Truck install took ~10 s; measured).
    */
   private observerRead(deviceId: string): Promise<ObserverRead> {
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
     const read = this.appObserver.read(deviceId, bundle ?? '')
     if (bundle) {
-      void read.then((r) => { if (r.kind === 'answer') this.resetPasteGaveUp(deviceId) }, () => undefined)
+      void read.then((r) => { if (r.kind === 'answer') this.app.markAnswered(deviceId) }, () => undefined)
     }
     return read
   }
@@ -1864,7 +1827,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number; span?: { paired?: boolean } }): Promise<void> {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     const until = this.touchClock() + TOUCH_REPORT_WAIT_MS
     for (;;) {
       // Taken before it is added: a concurrent pairing replaces nothing under it (the list is changed in place only).
@@ -1996,7 +1959,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private switchHold(state: DeviceState): LiftHold | undefined {
     const down = state.stillSince
-    const bundle = this.lastBundleIds.get(state.deviceId)
+    const bundle = this.app.current(state.deviceId)
     if (down == null || !bundle) return undefined
     return async (stillDown) => {
       if (await this.appObserver.awaitSwitch(state.deviceId, bundle, down, stillDown) === 'expired') {
@@ -2058,7 +2021,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         span.first = pick.line.at
         const bundle = await log.bundleOf(pick.line.image)
         if (!bundle) { this.missLanding(deviceId, watch); return }
-        const target = this.lastBundleIds.get(deviceId)
+        const target = this.app.current(deviceId)
         const surface = bundle === SPRINGBOARD ? springBoardSurface(pick.line.window) : null
         // Asked only where it decides something, and directly: a read through the observer can wait behind others.
         // As the app was when the touch was delivered, not when this asks: Home pressed meanwhile is not the alert's.
@@ -2191,24 +2154,24 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // The teardown below is a copy of that method's, and the copy is older than the network rule —
     // so a device shut down from the dashboard while offline kept its udid in the host filter for
     // the rest of the Mac's uptime, and its next boot came up with traffic dead and nothing on
-    // screen saying why. The two bodies have already diverged in another respect (this one does not
-    // stop the audio tap), which is why this is a call rather than a merge: unifying them changes
-    // audio teardown on a path nobody asked about.
-    this.forgetInsert(deviceId)
+    // screen saying why. The audio stop below was missing from the copy the same way. Calls rather
+    // than a merge: a shutdown forgets more about the device than a session's cleanup does.
+    this.inApp.forget(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a shut-down device:', (e as Error).message)
     })
     state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
     state.streamReader = null
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
+    // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
+    this.stopAudioCapture(state)
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
     state.booted = false
     state.streamWs?.close()
     state.streamWs = null
-    this.lastBundleIds.delete(deviceId)
-    this.resetPasteGaveUp(deviceId)
+    this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
@@ -2222,6 +2185,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     })
     try {
       await this.simctl.shutdown(deviceId)
+      state.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
       this.revertLean(deviceId)
       // **After the shutdown lands, not with the teardown above.** Everything before this point is
       // the session's state, which is correct to drop the moment a shutdown is asked for. Ownership
@@ -2754,13 +2718,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         throw new PlatformError('Cannot paste the text — no input channel to the device')
       }
     }
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle) {
       paste()
       await this.pasteTiming.sleep(PASTE_SETTLE_MS)
       return 'unchecked'
     }
-    const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
+    const attempt = this.app.startPaste(deviceId, bundle)
     const result = await pasteAndConfirm(
       {
         read: () => {
@@ -2770,14 +2734,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         },
         paste, ...this.pasteTiming,
       },
-      { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
+      { waitForApp: attempt.waitForApp, settleMs: PASTE_SETTLE_MS, text },
     )
     // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
     // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
     // read (a Capture field read) made while this paste ran, which found no marker yet to clear; a launch or install
     // meanwhile likewise started over, and is not undone by this older paste.
-    if (result.outcome === 'unanswered' && result.gaveUpWaiting
-      && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting) attempt.gaveUp()
     return result.outcome
   }
 
@@ -2789,7 +2752,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private async typeByInsert(state: DeviceState, text: string, replace: boolean): Promise<'typed' | ObserverRead | undefined> {
     const deviceId = state.deviceId
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle) return undefined
     let read = await this.observerRead(deviceId)
     // A field a tap just focused can take its focus a moment after the tap's ack: the UIKit sample's No menu field was
@@ -2810,9 +2773,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // forward meanwhile — CodeRabbit).
     if (read.kind === 'away') return read
     if (read.kind === 'silent') {
-      const hooked = this.insertHooked.get(deviceId)
-      const started = hooked?.bundle === bundle
-        && await this.appObserver.startedIn(deviceId, bundle, hooked.pid).catch(() => false)
+      const pid = this.inApp.launchedPid(deviceId, bundle)
+      const started = pid !== undefined && await this.appObserver.startedIn(deviceId, bundle, pid).catch(() => false)
       if (!started) return read
     }
     if (read.kind === 'answer' && !read.insert) return undefined
@@ -2832,27 +2794,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (outcome.result === 'refused') throw new InputRejectedError(INPUT_REJECTED)
     if (outcome.landed === 'unchanged' || outcome.landed === undefined) throw new PasteUnconfirmedError(INSERT_UNCHANGED)
     return 'typed'
-  }
-
-  /** A device shut down (by anyone) or booted again loses the launchd environment the arm set. */
-  private forgetInsert(deviceId: string): void {
-    this.insertArmed.delete(deviceId)
-    this.treeInApp.delete(deviceId)
-    this.reachInApp.delete(deviceId)
-    this.resetTreeSilences(deviceId)
-    this.insertHooked.delete(deviceId)
-  }
-
-  private resetTreeSilences(deviceId: string): void {
-    this.treeSilent.get(deviceId)?.wait.abort()
-    this.treeSilent.delete(deviceId)
-    this.treeComebacks.delete(deviceId)
-    this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
-  }
-
-  private resetPasteGaveUp(deviceId: string): void {
-    this.pasteGaveUpResets.set(deviceId, (this.pasteGaveUpResets.get(deviceId) ?? 0) + 1)
-    this.pasteGaveUp.delete(deviceId)
   }
 
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
@@ -2985,17 +2926,17 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
-    this.lastBundleIds.delete(deviceId)
-    this.resetPasteGaveUp(deviceId)
+    this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
     this.uiTreeReader.stopIfDevice(deviceId)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     if (this.endTouchWatch(deviceId)) void this.appObserver.stopTouches(deviceId).catch(() => {})
-    this.forgetInsert(deviceId)
+    this.inApp.forget(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
     })
+    state.softKeyboardVisible = false
     state.booted = false
     streamWs.close()
     if (state.streamWs === streamWs) state.streamWs = null
@@ -3064,8 +3005,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           this.installing.set(installState.deviceId, installingHere)
         }
         const install = () => this.installBuild(installState.deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes })
-        ;(this.reinstallWaits(installState.deviceId)
-          ? this.runnerForReinstall(installState.deviceId, staleFor(installState), this.runnerReplaceWaitMs.reinstall).then((fresh) => {
+        ;(this.captures.reinstallWaits(installState.deviceId)
+          ? this.captures.freshRunner(installState.deviceId, staleFor(installState), this.runnerReplaceWaitMs.reinstall).then((fresh) => {
             if (!fresh) throw new Error('The device was shut down or booted again while the install waited')
             return install()
           })
@@ -3081,9 +3022,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // A person may open the app from its home-screen icon rather than with Launch (measured, flow-runner
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
-              this.lastBundleIds.set(installState.deviceId, bundleId)
-              this.resetTreeSilences(installState.deviceId)
-              this.resetPasteGaveUp(installState.deviceId)
+              this.app.markInstalled(installState.deviceId, bundleId)
+              this.inApp.markInstalled(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
               await this.observeApp(installState.deviceId, bundleId)
@@ -3137,12 +3077,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // the launch failed. A null or unchanged pid means no new process, so nothing is owed.
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
-            this.lastBundleIds.set(launchState.deviceId, bundleId)
-            this.resetTreeSilences(launchState.deviceId)
-            if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
-              this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
-            } else this.insertHooked.delete(launchState.deviceId)
-            this.resetPasteGaveUp(launchState.deviceId)
+            this.app.markLaunched(launchState.deviceId, bundleId)
+            this.inApp.markLaunched(launchState.deviceId, bundleId, pid)
             if (
               this.relayFeatures.includes('app-logs') &&
               // A watched app's output comes from the watch, whichever way the app was opened.
@@ -3592,7 +3528,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           break
         }
         const clear = () => this.simctl.clearAppData(state.deviceId, bundleId)
-        ;(this.reinstallWaits(state.deviceId) ? this.clearAfterRunner(state, clear) : clear())
+        ;(this.captures.reinstallWaits(state.deviceId) ? this.clearAfterRunner(state, clear) : clear())
           .then(() => respond({ type: 'app:clear-state-done' }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -3870,28 +3806,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const seq = state.bootSeq
         const on = (msg.payload as { on?: unknown } | undefined)?.on === true
         const deviceId = state.deviceId
-        // One at a time per device, in arrival order: an `off` right after an `on` must not finish first and leave the
-        // later-finishing `on` to turn it all back on (each writes app accessibility, up to 5 s; pre-PR review).
-        let wasObserved = false
-        const next = (this.observeChains.get(deviceId) ?? Promise.resolve())
-          .then(() => { wasObserved = this.observedNow.has(deviceId) })
-          .then(() => this.applyObservation(deviceId, on, true, () => seq !== state.bootSeq, true))
-          // A capture's end marks the tree runner for replacing before the next reinstall or data clear (#1297); a
-          // capture starting again unmarks it. Not when stale: the newer boot set the device and its runner.
-          .then((applied) => {
-            // `applied` can be true for an off overtaken in its last write (the touch watch's): checked here too.
-            if (!applied || seq !== state.bootSeq) return
-            if (on) {
-              this.observedNow.add(deviceId)
-              this.runnerFromCapture.delete(deviceId)
-            } else {
-              this.observedNow.delete(deviceId)
-              if (wasObserved) this.runnerFromCapture.add(deviceId)
-            }
-          })
-          .then(() => undefined, (e: unknown) => logger.warn('could not change touch observation:', (e as Error).message))
-        this.observeChains.set(deviceId, next)
-        void next.finally(() => { if (this.observeChains.get(deviceId) === next) this.observeChains.delete(deviceId) })
+        const isStale = () => seq !== state.bootSeq
+        this.captures.change(deviceId, on, isStale, () => this.applyObservation(deviceId, on, true, isStale, true))
         break
       }
       case 'device:run-reset': {
@@ -3972,48 +3888,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  /** Whether `runnerForReinstall` has anything to wait for: otherwise an install starts at once, as it always did. */
-  private reinstallWaits(deviceId: string): boolean {
-    return this.runnerFromCapture.has(deviceId) || this.observeChains.has(deviceId) || this.runnerReplacing.has(deviceId)
-  }
-
-  /**
-   * Before a reinstall or a data clear of an app on `deviceId`: a tree runner that served a capture now ended is
-   * replaced, and this waits up to `waitMs` for the new one to answer (#1297). On iOS 27 such a runner could not read
-   * the app past that reinstall (5/5 "not readable yet"); a plain relaunch it still read, so a launch does not come here.
-   * Paid here rather than at the capture's end, where a flow's 10 s steps right after could not wait out a new runner's
-   * start (10–21 s measured). The wait is capped for the request's own deadline (a data clear's clients give it 30 s):
-   * past it the work goes ahead with the new runner still starting, which reads a reinstalled app as any new one does.
-   * The device's capture changes are awaited first: the relay acknowledges one before this agent has applied it. A
-   * device shut down or booted again meanwhile is left alone: starting a runner would power a shut-down one back up.
-   * Resolves `false` then, and the caller refuses its work rather than doing it to the newer device life.
-   */
-  private async runnerForReinstall(deviceId: string, isStale: () => boolean, waitMs: number): Promise<boolean> {
-    await this.observeChains.get(deviceId)?.catch(() => undefined)
-    // Stale: the mark stays for what comes after (a warm boot keeps the runner, a cold one clears the mark itself), and
-    // the caller does not do its work: it belongs to a device life that has ended (CodeRabbit, #1425).
-    if (isStale()) return false
-    let replaced = this.runnerReplacing.get(deviceId)
-    if (this.runnerFromCapture.delete(deviceId)) {
-      const started: Promise<void> = this.uiTreeReader.recycle(deviceId).catch((e: unknown) => {
-        // Best-effort: the reinstall goes ahead, and a read that cannot reach the app says so as it always has.
-        logger.warn('could not replace the tree runner left from a capture:', (e as Error).message)
-      }).finally(() => { if (this.runnerReplacing.get(deviceId) === started) this.runnerReplacing.delete(deviceId) })
-      this.runnerReplacing.set(deviceId, started)
-      replaced = started
-    }
-    if (!replaced) return true
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([replaced, new Promise<void>((r) => { timer = setTimeout(r, waitMs) })])
-    clearTimeout(timer)
-    return !isStale()
-  }
-
-  /** A data clear behind `runnerForReinstall`, inside a budget its clients still wait for: past it, refused, not run late. */
+  /** A data clear behind `CaptureRunners.freshRunner`, inside a budget its clients still wait for: past it, refused,
+   *  not run late. */
   private async clearAfterRunner(state: DeviceState, clear: () => Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), this.runnerReplaceWaitMs.clearBudget ?? CLEAR_PREP_BUDGET_MS) })
-    const fresh = await Promise.race([this.runnerForReinstall(state.deviceId, staleFor(state), this.runnerReplaceWaitMs.clear), late])
+    const fresh = await Promise.race([this.captures.freshRunner(state.deviceId, staleFor(state), this.runnerReplaceWaitMs.clear), late])
     clearTimeout(timer)
     if (fresh === 'late') throw new Error('The device took too long to finish its capture change; the data was not cleared')
     if (!fresh) throw new Error('The device was shut down or booted again while the clear waited')
@@ -4035,7 +3915,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const isStale = () => seq !== state.bootSeq || this.deviceStates.get(sessionId) !== state
     // Inside the replay queue, not before it: a keyboard set for a later replay must not get ahead of this reset.
     return this.replayPrep(deviceId, async (): Promise<DeviceRunResetReplyBody> => {
-      if (!(await this.runnerForReinstall(deviceId, isStale, this.runnerReplaceWaitMs.reinstall))) {
+      if (!(await this.captures.freshRunner(deviceId, isStale, this.runnerReplaceWaitMs.reinstall))) {
         return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
       }
       try {
@@ -4087,17 +3967,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * the app's turn there is unmeasured (#1116), so it gets the absent value every client already handles.
    */
   private async readUITreeWithTurn(state: DeviceState): Promise<{ elements: UIElement[]; interfaceTurn?: 0 | 90 | 180 | 270; aspect?: number }> {
-    const bundleId = this.lastBundleIds.get(state.deviceId)
+    const bundleId = this.app.current(state.deviceId)
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
     if (!this.multiPanelDevices.has(state.deviceId)) {
       const stale = staleFor(state)
-      const fromApp = await this.readTreeInApp(state.deviceId, bundleId)
+      const fromApp = await this.inApp.readTree(state.deviceId, bundleId)
       if (fromApp) return fromApp
       // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
       // `test-without-building` would boot the device again.
-      if (stale()) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
+      // The app is forgotten by a boot that takes the device down after this read began, which `stale` does not see.
+      if (stale() || !this.app.current(state.deviceId)) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
     }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
@@ -4108,7 +3989,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /**
    * Where touches meant for `targets` land (#1125), for the app the tree is read for: the last launched or installed
-   * (`lastBundleIds`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
+   * (`AppUnderTest`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
    * answers and whose observer answers reach: it gives the runner's answer where it can be sure of it — reachable,
    * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
    * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
@@ -4118,16 +3999,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
     const deviceId = state.deviceId
-    const bundleId = this.lastBundleIds.get(deviceId) ?? ''
-    const inApp = bundleId !== '' && targets.length > 0 && this.treeInApp.has(deviceId) && this.reachInApp.has(deviceId)
-      && !this.multiPanelDevices.has(deviceId) && this.treeSilent.get(deviceId)?.bundle !== bundleId
+    const bundleId = this.app.current(deviceId) ?? ''
+    const inApp = bundleId !== '' && targets.length > 0 && !this.multiPanelDevices.has(deviceId)
+      && this.inApp.answersReach(deviceId, bundleId)
     if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
     const stale = staleFor(state)
     const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
     // A runner started now would boot the device again (`test-without-building`), as for a tree read.
-    if (stale()) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
-    // A silence costs the read its deadline before the runner is asked: not again until a tree answer says reach again.
-    if (read.kind === 'silent') this.reachInApp.delete(deviceId)
+    if (stale() || !this.app.current(deviceId)) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
+    if (read.kind === 'silent') this.inApp.markReachSilent(deviceId)
     const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
     const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))
     if (left.length === 0) return fromApp as ReachResult[]
@@ -4135,67 +4015,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const out = fromApp.slice()
     left.forEach((i, n) => { out[i] = fromRunner[n] ?? { state: 'unknown', reason: 'the tree runner answered for other elements' } })
     return out as ReachResult[]
-  }
-
-  /** Ask the app no more until it answers: see `treeSilent`. */
-  private awaitTreeAnswer(deviceId: string, bundleId: string): void {
-    const now = this.treeSilent.get(deviceId)
-    if (now?.bundle === bundleId) return   // another read's silence got here first
-    now?.wait.abort()
-    const entry = { bundle: bundleId, wait: new AbortController() }
-    this.treeSilent.set(deviceId, entry)
-    const back = this.treeComebacks.get(deviceId)
-    if (back?.bundle === bundleId && back.count >= TREE_COMEBACKS) {
-      logger.info(`${bundleId} answers tree requests too late to be read inside it: its trees come from the tree runner until it is launched again`)
-      return
-    }
-    void this.appObserver.awaitAnswer(deviceId, bundleId, entry.wait.signal, TREE_ANSWER_EXPIRY_MS)
-      .then(async (end) => {
-        // Behind the home screen it could not answer, which says nothing of whether it can.
-        const again = end === 'answered' || (end === 'expired' && await this.appObserver.isAway(deviceId, bundleId).catch(() => false))
-        if (this.treeSilent.get(deviceId) !== entry) return
-        if (end === 'answered') {
-          // Counted from the map as it is now: a read asked before the silence may have been answered since.
-          const at = this.treeComebacks.get(deviceId)
-          this.treeComebacks.set(deviceId, { bundle: bundleId, count: (at?.bundle === bundleId ? at.count : 0) + 1 })
-        }
-        if (again) this.treeSilent.delete(deviceId)
-        else logger.info(`${bundleId} did not answer a tree request in ${TREE_ANSWER_EXPIRY_MS / 1000} s: its trees come from the tree runner until it is launched again`)
-      })
-      .catch((e: unknown) => logger.error('waiting for the app\'s tree failed:', e))
-  }
-
-  /**
-   * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
-   * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
-   * maps it to the runner's elements. The runner reads whatever this cannot answer exactly as it would:
-   * - **the app says so**: not active (a system alert over it, Control Center — SpringBoard draws those, and the
-   *   runner's read is what lists the alert), no snapshot (app accessibility was off when the process started), content
-   *   in another process (a web view's page), or more nodes than a screen holds;
-   * - **a turned interface**: where an accessibility frame lands in a landscape app is not measured against the runner;
-   * - **an iOS version the mapping was not checked on** (`treeInAppSupported`);
-   * - **an observer not armed at this boot**, or one that let a request pass in silence, until it answers (`treeSilent`);
-   * - **away**: the app is not in front, and the runner's read is what says "not readable yet".
-   */
-  private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
-    if (!this.treeInApp.has(deviceId) || this.treeSilent.get(deviceId)?.bundle === bundleId) return undefined
-    const resets = this.treeSilenceResets.get(deviceId) ?? 0
-    const launched = this.insertHooked.get(deviceId)
-    const read = await this.appObserver.tree(deviceId, bundleId, launched?.bundle === bundleId ? launched.pid : undefined)
-      .catch(() => ({ kind: 'unanswered' as const }))
-    if (read.kind === 'silent') {
-      if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
-      this.awaitTreeAnswer(deviceId, bundleId)
-      return undefined
-    }
-    if (read.kind !== 'unanswered') this.treeComebacks.delete(deviceId)
-    if (read.kind !== 'answer') return undefined
-    // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
-    if (read.reach) this.reachInApp.add(deviceId)
-    else this.reachInApp.delete(deviceId)
-    if (turnOfOrientation(read.orientation) !== 0) return undefined
-    const tree = observerTreeElements(read.nodes)
-    return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined
   }
 
   /**

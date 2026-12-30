@@ -78,11 +78,17 @@ describe('EmulatorLauncher.launch', () => {
   beforeEach(() => {
     vi.mocked(spawn).mockClear()
     vi.mocked(execFile).mockImplementation(((
-      _cmd: string,
+      cmd: string,
       _args: string[],
-      cb: (err: Error | null, res: { stdout: string }) => void,
+      optsOrCb: unknown,
+      maybeCb?: (err: Error | null, res: { stdout: string }) => void,
     ) => {
-      cb(null, { stdout: 'List of devices attached\n' })
+      const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (err: Error | null, res: { stdout: string }) => void
+      if (cmd === 'pgrep') {
+        cb(new Error('no match'), { stdout: '' })
+      } else {
+        cb(null, { stdout: 'List of devices attached\n' })
+      }
       return {} as never
     }) as never)
   })
@@ -181,20 +187,24 @@ describe('EmulatorLauncher.launch', () => {
 
   it('keeps polling after a lock-loss exit while a surviving emulator is still offline', async () => {
     vi.useFakeTimers()
+    vi.mocked(spawnSync).mockClear()
     const proc = new EventEmitter() as EventEmitter & { unref: () => void }
     proc.unref = vi.fn()
     vi.mocked(spawn).mockReturnValueOnce(proc as never)
-    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '4321\n', error: undefined } as never)
     let devicesCalls = 0
     vi.mocked(execFile).mockImplementation(((
-      _cmd: string,
+      cmd: string,
       args: string[],
-      cb: (err: Error | null, res: { stdout: string }) => void,
+      optsOrCb: unknown,
+      maybeCb?: (err: Error | null, res: { stdout: string }) => void,
     ) => {
-      if (args[0] === 'devices') {
+      const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (err: Error | null, res: { stdout: string }) => void
+      if (cmd === 'pgrep') {
+        cb(null, { stdout: '4321\n' })
+      } else if (args[0] === 'devices') {
         devicesCalls += 1
         cb(null, {
-          stdout: devicesCalls === 1
+          stdout: devicesCalls <= 2
             ? 'List of devices attached\nemulator-5554\toffline\n'
             : 'List of devices attached\nemulator-5554\tdevice\n',
         })
@@ -211,10 +221,12 @@ describe('EmulatorLauncher.launch', () => {
 
       const pending = launcher.findSerial('Pixel', 30_000)
       await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(2_000)
       await expect(pending).resolves.toBe('emulator-5554')
-      expect(devicesCalls).toBe(2)
+      expect(devicesCalls).toBe(3)
+      expect(vi.mocked(execFile).mock.calls.some(([cmd]) => cmd === 'pgrep')).toBe(true)
+      expect(vi.mocked(spawnSync)).not.toHaveBeenCalled()
     } finally {
-      vi.mocked(spawnSync).mockReturnValue({ status: 1, stdout: '', error: undefined } as never)
       vi.mocked(execFile).mockReset()
       vi.useRealTimers()
     }
@@ -289,11 +301,15 @@ describe('EmulatorLauncher.launch', () => {
     const a = makeProc('ERROR | A failed')
     makeProc('INFO | B running')
     vi.mocked(execFile).mockImplementation(((
-      _cmd: string,
+      cmd: string,
       args: string[],
-      cb: (err: Error | null, res: { stdout: string }) => void,
+      optsOrCb: unknown,
+      maybeCb?: (err: Error | null, res: { stdout: string }) => void,
     ) => {
-      if (args[0] === 'devices') {
+      const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (err: Error | null, res: { stdout: string }) => void
+      if (cmd === 'pgrep') {
+        cb(new Error('no match'), { stdout: '' })
+      } else if (args[0] === 'devices') {
         cb(null, { stdout: 'List of devices attached\nemulator-5556\tdevice\n' })
       } else {
         cb(null, { stdout: 'B\n' })

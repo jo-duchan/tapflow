@@ -187,6 +187,23 @@ export class EmulatorLauncher {
     return null
   }
 
+  private async isEmulatorRunning(avdName: string): Promise<boolean> {
+    if (avdName.includes('\0')) return false
+    const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    try {
+      const { stdout } = await execFileAsync(
+        'pgrep',
+        ['-f', `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`],
+        { timeout: 2_000 },
+      )
+      const pid = parseInt(stdout.trim().split('\n')[0] ?? '', 10)
+      return Number.isInteger(pid) && pid > 0
+    } catch {
+      // Exit 1 (no match), timeout, or pgrep unavailable.
+      return false
+    }
+  }
+
   private readLastLogLines(logPath: string): string[] {
     try {
       return readFileSync(logPath, 'utf8')
@@ -214,7 +231,7 @@ export class EmulatorLauncher {
         if (launch?.error) break
         // A second launch losing the AVD lock exits while the surviving emulator may still
         // be offline in adb; keep polling within the deadline as long as a qemu process holds it.
-        if (launch?.exit && probeEmulator(avdName).state !== 'running') break
+        if (launch?.exit && !(await this.isEmulatorRunning(avdName))) break
 
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
