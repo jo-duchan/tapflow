@@ -1147,6 +1147,8 @@ that dispatches HID events on virtual services it registers. Its stdin protocol 
 Both panels report powered on, and the host cannot tell from the angle it sent which one SpringBoard lit.
 `PanelState` reads `devicectl device info displays` (the `active` panel), and that reading decides where
 touches go, which panel is captured and which frame is drawn.
+`FoldableDevices` holds what a multi-panel device has while it is up (its helper, its panels, the poll, the fold in flight)
+across relay reconnects, and says what changed; the agent sends it to the sessions on that device.
 
 - **A fold takes 4–6 s to light its panel**, so `setPosture` waits up to `FOLD_SETTLE_MS` (10 s). The
   sweep ending is not the fold landing.
