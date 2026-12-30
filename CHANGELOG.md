@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A failed MCP `run_flow` returns the UI tree and app logs from the moment of failure,** in `failureContext`, bounded so the answer stays small: at most 150 elements and the newest 100 log lines (16,384 characters), with truncation said out loud and secure field labels withheld. A failed `capture_flow` Verify and a failed element `tap` carry the same. Update the relay and the MCP server together: the relay now streams the app's logs to an MCP holder as it does to a person, and with an older relay the logs say unavailable ([#1599](https://github.com/jo-duchan/tapflow/issues/1599)).
+
 ### Fixed
 
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.

@@ -2114,7 +2114,7 @@ export class RelayServer {
         if (msg.watchId !== undefined) {
           const session = this.sessions.get(msg.sessionId)
           const watch = this.appLogWatches.get(msg.sessionId)
-          if (session?.agentSocket !== ws || watch?.watchId !== msg.watchId || isAiClientKind(session.holderKind)) break
+          if (session?.agentSocket !== ws || watch?.watchId !== msg.watchId || session.holderKind === 'flow-runner') break
           const browserSocket = session.browserSocket
           if (browserSocket?.readyState !== WebSocket.OPEN) break
           // A run boundary is tens of bytes and never dropped: losing an `exited` would join two runs into one.
@@ -4237,16 +4237,17 @@ export class RelayServer {
 
   /**
    * Starts, moves or ends the session's app log watch to match what is installed and who holds the device. Watched
-   * only for a person: an MCP or flow-runner holder gets no watch, so a CI session streams nothing and an AI client
-   * borrowing someone's device is not sent their app's output. The agent keeps the watch itself across boots,
+   * for a person and for an MCP holder, whose failed flow results quote the app output around the failure (#1599);
+   * a flow-runner holder gets no watch, so a CI session streams nothing. The agent keeps the watch itself across boots,
    * installs and run resets; `resend` sends it again unchanged for an agent that may have restarted.
    * `bundleId` names the app an install or a Launch chose; nothing else changes which app is watched.
    */
   private syncAppLogWatch(session: Session, options: { resend?: boolean; bundleId?: string } = {}): void {
     const current = this.appLogWatches.get(session.id)
     let bundleId: string | null = null
-    // A person holds it: no holder (one who left, before an install they started finished) is nobody to watch for.
-    if (hasCapability(session.agentCapabilities, 'app-log-watch') && session.holderKind !== null && !isAiClientKind(session.holderKind)) {
+    // A person or an MCP client holds it: no holder (one who left, before an install they started finished) is
+    // nobody to watch for, and a flow runner is not sent output it never reads.
+    if (hasCapability(session.agentCapabilities, 'app-log-watch') && session.holderKind !== null && session.holderKind !== 'flow-runner') {
       // The app an install or a launch names, else the one already watched, else the one installed. Only those two choose
       // the app: a re-join or a ready keeps it, and a cold boot clearing the install record is no reason to end it.
       bundleId = options.bundleId ?? current?.bundleId ?? this.bundleOfBuild(session.installed) ?? null

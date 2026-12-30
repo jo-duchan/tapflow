@@ -377,6 +377,27 @@ describe('TapflowClient', () => {
     })
   })
 
+  // #1599: app output is kept for a failed flow's result, for a held session only, and goes when it is left.
+  describe('app logs', () => {
+    it('buffers a held session\'s output and run boundaries, and clears them on leave', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      relay.send({ type: 'app:log', sessionId: 'sess-1', watchId: 'w1', text: 'starting\nrequest ' })
+      relay.send({ type: 'app:log', sessionId: 'sess-1', watchId: 'w1', text: 'failed\n' })
+      relay.send({ type: 'app:log:run', sessionId: 'sess-1', watchId: 'w1', event: 'exited', pid: 42 })
+      relay.send({ type: 'app:log', sessionId: 'sess-other', watchId: 'w2', text: 'not ours\n' })
+      await settle(relay, client)
+      expect(client.appLogsSince('sess-1', 0)).toEqual({
+        seen: true,
+        lines: ['starting', 'request failed', '[App exited (pid 42)]'],
+        droppedLines: 0,
+      })
+      expect(client.appLogsSince('sess-other', 0).seen).toBe(false)
+      client.disconnectDevice('sess-1')
+      expect(client.appLogsSince('sess-1', 0)).toEqual({ seen: false, lines: [], droppedLines: 0 })
+    })
+  })
+
   describe('disconnectDevice', () => {
     it('sends session:leave', async () => {
       client.disconnectDevice('sess-1')

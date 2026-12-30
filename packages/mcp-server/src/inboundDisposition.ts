@@ -122,10 +122,10 @@ export const INBOUND_DISPOSITION = {
       + 'reader in the repo is flow-runner, which copies it into a run\'s video (A4).',
   },
   'app:log': {
-    ignored: 'Logs are for a person watching in the dashboard; an agent tool does not consume them.'
+    does: 'kept bounded per held session, so a failed `run_flow`, `capture_flow` or element `tap` can quote the app output around its failure (#1599); nothing else reads it'
   },
   'app:log:run': {
-    ignored: 'The relay watches an app\'s logs only for a dashboard holder, so this client is never sent one.'
+    does: 'kept in order with `app:log` as a run boundary line, so a crash inside a failed flow reads as one (#1599)'
   },
   // This client drives a session; it never watches one, so the four watch replies have no waiter here.
   'watch:started': { ignored: 'Answers `watch:start`, which this client never sends.' },

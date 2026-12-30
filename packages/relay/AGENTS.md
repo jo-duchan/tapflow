@@ -284,7 +284,9 @@ sent** (`appLogLaunches`), and only while the holder that sent it still holds th
 clear-state, a shutdown or the session's end forgets the launch, and a stream that outlives its holder reaches
 nobody. Each `app:log.launchId` is that launch's request id, which the viewer also uses to discard late chunks from
 an earlier launch. Above `APP_LOG_BACKPRESSURE_BYTES` buffered on the holder's socket a chunk is dropped, with a
-warning at most once a second: the log shares that socket with the video.
+warning at most once a second: the log shares that socket with the video. The watch (`app:logs:watch`) is started
+for a person and for an MCP holder, whose failed flow results quote the output around the failure (#1599), and
+never for a flow-runner holder, so a CI session streams nothing.
 
 ### Flow Capture's record (`capture/`, #1125)
 

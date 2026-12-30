@@ -113,7 +113,7 @@ describe('app log routing', () => {
       const registered = await waitForType<AgentRegistered>(agent, 'agent:registered')
       return { agent, sessionId: registered.registeredSessions[0]!.sessionId, features: registered.features }
     }
-    const join = async (sessionId: string, clientKind: 'dashboard' | 'mcp' = 'dashboard') => {
+    const join = async (sessionId: string, clientKind: 'dashboard' | 'mcp' | 'flow-runner' = 'dashboard') => {
       const browser = await open()
       browser.send(JSON.stringify({ type: 'session:start', sessionId, clientKind }))
       await waitForType(browser, 'session:joined')
@@ -167,13 +167,28 @@ describe('app log routing', () => {
       agent.close(); browser.close()
     })
 
-    it('does not watch for an MCP holder: CI streams nothing, and a borrowed session is not its person\'s logs', async () => {
+    it('watches for an MCP holder, whose failed flows quote the output, but not for a flow runner', async () => {
       const { agent, sessionId } = await register()
-      const browser = await join(sessionId, 'mcp')
-      await install(agent, browser, sessionId)
+      const mcp = await join(sessionId, 'mcp')
+      const watch = waitForType<AppLogsWatch>(agent, 'app:logs:watch')
+      await install(agent, mcp, sessionId)
+      const { watchId, bundleId } = await watch
+      expect(bundleId).toBe('com.example.logs')
+      agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId, text: 'boom\n' }))
+      expect(await waitForType(mcp, 'app:log')).toEqual({ type: 'app:log', sessionId, watchId, text: 'boom\n' })
+      // A CI session still streams nothing: no watch starts when a flow runner takes the device.
+      const unwatch = waitForType<AppLogsUnwatch>(agent, 'app:logs:unwatch')
+      mcp.send(JSON.stringify({ type: 'session:leave', sessionId }))
+      await barrier(mcp)
+      expect((await unwatch).watchId).toBe(watchId)
+      const runner = await join(sessionId, 'flow-runner')
       await barrier(agent)
       expect(await waitForTypeOrNull(agent, 'app:logs:watch', 0)).toBeNull()
-      agent.close(); browser.close()
+      agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId, text: 'ci\n' }))
+      await barrier(agent)
+      await barrier(runner)
+      expect(await waitForTypeOrNull(runner, 'app:log', 0)).toBeNull()
+      agent.close(); mcp.close(); runner.close()
     })
 
     it('does not watch for an agent without the capability, which keeps the per-launch stream', async () => {
@@ -214,29 +229,31 @@ describe('app log routing', () => {
       agent.close(); browser.close()
     })
 
-    it('ends the watch while an MCP client borrows the device, sends it nothing, and watches again for the person', async () => {
+    it('watches again for an MCP client borrowing the device, and for the person who takes it back', async () => {
       const { agent, sessionId } = await register()
       const person = await join(sessionId)
       const first = waitForType<AppLogsWatch>(agent, 'app:logs:watch')
       await install(agent, person, sessionId)
       const { watchId } = await first
-      person.close()
-      await barrier(agent)
-      const unwatch = waitForType<AppLogsUnwatch>(agent, 'app:logs:unwatch')
+      person.send(JSON.stringify({ type: 'session:leave', sessionId }))
+      await barrier(person)
+      // The person's watch ended when they left; the MCP holder gets a watch of its own, under a new id.
+      const borrowedWatch = waitForType<AppLogsWatch>(agent, 'app:logs:watch')
       const mcp = await join(sessionId, 'mcp')
-      expect((await unwatch).watchId).toBe(watchId)
-      agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId, text: 'private\n' }))
-      agent.send(JSON.stringify({ type: 'app:log:run', sessionId, watchId, event: 'started', pid: 1 }))
-      await barrier(agent)
-      await barrier(mcp)
-      expect(await waitForTypeOrNull(mcp, 'app:log', 0)).toBeNull()
-      expect(await waitForTypeOrNull(mcp, 'app:log:run', 0)).toBeNull()
+      const borrowed = await borrowedWatch
+      expect(borrowed.watchId).not.toBe(watchId)
+      agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId: borrowed.watchId, text: 'while borrowed\n' }))
+      agent.send(JSON.stringify({ type: 'app:log:run', sessionId, watchId: borrowed.watchId, event: 'started', pid: 1 }))
+      expect(await waitForType(mcp, 'app:log')).toEqual({ type: 'app:log', sessionId, watchId: borrowed.watchId, text: 'while borrowed\n' })
+      expect(await waitForType(mcp, 'app:log:run')).toEqual({ type: 'app:log:run', sessionId, watchId: borrowed.watchId, event: 'started', pid: 1 })
       mcp.send(JSON.stringify({ type: 'session:leave', sessionId }))
       await barrier(mcp)
-      const again = waitForType<AppLogsWatch>(agent, 'app:logs:watch')
+      const backWatch = waitForType<AppLogsWatch>(agent, 'app:logs:watch')
       const back = await join(sessionId)
-      expect((await again).watchId).not.toBe(watchId)
-      agent.close(); mcp.close(); back.close()
+      const backAgain = await backWatch
+      agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId: backAgain.watchId, text: 'back again\n' }))
+      expect(await waitForType(back, 'app:log')).toEqual({ type: 'app:log', sessionId, watchId: backAgain.watchId, text: 'back again\n' })
+      agent.close(); mcp.close(); person.close(); back.close()
     })
 
     it('drops text for a full socket but never a run boundary', async () => {

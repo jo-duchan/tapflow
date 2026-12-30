@@ -218,6 +218,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 - `get_run`은 실행 기록과 스크린샷을 함께 반환합니다. 스크린샷은 실패했거나 [flaky](/ko/automation/flows#retries)인 플로우 중 최대 4개를 합계 4MB까지 반환하며 실패한 플로우가 먼저입니다. flaky 플로우는 처음 실패한 시도의 단계와 스크린샷을 반환합니다. 동영상과 통과한 플로우의 마지막 화면은 포함하지 않습니다. 확인하려면 결과의 `url`에서 실행 페이지를 여세요.
 - `failureKind`가 `environment`인 실패는 앱과 플로우의 단계 밖에서 생긴 실패입니다. 기기, tapflow 에이전트, 릴레이에서 생겼거나 전달하지 않은 시크릿처럼 실행 설정에서 생긴 문제이므로 플로우 대신 그쪽을 고치세요.
 - 실패한 단계의 `load`는 기기를 실행하는 컴퓨터가 얼마나 바빴는지 알려 줍니다. 값은 `hostCpuPercent`, `screenReads`, `slowestReadMs`입니다. CPU 사용률이 높다면 플로우를 고치기 전에 다시 재생해 보세요. CPU 사용률은 낮은데 읽기가 느렸다면 앱이 응답하지 않았을 수 있습니다. `run_flow` 결과에도 `load`가 있습니다.
+- `run_flow`, `capture_flow`의 Verify, 요소를 지정한 `tap`에서 단계가 실패하면 결과에 `failureContext`가 있습니다. 실패한 순간에 읽은 UI 트리(최대 150개 요소, 보안 입력 필드의 라벨은 제외)와 실행을 시작한 뒤의 앱 로그(최신 100줄, 최대 16,384자)입니다. 잘린 부분은 잘렸다고 표시하고, 읽지 못한 부분은 이유와 함께 `unavailable`로 표시합니다. MCP 보유자에게 로그를 보내지 않는 오래된 릴레이가 그 예입니다.
 
 결과의 `url`은 MCP 서버가 연결할 때 사용한 `TAPFLOW_RELAY_URL`로 만듭니다. 지켜보기 링크와 달리 릴레이의 공개 주소를 사용하지 않습니다. 따라서 `ws://relay:4000`처럼 컨테이너 네트워크 안의 이름으로 연결한 MCP 서버는 브라우저에서 열 수 없는 링크를 받습니다.
 
@@ -267,7 +268,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 
 | 도구 | 설명 |
 |------|-------------|
-| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접을 때, 탭 직후에 오프라인으로 전환할 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation`, `setPosture`](/ko/automation/flows#orientation-and-posture), [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용합니다. 플로우가 끝나면 네트워크를 실행 전 상태로 되돌립니다. 되돌리지 못하면 결과의 `networkNotRestored`에 이유가 표시되며 기기가 실행 전 상태가 아닐 수 있습니다. |
+| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접을 때, 탭 직후에 오프라인으로 전환할 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation`, `setPosture`](/ko/automation/flows#orientation-and-posture), [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용합니다. 플로우가 끝나면 네트워크를 실행 전 상태로 되돌립니다. 되돌리지 못하면 결과의 `networkNotRestored`에 이유가 표시되며 기기가 실행 전 상태가 아닐 수 있습니다. 단계가 실패하면 `failureContext`에 실패한 순간의 UI 트리와 앱 로그가 상한 안에서 함께 반환됩니다. |
 | `list_captured_steps` | 열린 캡처의 단계를 번호와 함께 보여 줍니다. 단계마다 셀렉터와 화면 좌표 중 무엇으로 저장되는지와 기대 요소 후보를 표시합니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `capture_flow` | AI 에이전트가 고른 단계와 기대 요소로 플로우를 만들고 `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤 재생합니다. 재생에 성공한 경우에만 YAML을 반환합니다. tapflow 에이전트가 전체 초기화를 지원하지 않는 이전 버전이면 결과의 `resetNote`에 대신 초기화한 범위가 나옵니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `list_runs` | `tapflow flow run`이 릴레이에 남긴 실행 기록을 최신순으로 나열합니다. 기본으로 한 번에 10개를 표시하며 상태, 빌드, 플로우 이름, CI 또는 로컬로 필터링할 수 있습니다. |

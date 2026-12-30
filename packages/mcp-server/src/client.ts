@@ -14,6 +14,7 @@ export type { DeviceSummary as DeviceInfo }
 import { WebSocket } from 'ws'
 import { hasLaunchValues } from '@tapflowio/protocol/launch'
 import { chromeOrientation, interfaceTurnOf, type InterfaceTurn } from '@tapflowio/protocol/screen'
+import { AppLogBuffer, type AppLogSnapshot } from './failureContext.js'
 
 export interface AgentSession {
   agentName?: string
@@ -712,6 +713,8 @@ export class TapflowClient {
   private closing = false
   /** The latest postures the relay sent for each session — what `run_flow`'s `setPosture` picks an id from. */
   private readonly postures = new Map<string, PosturesPayload>()
+  /** Each held session's app output, bounded, kept only so a failed flow can quote the part around its failure (#1599). */
+  private readonly appLogs = new Map<string, AppLogBuffer>()
 
   private lifecycleOf(sessionId: string): SessionLifecycle {
     let s = this.lifecycle.get(sessionId)
@@ -899,6 +902,21 @@ export class TapflowClient {
     if (msg['type'] === 'error' && typeof msg['sessionId'] !== 'string') this.noteAddressSkew()
     if (msg['type'] === 'capture:observation' && typeof msg['sessionId'] === 'string' && typeof msg['requestId'] === 'string') {
       for (const listener of this.observationListeners) listener(msg as unknown as CaptureObservation)
+    }
+    // App output for a session this client holds, kept bounded for a failed flow's result (#1599). Only a held
+    // session: the relay sends these to the holder alone, and a frame naming another session is not this
+    // client's to keep, whatever sent it.
+    if ((msg['type'] === 'app:log' || msg['type'] === 'app:log:run')
+      && typeof msg['sessionId'] === 'string' && this.held.has(msg['sessionId'])) {
+      let buffer = this.appLogs.get(msg['sessionId'])
+      if (!buffer) {
+        buffer = new AppLogBuffer()
+        this.appLogs.set(msg['sessionId'], buffer)
+      }
+      if (msg['type'] === 'app:log' && typeof msg['text'] === 'string') buffer.append(msg['text'], this.now())
+      if (msg['type'] === 'app:log:run'
+        && (msg['event'] === 'started' || msg['event'] === 'running' || msg['event'] === 'exited')
+        && typeof msg['pid'] === 'number') buffer.mark(msg['event'], msg['pid'], this.now())
     }
     if (msg['type'] === 'input:done') {
       const sid = msg['sessionId']
@@ -1143,6 +1161,8 @@ export class TapflowClient {
     this.send({ type: 'session:leave', sessionId })
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
+    // The app's output goes with the session: a later join of the same device starts with none of it.
+    this.appLogs.delete(sessionId)
     this.released.delete(sessionId)
     this.answeredAt.delete(sessionId)
     this.runsLeft.delete(sessionId)
@@ -1991,6 +2011,11 @@ export class TapflowClient {
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {
     return (await this.queryUITreeWithTurn(sessionId, signal)).elements
+  }
+
+  /** The app output kept for this session from `since` on, for a failed flow's result (#1599). */
+  appLogsSince(sessionId: string, since: number): AppLogSnapshot {
+    return this.appLogs.get(sessionId)?.snapshot(since) ?? { seen: false, lines: [], droppedLines: 0 }
   }
 
   /** The tree with the app's interface turn beside it, when the agent sent one (`UiTreeResponse.interfaceTurn`). */

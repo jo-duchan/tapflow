@@ -50,6 +50,8 @@ Connects to the relay over WebSocket + REST (`TapflowClient`), registers MCP too
 
 `run_flow` replays a `@tapflowio/flow-runner` YAML flow deterministically (no LLM at replay time) over this process's existing relay connection — it shares the session joined via `connect_device`, so it never opens a second WebSocket or hits "Session busy".
 
+**A failed flow result carries its failure context (#1599).** `src/failureContext.ts` bounds it: the UI tree read starting at the failed step's end mark (before the engine's failure screenshot and network restore), at most 150 elements with text fields cut to 160 characters and secure or unstated input labels withheld, plus the app output from the run's start, newest 100 lines and 16,384 characters. Values the run typed or held as secrets are redacted from both. `TapflowClient` keeps each held session's `app:log` and `app:log:run` frames in a bounded buffer (500 lines, 128 KiB) for this alone, cleared on leave; a half that cannot be read answers `unavailable` with its reason and never masks the failure. It rides on `run_flow`, a `capture_flow` Verify's first replay and an element `tap`, only when a step failed: a pass, a refusal before the run, the Verify's second replay and the point input tools answer as before.
+
 **`set_network` is judged by flow-runner's `switchNetwork`, never here** (#1552), so it and a flow's `setNetwork` cannot
 disagree on what offline means. An app yet to start is a success with a note, and `launch_app` asks again after a launch
 made while this client has the device offline; a `run_flow` with no `setNetwork` of its own does not ask. A switch that got only halfway (`hooks-not-installed`)
