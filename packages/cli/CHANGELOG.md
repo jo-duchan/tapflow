@@ -1,5 +1,18 @@
 # tapflow
 
+## 0.39.1
+
+### Patch Changes
+
+- bc7f0cc: `npm install -g tapflow` works on Linux and Windows. npm refused it with `EBADPLATFORM`, because the iOS agent that comes with it was marked as macOS only. The GitHub Action failed the same way on a Linux or Windows runner. The iOS agent still runs only on a Mac.
+- 51b5fee: `tapflow setup ios` on Linux or Windows says that iOS testing requires macOS. It offered to install Homebrew and to open the App Store.
+- Updated dependencies [bc7f0cc]
+  - @tapflowio/ios-agent@0.39.1
+  - @tapflowio/agent-core@0.39.1
+  - @tapflowio/android-agent@0.39.1
+  - @tapflowio/relay@0.39.1
+  - @tapflowio/flow-runner@0.39.1
+
 ## 0.39.0
 
 ### Minor Changes

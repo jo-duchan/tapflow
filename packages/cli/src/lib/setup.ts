@@ -148,6 +148,8 @@ function whichSdkmanager(): string | null {
 }
 
 export async function runSetupIos(): Promise<SetupStepResult[]> {
+  // `tapflow setup ios` gets here on any system, and every step below installs something only a Mac takes.
+  if (process.platform !== 'darwin') return [{ label: 'iOS', ok: false, warn: true, detail: 'iOS testing requires macOS.' }]
   const results: SetupStepResult[] = []
   results.push(await checkAndFixHomebrew())
   const xcode = await checkAndFixXcode()
@@ -250,7 +252,7 @@ async function setUpNetFilter(): Promise<SetupStepResult> {
     case 'already-current':
       return { label: 'Network filter', ok: true, state: 'found' }
     case 'not-macos':
-      // Reachable: `tapflow setup ios` runs this runner whatever the host is.
+      // Not reached from `runSetupIos`, which stops before any step off a Mac.
       return { label: 'Network filter', ok: true, warn: true, detail: 'macOS only — nothing to install here.' }
     case 'no-artifact':
       return {

@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/ios-agent",
-  "version": "0.39.0",
+  "version": "0.39.1",
   "description": "iOS simulator agent for tapflow — xcrun simctl control and screen streaming",
   "keywords": [
     "tapflow",
@@ -20,9 +20,6 @@
   },
   "license": "MIT",
   "author": "tapflow contributors",
-  "os": [
-    "darwin"
-  ],
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
