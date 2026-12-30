@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -102,6 +102,10 @@ export function AppsCard({ apps }: { apps: App[] }) {
   // Deleting the last app swaps the list for the empty state below, taking the menu focus went
   // back to with it. The swap puts focus on the empty state's first control, its App Center link.
   const swapFocus = useFocusAfterSwap<HTMLDivElement>(apps.length === 0 ? 'empty' : 'list')
+  // Focus lands on the empty state's link, so the link is described by the line above it: without
+  // that, landing there says where the link goes but not that there are no apps. Unique per card,
+  // in case two cards are ever on one page.
+  const emptyDescriptionId = useId()
 
   // ── Renaming ────────────────────────────────────────────────────────────
   const [editing, setEditing] = useState<App | null>(null)
@@ -339,8 +343,8 @@ export function AppsCard({ apps }: { apps: App[] }) {
       <CardContent>
         {apps.length === 0 ? (
           <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-muted-foreground">No apps yet.</p>
-            <Link to="/app-center" data-apps-empty-link className="text-sm underline underline-offset-4">Go to App Center</Link>
+            <p id={emptyDescriptionId} className="text-sm text-muted-foreground">No apps yet.</p>
+            <Link to="/app-center" data-apps-empty-link aria-describedby={emptyDescriptionId} className="text-sm underline underline-offset-4">Go to App Center</Link>
           </div>
         ) : (
         <TooltipProvider>

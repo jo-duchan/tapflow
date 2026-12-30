@@ -167,6 +167,11 @@ export function TokenSettings() {
     }
   }
 
+  // Names are not unique, so the ID is what tells two same named tokens apart. It is shown in the
+  // row and named again in the revoke button and the confirmation, so all three point at one token.
+  const tokenIdLabel = (t: Token) => `ID ${t.id}`
+  const revokeToken = tokens.find((t) => t.id === revokeTarget)
+
   function isExpired(t: Token) {
     return t.expires_at && new Date(t.expires_at) < new Date()
   }
@@ -297,7 +302,10 @@ export function TokenSettings() {
               />
               {tokens.map((t) => (
                 <TableRow key={t.id} className="hover:bg-transparent">
-                  <TableCell className="font-medium">{t.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {t.name}
+                    <div className="text-xs font-normal text-muted-foreground">{tokenIdLabel(t)}</div>
+                  </TableCell>
                   <TableCell><Badge variant="secondary">{t.scope}</Badge></TableCell>
                   <TableCell className="text-muted-foreground text-sm">{t.last_used_at ? new Date(t.last_used_at).toLocaleDateString() : 'Never'}</TableCell>
                   <TableCell>
@@ -308,7 +316,7 @@ export function TokenSettings() {
                     ) : <Badge variant="outline">No expiration</Badge>}
                   </TableCell>
                   <TableCell>
-                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label={`Revoke token ${t.name}`} onClick={(e) => { revokeReturnRef.current = e.currentTarget; setRevokeTarget(t.id) }}>
+                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label={`Revoke token ${t.name} (${tokenIdLabel(t)})`} onClick={(e) => { revokeReturnRef.current = e.currentTarget; setRevokeTarget(t.id) }}>
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </TableCell>
@@ -330,6 +338,7 @@ export function TokenSettings() {
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke token?</AlertDialogTitle>
             <AlertDialogDescription>
+              {revokeToken ? <>This revokes {revokeToken.name} ({tokenIdLabel(revokeToken)}). </> : null}
               Any active API calls using this token will immediately fail.
             </AlertDialogDescription>
           </AlertDialogHeader>

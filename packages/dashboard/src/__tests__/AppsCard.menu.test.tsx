@@ -114,4 +114,21 @@ describe('app menu', () => {
     expect(screen.getByText('No apps yet.')).toBeInTheDocument()
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Go to App Center' })))
   })
+
+  it('describes each empty card link by its own "No apps yet." line', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter><AppsCard apps={[]} /><AppsCard apps={[]} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const links = screen.getAllByRole('link', { name: 'Go to App Center' })
+    const ids = links.map((link) => link.getAttribute('aria-describedby'))
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+    for (const id of ids) {
+      expect(id).toBeTruthy()
+      expect(document.getElementById(id!)).toHaveTextContent('No apps yet.')
+    }
+  })
 })

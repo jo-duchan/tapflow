@@ -66,7 +66,7 @@ describe('a list that could not be loaded says so', () => {
     fail = false
     await userEvent.click(retry)
     expect(await screen.findByText('ci')).toBeInTheDocument()
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Revoke token ci' })))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Revoke token ci (ID 3)' })))
   })
 
   it('Team shows the failure instead of an empty table with "Members (0)"', async () => {
