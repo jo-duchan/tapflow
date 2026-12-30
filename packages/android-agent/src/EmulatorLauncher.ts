@@ -119,36 +119,50 @@ export function buildEmulatorArgs(avdName: string, grpcPort?: number, opts?: Emu
   return args
 }
 
+interface LaunchState {
+  recentStderr: string[]
+  pendingStderr: string
+  exit: { code: number | null } | null
+}
+
 export class EmulatorLauncher {
-  /** Last lines of the emulator started by `launch`, kept so an early exit can say why. */
-  private recentStderr: string[] = []
-  /** Set when that emulator process exits before a serial is found. */
-  private launchExit: { code: number | null } | null = null
+  /** Per-AVD launch state, kept so an early exit reports its own stderr without crossing devices. */
+  private launches = new Map<string, LaunchState>()
 
   /** `grpcPort`, when set, opens the emulator's unprotected localhost gRPC endpoint
    *  (`-grpc <port>`) for host-side screen capture + input — the same trust boundary as
    *  scrcpy's localhost ADB. Verified to work under `-no-window` headless. */
   launch(avdName: string, grpcPort?: number, opts?: EmulatorLaunchOpts): void {
     const args = buildEmulatorArgs(avdName, grpcPort, opts)
-    this.recentStderr = []
-    this.launchExit = null
+    const state: LaunchState = { recentStderr: [], pendingStderr: '', exit: null }
+    this.launches.set(avdName, state)
     const proc: ChildProcess = spawn(getEmulatorPath(), args, {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    const pushStderrLine = (line: string) => {
+      const text = line.trim()
+      if (!text) return
+      state.recentStderr.push(text)
+      if (state.recentStderr.length > 5) state.recentStderr.shift()
+    }
     const keepStderr = (chunk: Buffer | string) => {
-      for (const line of chunk.toString().split(/\r?\n/)) {
-        const text = line.trim()
-        if (!text) continue
-        this.recentStderr.push(text)
-        if (this.recentStderr.length > 5) this.recentStderr.shift()
-      }
+      state.pendingStderr += chunk.toString()
+      const lines = state.pendingStderr.split(/\r?\n/)
+      state.pendingStderr = lines.pop() ?? ''
+      for (const line of lines) pushStderrLine(line)
+    }
+    const flushStderr = () => {
+      if (!state.pendingStderr) return
+      pushStderrLine(state.pendingStderr)
+      state.pendingStderr = ''
     }
     proc.stderr?.on('data', keepStderr)
+    proc.stderr?.on('end', flushStderr)
     proc.stdout?.on('data', () => {})
     proc.on('error', (err) => logger.error(`emulator launch failed: ${err.message}`))
     proc.on('exit', (code) => {
-      this.launchExit = { code }
+      state.exit = { code }
     })
     proc.unref()
   }
@@ -156,37 +170,48 @@ export class EmulatorLauncher {
   async findSerial(avdName: string, timeoutMs = 30_000): Promise<string> {
     const adb = getAdbPath()
     const deadline = Date.now() + timeoutMs
+    const launch = this.launches.get(avdName)
 
-    while (Date.now() < deadline) {
-      if (this.launchExit) break
-      try {
-        const { stdout } = await execFileAsync(adb, ['devices'])
-        const serials = stdout
-          .split('\n')
-          .slice(1)
-          .map((l) => l.split('\t'))
-          .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
-          .map(([s]) => s.trim())
+    try {
+      while (Date.now() < deadline) {
+        if (launch?.exit) break
+        try {
+          const { stdout } = await execFileAsync(adb, ['devices'])
+          const serials = stdout
+            .split('\n')
+            .slice(1)
+            .map((l) => l.split('\t'))
+            .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
+            .map(([s]) => s.trim())
 
-        for (const serial of serials) {
-          const { stdout: name } = await execFileAsync(adb, [
-            '-s', serial, 'emu', 'avd', 'name',
-          ])
-          if (name.split('\n')[0].trim() === avdName) return serial
-        }
-      } catch { /* not ready yet */ }
+          for (const serial of serials) {
+            const { stdout: name } = await execFileAsync(adb, [
+              '-s', serial, 'emu', 'avd', 'name',
+            ])
+            if (name.split('\n')[0].trim() === avdName) return serial
+          }
+        } catch { /* not ready yet */ }
 
-      await new Promise((r) => setTimeout(r, 2_000))
+        await new Promise((r) => setTimeout(r, 2_000))
+      }
+
+      if (launch?.exit) {
+        const lines = [...launch.recentStderr]
+        const trailing = launch.pendingStderr.trim()
+        if (trailing) lines.push(trailing)
+        const recent = lines.slice(-5)
+        const detail = recent.length > 0 ? `: ${recent.join(' | ')}` : ''
+        throw new PlatformError(
+          `Emulator for AVD "${avdName}" exited (${launch.exit.code ?? 'no code'})${detail}`,
+        )
+      }
+
+      throw new PlatformError(`Could not find emulator serial for AVD "${avdName}" within ${timeoutMs / 1000}s`)
+    } finally {
+      if (launch && this.launches.get(avdName) === launch) {
+        this.launches.delete(avdName)
+      }
     }
-
-    if (this.launchExit) {
-      const detail = this.recentStderr.length > 0 ? `: ${this.recentStderr.join(' | ')}` : ''
-      throw new PlatformError(
-        `Emulator for AVD "${avdName}" exited (${this.launchExit.code ?? 'no code'})${detail}`,
-      )
-    }
-
-    throw new PlatformError(`Could not find emulator serial for AVD "${avdName}" within ${timeoutMs / 1000}s`)
   }
 
   /** How long a `sys.boot_completed` poll may run. Named rather than inline **so a check can read it**:
