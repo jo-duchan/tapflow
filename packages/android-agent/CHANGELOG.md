@@ -1,5 +1,23 @@
 # @tapflowio/android-agent
 
+## 0.39.0
+
+### Minor Changes
+
+- a7bb8f5: On Android, repeated reads of a screen that has not changed share one UiAutomation connection, so a flow step that waits polls in a few milliseconds instead of about 0.33 s. A read soon after an action, or of a screen not yet read twice the same, still connects anew and waits for the screen to go quiet. A Flow Capture recording on Android 9 no longer goes without what each touch hit when its connection got no windows. A tap whose target position cannot be read yet, on a screen just coming up, is checked again before it is sent; it could be lost. The UI tree XML no longer goes through the platform's dumper, which failed on some screens.
+- d39f170: `launchApp: { restart: true }` stops a running app and starts it again, keeping its data. `tapflow flow import --from maestro` writes it for a Maestro `launchApp` without `stopApp: false`, and puts a `clearState` at the start of a fully converted flow that opens the app first, unless the source clears the data itself or its first `launchApp` says `clearState: false` or `stopApp: false`.
+
+### Patch Changes
+
+- 4ad13ba: The iOS and Android agents refuse a boot or a shutdown that names a device other than its session's, as the relay has since 0.38.0. This is a second check behind the relay's (GHSA-5vwh-v5pm-gjc2), and it also covers an agent connected to an older relay.
+- cfbbcb5: Android: a network switch waits up to 5 seconds for the device's network to go or come back before it is answered, and airplane mode left on is turned off before the device is reported ready.
+- Updated dependencies [4ad13ba]
+- Updated dependencies [d2fad91]
+- Updated dependencies [d39f170]
+  - @tapflowio/agent-core@0.39.0
+  - @tapflowio/protocol@0.39.0
+  - @tapflowio/audiotap-helper@0.3.25
+
 ## 0.38.1
 
 ### Patch Changes

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-30
+
 ### Added
 
 - **A GitHub Action runs flows in CI: `uses: jo-duchan/tapflow@v0.39.0`.** It uploads a build, or picks one already on the relay (`build: latest`), and runs your flows on it. The build ID, the run ID, the exit code and the flow counts are outputs, set when a flow fails too. It installs the CLI version of its tag for that job only. [Run flows in CI](https://www.tapflow.dev/automation/ci) has the job to copy.
@@ -48,9 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A multipart upload with malformed parts no longer stops the relay** ([GHSA-839c-jg69-wj42](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-839c-jg69-wj42)). busboy reports each part whose header is malformed and reads on, and each upload route answered every report, so a body with two such parts made the second answer throw out of the relay. Accepting an invitation needs no sign-in, so anyone who could reach the relay could stop it with one small request. This is the case GHSA-9q7f-p82q-6r7x (0.27.1) left: that fix covered a body that ends inside a file. Each route now answers the first error only. Update the relay. Thanks to Fausto Daluiso (Zenita Group) for the report.
 - **The agents refuse a boot or a shutdown of another session's device too.** The relay has done so since 0.38.0 ([GHSA-5vwh-v5pm-gjc2](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-5vwh-v5pm-gjc2)), and that alone closes the hole. The iOS and Android agents now check it as well, which also covers an updated agent connected to an older relay.
 - **The relay's Docker image ships `node-forge` 1.6.0.** It comes in through `acme-client`, which issues LAN HTTPS certificates with Node's own crypto and not with forge, so the relay does not reach the code the advisories are about, such as [GHSA-9qhm-wq3j-j774](https://github.com/advisories/GHSA-9qhm-wq3j-j774). This only clears reports from image scanners. For a relay installed from npm, `npm install -g tapflow` takes the fixed version; `npm update -g` can keep the old one.
-- **A multipart upload with malformed parts no longer stops the relay** ([GHSA-839c-jg69-wj42](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-839c-jg69-wj42)). busboy reports each part whose header is malformed and reads on, and each upload route answered every report, so a body with two such parts made the second answer throw out of the relay. Accepting an invitation needs no sign-in, so anyone who could reach the relay could stop it with one small request. This is the case GHSA-9q7f-p82q-6r7x (0.27.1) left: that fix covered a body that ends inside a file. Each route now answers the first error only. Update the relay. Thanks to Fausto Daluiso (Zenita Group) for the report.
 
 ## [0.38.1] - 2026-12-27
 
@@ -1540,7 +1542,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.1...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/jo-duchan/tapflow/compare/v0.38.1...v0.39.0
 [0.38.1]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...v0.37.0
