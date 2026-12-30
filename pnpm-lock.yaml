@@ -4311,8 +4311,8 @@ packages:
     resolution: {integrity: sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==}
     engines: {node: ^18 || ^20 || >= 21}
 
-  node-forge@1.4.4:
-    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
+  node-forge@1.6.0:
+    resolution: {integrity: sha512-MB+160A8MGJsG0/G+C7SGrCWEsgVwEjEREP5IVhzAQjXZjOkxAffAI3PkS7ZzWgwR3goxvSmh+AC7udl/1T0dA==}
     engines: {node: '>= 6.13.0'}
 
   node-releases@2.0.67:
@@ -7708,7 +7708,7 @@ snapshots:
       asn1js: 3.0.10
       axios: 1.22.0(debug@4.4.3)
       debug: 4.4.3
-      node-forge: 1.4.4
+      node-forge: 1.6.0
     transitivePeerDependencies:
       - supports-color
 
@@ -9196,7 +9196,7 @@ snapshots:
 
   node-addon-api@8.9.2: {}
 
-  node-forge@1.4.4: {}
+  node-forge@1.6.0: {}
 
   node-releases@2.0.67: {}
 
