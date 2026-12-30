@@ -220,6 +220,7 @@ import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConf
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
 import { observerReachResults } from './observerReach.js'
+import { AppUnderTest } from './AppUnderTest.js'
 import { InAppReader } from './InAppReader.js'
 import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
@@ -511,18 +512,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * around it.
    */
   private readonly ownedDevices = new Set<string>()
-  // Last app launched per device (deviceId → bundleId). The XCUITest tree backend
-  // queries by bundleId; kept outside DeviceState so it survives a relay reconnect
-  // (which clears deviceStates) while the app keeps running in the simulator.
-  private lastBundleIds = new Map<string, string>()
-  /** An app a paste waited for in vain and the observer has not answered for since (deviceId → bundleId): its next
-   *  pastes do not wait. An app launched before the observer was named, or with no library injected, never answers,
-   *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
-   *  answer, or the device going. */
-  private readonly pasteGaveUp = new Map<string, string>()
-  /** How many times each device's `pasteGaveUp` was cleared (an answer, a launch, an install, the device going), so a
-   *  paste still running when one happened does not set the marker again after it. Only compared, never reset. */
-  private readonly pasteGaveUpResets = new Map<string, number>()
+  // Kept across a relay reconnect, unlike `deviceStates`: the app goes on running in the simulator.
+  private readonly app = new AppUnderTest()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -1821,11 +1812,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * range on the home-screen taps a person made while the install ran (a Food Truck install took ~10 s; measured).
    */
   private observerRead(deviceId: string): Promise<ObserverRead> {
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
     const read = this.appObserver.read(deviceId, bundle ?? '')
     if (bundle) {
-      void read.then((r) => { if (r.kind === 'answer') this.resetPasteGaveUp(deviceId) }, () => undefined)
+      void read.then((r) => { if (r.kind === 'answer') this.app.markAnswered(deviceId) }, () => undefined)
     }
     return read
   }
@@ -1840,7 +1831,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number; span?: { paired?: boolean } }): Promise<void> {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     const until = this.touchClock() + TOUCH_REPORT_WAIT_MS
     for (;;) {
       // Taken before it is added: a concurrent pairing replaces nothing under it (the list is changed in place only).
@@ -1972,7 +1963,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private switchHold(state: DeviceState): LiftHold | undefined {
     const down = state.stillSince
-    const bundle = this.lastBundleIds.get(state.deviceId)
+    const bundle = this.app.current(state.deviceId)
     if (down == null || !bundle) return undefined
     return async (stillDown) => {
       if (await this.appObserver.awaitSwitch(state.deviceId, bundle, down, stillDown) === 'expired') {
@@ -2034,7 +2025,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         span.first = pick.line.at
         const bundle = await log.bundleOf(pick.line.image)
         if (!bundle) { this.missLanding(deviceId, watch); return }
-        const target = this.lastBundleIds.get(deviceId)
+        const target = this.app.current(deviceId)
         const surface = bundle === SPRINGBOARD ? springBoardSurface(pick.line.window) : null
         // Asked only where it decides something, and directly: a read through the observer can wait behind others.
         // As the app was when the touch was delivered, not when this asks: Home pressed meanwhile is not the alert's.
@@ -2184,8 +2175,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.booted = false
     state.streamWs?.close()
     state.streamWs = null
-    this.lastBundleIds.delete(deviceId)
-    this.resetPasteGaveUp(deviceId)
+    this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
@@ -2732,13 +2722,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         throw new PlatformError('Cannot paste the text — no input channel to the device')
       }
     }
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle) {
       paste()
       await this.pasteTiming.sleep(PASTE_SETTLE_MS)
       return 'unchecked'
     }
-    const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
+    const attempt = this.app.startPaste(deviceId, bundle)
     const result = await pasteAndConfirm(
       {
         read: () => {
@@ -2748,14 +2738,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         },
         paste, ...this.pasteTiming,
       },
-      { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
+      { waitForApp: attempt.waitForApp, settleMs: PASTE_SETTLE_MS, text },
     )
     // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
     // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
     // read (a Capture field read) made while this paste ran, which found no marker yet to clear; a launch or install
     // meanwhile likewise started over, and is not undone by this older paste.
-    if (result.outcome === 'unanswered' && result.gaveUpWaiting
-      && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting) attempt.gaveUp()
     return result.outcome
   }
 
@@ -2767,7 +2756,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private async typeByInsert(state: DeviceState, text: string, replace: boolean): Promise<'typed' | ObserverRead | undefined> {
     const deviceId = state.deviceId
-    const bundle = this.lastBundleIds.get(deviceId)
+    const bundle = this.app.current(deviceId)
     if (!bundle) return undefined
     let read = await this.observerRead(deviceId)
     // A field a tap just focused can take its focus a moment after the tap's ack: the UIKit sample's No menu field was
@@ -2809,11 +2798,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (outcome.result === 'refused') throw new InputRejectedError(INPUT_REJECTED)
     if (outcome.landed === 'unchanged' || outcome.landed === undefined) throw new PasteUnconfirmedError(INSERT_UNCHANGED)
     return 'typed'
-  }
-
-  private resetPasteGaveUp(deviceId: string): void {
-    this.pasteGaveUpResets.set(deviceId, (this.pasteGaveUpResets.get(deviceId) ?? 0) + 1)
-    this.pasteGaveUp.delete(deviceId)
   }
 
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
@@ -2946,8 +2930,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
-    this.lastBundleIds.delete(deviceId)
-    this.resetPasteGaveUp(deviceId)
+    this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
     this.uiTreeReader.stopIfDevice(deviceId)
     this.stopAppLogStream(state)
@@ -3043,9 +3026,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // A person may open the app from its home-screen icon rather than with Launch (measured, flow-runner
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
-              this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.app.markInstalled(installState.deviceId, bundleId)
               this.inApp.markInstalled(installState.deviceId)
-              this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
               await this.observeApp(installState.deviceId, bundleId)
@@ -3099,9 +3081,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // the launch failed. A null or unchanged pid means no new process, so nothing is owed.
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
-            this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.app.markLaunched(launchState.deviceId, bundleId)
             this.inApp.markLaunched(launchState.deviceId, bundleId, pid)
-            this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&
               // A watched app's output comes from the watch, whichever way the app was opened.
@@ -4046,7 +4027,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * the app's turn there is unmeasured (#1116), so it gets the absent value every client already handles.
    */
   private async readUITreeWithTurn(state: DeviceState): Promise<{ elements: UIElement[]; interfaceTurn?: 0 | 90 | 180 | 270; aspect?: number }> {
-    const bundleId = this.lastBundleIds.get(state.deviceId)
+    const bundleId = this.app.current(state.deviceId)
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
@@ -4067,7 +4048,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /**
    * Where touches meant for `targets` land (#1125), for the app the tree is read for: the last launched or installed
-   * (`lastBundleIds`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
+   * (`AppUnderTest`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
    * answers and whose observer answers reach: it gives the runner's answer where it can be sure of it — reachable,
    * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
    * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
@@ -4077,7 +4058,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
     const deviceId = state.deviceId
-    const bundleId = this.lastBundleIds.get(deviceId) ?? ''
+    const bundleId = this.app.current(deviceId) ?? ''
     const inApp = bundleId !== '' && targets.length > 0 && !this.multiPanelDevices.has(deviceId)
       && this.inApp.answersReach(deviceId, bundleId)
     if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)

@@ -303,7 +303,7 @@ interface SessionLifecycle {
   away: boolean
   /** `session:rebound` seen. The agent is back, but `_scheduleReconnect` cleared its `deviceStates`, so the
    *  session's device binding is gone until something boots it again. The simulator and the app are **not**
-   *  gone — the agent keeps `lastBundleIds` outside that map so the app keeps running — which is why the
+   *  gone — the agent keeps `AppUnderTest` outside that map so the app keeps running — which is why the
    *  advice here is "boot again", never "the device reset". */
   needsReboot: boolean
   /** `session:terminated`'s reason, or `null` while the session is alive. Terminal: ids are not reused. */
