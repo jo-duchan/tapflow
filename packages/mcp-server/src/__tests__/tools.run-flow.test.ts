@@ -36,9 +36,16 @@ function fakeClient(calls: string[]): TapflowClient {
     reach: vi.fn(async (_s: string, targets: unknown[]) => targets.map(() => ({ state: 'unknown', reason: 'fake client' }))),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
+    releasedError: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
+    isOffline: vi.fn((_s: string): boolean | undefined => undefined),
+    networkLost: vi.fn((_s: string) => 0),
+    tookItOffline: vi.fn((_s: string) => false),
+    forgetFoundOffline: vi.fn(),
+    setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
+    disconnectDevice: vi.fn(),
     activity: vi.fn(),
     lookupBuild: vi.fn(async () => ({ kind: 'unknown', reason: 'no token' })),
   } as unknown as TapflowClient
@@ -58,6 +65,58 @@ describe('run_flow — after another tool call', () => {
     expect(res.isError).toBeFalsy()
     expect(sleeps).toEqual([500])
     expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600 }), 0]])
+  })
+})
+
+describe('run_flow — setNetwork', () => {
+  const flow = 'steps:\n  - setNetwork: offline\n'
+  const run = async (c: TapflowClient, text = flow) => {
+    const res = await (captureTools(c).get('run_flow') as Handler)({ sessionId: 's1', flow: text })
+    return JSON.parse((res.content[0] as { text: string }).text) as Record<string, unknown>
+  }
+  const sent = (c: TapflowClient) => vi.mocked(c.setNetwork).mock.calls.map(([, offline]) => offline)
+
+  it('puts the device back online, or offline where it was so before the flow', async () => {
+    const c = fakeClient([])
+    expect(await run(c)).toMatchObject({ status: 'passed' })
+    expect(sent(c)).toEqual([true, false])
+    const was = fakeClient([])
+    vi.mocked(was.isOffline).mockReturnValue(true)
+    await run(was, 'steps:\n  - setNetwork: online\n')
+    expect(sent(was)).toEqual([false, true])
+  })
+
+  it('says when it could not, and does not take that offline for how the device was found', async () => {
+    const c = fakeClient([])
+    vi.mocked(c.setNetwork).mockImplementation(async (_s, offline) => (offline ? { offline: true, available: true } : { offline: true, available: false, reason: 'filter-unavailable' }))
+    const handler = captureTools(c).get('run_flow') as Handler
+    const res = await handler({ sessionId: 's1', flow })
+    expect(JSON.parse((res.content[0] as { text: string }).text)).toMatchObject({ status: 'passed', networkNotRestored: expect.stringContaining('network filter') })
+    // Heard to be offline now, by the flow's own doing.
+    vi.mocked(c.isOffline).mockReturnValue(true)
+    vi.mocked(c.setNetwork).mockClear()
+    await handler({ sessionId: 's1', flow })
+    expect(sent(c).at(-1)).toBe(false)
+  })
+
+  it('forgets that once the device was online again, so a later offline is left as somebody set it', async () => {
+    for (const back of ['heard online', 'disconnected']) {
+      const c = fakeClient([])
+      vi.mocked(c.setNetwork).mockImplementation(async (_s, offline) => (offline ? { offline: true, available: true } : { offline: true, available: false, reason: 'filter-unavailable' }))
+      const tools = captureTools(c)
+      const handler = tools.get('run_flow') as Handler
+      await handler({ sessionId: 's1', flow })
+      vi.mocked(c.setNetwork).mockImplementation(async (_s, offline) => ({ offline, available: true }))
+      if (back === 'disconnected') await (tools.get('disconnect_device') as Handler)({ sessionId: 's1' })
+      else {
+        vi.mocked(c.isOffline).mockReturnValue(false)
+        await handler({ sessionId: 's1', flow: 'steps:\n  - pressKey: Enter\n' })
+      }
+      vi.mocked(c.isOffline).mockReturnValue(true)
+      vi.mocked(c.setNetwork).mockClear()
+      await handler({ sessionId: 's1', flow: 'steps:\n  - setNetwork: online\n' })
+      expect(sent(c), back).toEqual([false, true])
+    }
   })
 })
 
@@ -189,6 +248,15 @@ describe('run_flow — install before replay', () => {
     const result = await runFlow(parseFlow('steps:\n  - assertField: "a@b.c"\n', 'f.yaml'), makeFlowDriver(client, 's1', undefined))
     expect(result.status).toBe('passed')
     expect(readField).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
+  })
+
+  it('tells how busy the machine was with a failed step', async () => {
+    const client = fakeClient([])
+    const listDevices = vi.fn(async (_ms?: number) => [{ resources: { cpuPercent: 93 }, devices: [{ sessionId: 's1' }] }])
+    ;(client as unknown as { listDevices: typeof listDevices }).listDevices = listDevices
+    const result = await runFlow(parseFlow('steps:\n  - assertVisible: { text: Nowhere, timeout: 0.2 }\n', 'f.yaml'), makeFlowDriver(client, 's1', undefined))
+    expect(result.steps[0]!.load).toMatchObject({ screenReads: expect.any(Number) as number, hostCpuPercent: 93 })
+    expect(listDevices).toHaveBeenCalledWith(1_000)
   })
 
   it('missing buildId on launchApp is an environment failure', async () => {
@@ -535,5 +603,81 @@ describe('makeFlowDriver — points turned by the app\'s interface turn', () => 
     await makeFlowDriver(client, 's1', undefined).queryUITree()
     await makeFlowDriver(client, 's1', undefined).tap(0.25, 0.1)
     expect(client.tap).toHaveBeenCalledWith('s1', 0.25, 0.1)
+  })
+})
+
+describe('set_network', () => {
+  const clock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms } } }
+  const tools = (c: TapflowClient) => captureTools(c, { engineClock: clock() })
+  const text = (r: ToolResult) => (r.content[0] as { text: string }).text
+  const sent = (c: TapflowClient) => vi.mocked(c.setNetwork).mock.calls.map(([, offline]) => offline)
+
+  it('leaves the device where it was put', async () => {
+    const c = fakeClient([])
+    const res = await tools(c).get('set_network')!({ sessionId: 's1', offline: true })
+    expect(JSON.parse(text(res))).toEqual({ offline: true })
+    expect(sent(c)).toEqual([true])
+  })
+
+  it('takes a device whose app is yet to start for offline, and says to launch it', async () => {
+    const c = fakeClient([])
+    vi.mocked(c.setNetwork).mockResolvedValue({ offline: true, available: false, reason: 'awaiting-app' })
+    const res = await tools(c).get('set_network')!({ sessionId: 's1', offline: true })
+    expect(res.isError).toBeFalsy()
+    expect(JSON.parse(text(res))).toMatchObject({ offline: true, note: expect.stringContaining('launch_app') })
+  })
+
+  it('brings back a device it could only take halfway, unless it was offline before', async () => {
+    for (const was of [false, true]) {
+      const c = fakeClient([])
+      vi.mocked(c.isOffline).mockReturnValue(was)
+      vi.mocked(c.setNetwork).mockImplementation(async (_s, offline) => (offline ? { offline: true, available: false, reason: 'hooks-not-installed' } : { offline: false, available: true }))
+      const res = await tools(c).get('set_network')!({ sessionId: 's1', offline: true })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toContain('did not reach the app')
+      expect(sent(c)).toEqual(was ? [true] : [true, false])
+    }
+  })
+
+  it('makes a device found offline its own once it brought it online, and a flow does not', async () => {
+    const c = fakeClient([])
+    const t = tools(c)
+    await t.get('run_flow')!({ sessionId: 's1', flow: 'steps:\n  - setNetwork: online\n' })
+    await t.get('set_network')!({ sessionId: 's1', offline: true })
+    expect(c.forgetFoundOffline).not.toHaveBeenCalled()
+    await t.get('set_network')!({ sessionId: 's1', offline: false })
+    expect(c.forgetFoundOffline).toHaveBeenCalledWith('s1')
+  })
+
+  it('has launch_app ask again on a device found offline that it took offline itself', async () => {
+    const c = fakeClient([])
+    vi.mocked(c.isOffline).mockReturnValue(true)
+    const t = tools(c)
+    await t.get('launch_app')!({ sessionId: 's1', buildId: 1 })
+    expect(sent(c)).toEqual([])
+    await t.get('set_network')!({ sessionId: 's1', offline: true })
+    await t.get('launch_app')!({ sessionId: 's1', buildId: 1 })
+    expect(sent(c)).toEqual([true, true])
+  }, 15_000)
+
+  it('says the device may be offline when no answer came', async () => {
+    const c = fakeClient([])
+    vi.mocked(c.tookItOffline).mockReturnValue(true)
+    vi.mocked(c.setNetwork).mockRejectedValue(new EnvironmentStepError('the device did not answer within 25s'))
+    const res = await tools(c).get('set_network')!({ sessionId: 's1', offline: true })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toContain('did not answer within 25s. The device may be offline')
+  })
+
+  it('makes an offline a flow left behind the agent\'s own, which the next flow puts back', async () => {
+    const c = fakeClient([])
+    vi.mocked(c.setNetwork).mockImplementation(async (_s, offline) => (offline ? { offline: true, available: true } : { offline: true, available: false, reason: 'filter-unavailable' }))
+    const t = tools(c)
+    await t.get('run_flow')!({ sessionId: 's1', flow: 'steps:\n  - setNetwork: offline\n' })
+    vi.mocked(c.isOffline).mockReturnValue(true)
+    await t.get('set_network')!({ sessionId: 's1', offline: true })
+    vi.mocked(c.setNetwork).mockReset().mockImplementation(async (_s, offline) => ({ offline, available: true }))
+    await t.get('run_flow')!({ sessionId: 's1', flow: 'steps:\n  - setNetwork: online\n' })
+    expect(sent(c)).toEqual([false, true])
   })
 })

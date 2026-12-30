@@ -7,7 +7,7 @@ import { spawn } from 'child_process'
 import { WebSocket } from 'ws'
 import type { BootAbandonReason, Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, downloadBuild } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardReplyBody, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
@@ -137,7 +137,7 @@ interface TouchWatch {
   /** Gestures in a row the log placed nothing for, once it had spoken. */
   misses: number
 }
-const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
+const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'launch-restart', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
 
 // Human prose for each reason. Not in `@tapflowio/protocol`: that package's main entry must stay
 // runtime-free so it erases under `import type` and never reaches the dashboard bundle — a lookup
@@ -1483,6 +1483,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_NO_SESSION_STATE })
       return
     }
+    // The device is the session's, never the frame's (GHSA-5vwh-v5pm-gjc2). The relay checks the same; this holds when it
+    // is older than that check, or loses it. Before anything below: a refusal must leave the session's own boot and
+    // stream alone. No answer without a correlator, as an uncorrelated boot-error reads as a dead stream.
+    if (deviceId !== state.deviceId) {
+      logger.warn(`refused a boot of another device through the session of ${state.deviceId}`)
+      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_OTHER_DEVICE })
+      return
+    }
 
     state.acceptH264 = acceptH264
     if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
@@ -2166,6 +2174,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // so an id-less sender that is waiting can only learn of the failure this way (protocol/AGENTS.md,
       // 「The sender must hold the session」).
       if (requestId) this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_NO_SESSION_STATE })
+      return
+    }
+    // As `handleDeviceBoot`, but answered either way: the relay's own id-less shutdowns always name the session's device,
+    // so this one came from a client, and the relay took it for a shutdown under way until it hears otherwise.
+    if (deviceId !== state.deviceId) {
+      logger.warn(`refused a shutdown of another device through the session of ${state.deviceId}`)
+      this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_OTHER_DEVICE })
       return
     }
 
@@ -3083,7 +3098,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'app:launch': {
-        const { bundleId, arguments: args, env } = msg.payload as AppLaunchToAgent['payload']
+        const { bundleId, arguments: args, env, restart } = msg.payload as AppLaunchToAgent['payload']
         const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
@@ -3105,7 +3120,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'app:launch-error', message: problem })
           break
         }
-        const options = compactLaunchOptions({ arguments: args, env })
+        const options = compactLaunchOptions({ arguments: args, env, restart })
         const appLogGeneration = this.stopAppLogStream(launchState)
         // The target is named BEFORE the launch, and the order is the whole point: dyld reads the
         // environment when the process starts, so naming it afterwards arms the next launch and leaves
@@ -4363,8 +4378,23 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
+  /** The lookups ahead of the switches, one at a time: `deviceFor` can wait on simctl, and a cancelled flow's `online`
+   *  overtook its `offline`. The switches themselves queue in `SimulatorNetwork`, with the boots. */
+  private networkLookups: Promise<unknown> = Promise.resolve()
+
   private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
-    const deviceId = await this.deviceFor(sessionId)
+    const seq = this.deviceStates.get(sessionId)?.bootSeq
+    const lookup = this.networkLookups.then(() => this.deviceFor(sessionId))
+    this.networkLookups = lookup.catch(() => {})
+    const deviceId = await lookup
+    // A boot clears the network, and this was asked of the device before it.
+    if (deviceId && this.deviceStates.get(sessionId)?.bootSeq !== seq) {
+      this.sendMsg({
+        type: 'network:error', sessionId, requestId,
+        message: 'The device was restarted before its network was changed — try again.',
+      })
+      return
+    }
     if (!deviceId) {
       this.sendMsg({
         type: 'network:error', sessionId, requestId,

@@ -17,12 +17,13 @@ pre-commit:
       glob:
         - ".github/*.{yml,yaml}"
         - ".github/**/*.{yml,yaml}"
+        - "action.yml"
       # The CI version first, so a newer local zizmor cannot block a commit CI accepts.
       run: |
         if command -v uvx >/dev/null 2>&1; then
-          uvx zizmor@1.33.1 --offline --min-severity medium .github/
+          uvx zizmor@1.33.1 --offline --min-severity medium action.yml .github/
         elif command -v zizmor >/dev/null 2>&1; then
-          zizmor --offline --min-severity medium .github/
+          zizmor --offline --min-severity medium action.yml .github/
         else
           echo "zizmor not installed; the CI zizmor job will check (brew install zizmor)"
         fi

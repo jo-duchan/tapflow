@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  AgentResources,
   AdmissionRefusal, BootRefusalReason, BrowserToRelay, RunResetRequest, ServiceTier, DeviceSummary, SessionStartFailure,
 } from '@tapflowio/protocol'
 import { WebSocket } from 'ws'
@@ -140,6 +141,7 @@ export interface StreamListener {
 export interface AgentSession {
   agentName?: string
   platform?: string
+  resources?: AgentResources
   devices: DeviceSummary[]
 }
 
@@ -225,8 +227,9 @@ function correlatesWith(msg: RelayMsg, requestId: string): boolean {
  * host timeout below this number turns the diagnosis back into silence.
  */
 // 240 s, not the 180 s it was: this client's boot can carry a run reset, which runs before `device:ready` for up to
-// agent-core's `RUN_RESET_BUDGET_MS` after the slowest boot poll. `bootDeadlineOutlivesAgent.test.mjs` holds the sum.
-const BOOT_DEADLINE_MS = 240_000
+// agent-core's `RUN_RESET_BUDGET_MS` after the slowest boot poll. 250 s since an Android boot also puts a device left
+// offline back on the network before `device:ready` (#1552). `bootDeadlineOutlivesAgent.test.mjs` holds the sum.
+const BOOT_DEADLINE_MS = 250_000
 
 // Minimal relay client for the deterministic runner: WebSocket for session and
 // input control, REST for ui-tree and screenshots. Mirrors the message shapes
@@ -319,6 +322,18 @@ export class RelayClient extends SessionChannel {
     return c.reason ? ` (relay closed ${c.code}: ${c.reason})` : ` (relay closed ${c.code})`
   }
 
+  /** Nothing here reconnects, and the relay gave the session up with the socket. */
+  protected override lostForGood(): string | undefined {
+    return this.lastClose ? `relay connection closed${this.closeDetail()}` : undefined
+  }
+
+  /** What a step decides by, read while the session was still this client's; throws when the connection has closed. */
+  private stillOurs<T>(sessionId: string, what: string, value: T): T {
+    const lost = this.lostForGood()
+    if (lost === undefined) return value
+    throw this.treeQueryFailure(sessionId, new RelayHttpError(`${what} came too late to count`, 0))
+  }
+
   disconnect(): void {
     const ws = this.ws
     this.ws = null
@@ -357,9 +372,9 @@ export class RelayClient extends SessionChannel {
     this.send(msg)
   }
 
-  async listDevices(): Promise<AgentSession[]> {
+  async listDevices(timeoutMs = 5_000): Promise<AgentSession[]> {
     this.sendFirstRequest({ type: 'agents:list' })
-    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000, 'agents:list')
+    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', timeoutMs, 'agents:list')
     return (msg['sessions'] as AgentSession[]) ?? []
   }
 
@@ -598,6 +613,9 @@ export class RelayClient extends SessionChannel {
    * - `away` — **unchanged, and deliberately.** That is the relay's 15s hold, and polling through it is the
    *   case the retry exists for.
    * - no record — unchanged: the status decides, as before.
+   *
+   * A closed connection (`lostForGood`) overrides the last two, and a read that worked too: reads go over HTTP, which can
+   * outlive the socket, and the relay may by then have given the device to another run.
    */
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {
     return (await this.queryUITreeWithTurn(sessionId, signal)).elements
@@ -606,7 +624,7 @@ export class RelayClient extends SessionChannel {
   /** The tree with the app's interface turn beside it, when the agent sent one (`UiTreeResponse.interfaceTurn`). */
   async queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn; aspect?: number }> {
     try {
-      return parseUITreeResponse(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/ui-tree`, 'ui-tree query', signal))
+      return this.stillOurs(sessionId, 'ui-tree query', parseUITreeResponse(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/ui-tree`, 'ui-tree query', signal)))
     } catch (e) {
       throw this.treeQueryFailure(sessionId, e)
     }
@@ -619,7 +637,7 @@ export class RelayClient extends SessionChannel {
   async reach(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]> {
     try {
       const body = await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/reach`, 'reach query', signal, reachRequest(targets))
-      return readReachResults(body, targets.length)
+      return this.stillOurs(sessionId, 'reach query', readReachResults(body, targets.length))
     } catch (e) {
       // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
       if (e instanceof RelayHttpError && e.status === 404 && e.message !== 'Session not found') {
@@ -632,7 +650,7 @@ export class RelayClient extends SessionChannel {
   /** The focused field, as a flow's `assertField` checks it (#1486); `relay-predates` from a relay without the route. */
   async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
     try {
-      return readFieldBody(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/field`, 'field query', signal))
+      return this.stillOurs(sessionId, 'field query', readFieldBody(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/field`, 'field query', signal)))
     } catch (e) {
       // A 404 whose body was cut off never said `Session not found`, so it cannot tell an old relay from a missing
       // session: a request that failed, retried, rather than "update the relay".

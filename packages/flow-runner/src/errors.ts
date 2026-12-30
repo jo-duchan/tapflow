@@ -38,6 +38,15 @@ export class DeviceLacksError extends EnvironmentStepError {
   }
 }
 
+/** The network switch was refused before anything reached the device: its agent does not take one. Apart from a switch
+ *  nobody answered, which may have landed and is put back. The device is good for every other flow. */
+export class NetworkUnsupportedError extends DeviceLacksError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'NetworkUnsupportedError'
+  }
+}
+
 const markedEnvironmentFailures = new WeakSet<object>()
 
 // Keep the original error object for callers that already narrow on a public error class, while

@@ -1,0 +1,17 @@
+# setNetwork: a request sent right after each switch has to see it. It goes offline before the app starts, which is when an
+# app not told of it would find a connection. The status goes failed, ok, failed, so a tap that never landed leaves the
+# one before it and fails. It ends offline: the run puts the device back.
+# iOS needs tapflow's network extension on the Mac, and every request needs the internet. Run with --build.
+name: Network
+steps:
+  - setNetwork: offline
+  - launchApp
+  - tapOn: "Gestures"
+  - tapOn: { id: net.fetch }
+  - assertVisible: { label: "tapped:net.failed", exact: true }
+  - setNetwork: online
+  - tapOn: { id: net.fetch }
+  - assertVisible: { label: "tapped:net.ok", exact: true }
+  - setNetwork: offline
+  - tapOn: { id: net.fetch }
+  - assertVisible: { label: "tapped:net.failed", exact: true }

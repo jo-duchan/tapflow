@@ -44,7 +44,7 @@ These steps cover most scenarios.
 | Step | Form | Behavior |
 |------|------|----------|
 | `clearState` | keyword or `clearState: <bundleId>` | Resets the app data. The keyword form uses the top-level `appId`. |
-| `launchApp` | keyword or `launchApp: { arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. To pass launch arguments, see [Launch arguments](#launch-arguments). |
+| `launchApp` | keyword or `launchApp: { restart, arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. A running app is only brought forward, unless you add `restart: true` or pass launch arguments ([Resetting state](#resetting-state)). To pass launch arguments, see [Launch arguments](#launch-arguments). |
 | `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). To tap a spot inside the element, such as the switch at the end of a row, add `at` ([Tapping inside an element](#tapping-inside-an-element)). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
 | `turnOn` / `turnOff` | selector | Leaves a switch or checkbox on, or off. Presses it only when it is not in that state yet, and fails if it does not change. Takes an `expect`, as `tapOn` does. See [Switches and checkboxes](#switches-and-checkboxes). |
 | `inputText` | string, `{ text, replace: true }` or `{ secret: NAME }` | Types text into the focused input field. With `replace: true` the text replaces what the field holds instead of being added to it; on Android that needs Android 13 or later, and an older device fails the step. On iOS the text is put into a native text field from inside the app, and the app's own input rules apply as they do to a paste: text a field refuses, such as more characters than it takes, fails the step with nothing typed. Other fields, such as one in a web view, are typed by pasting. A field in an app tapflow did not start, such as one opened from the home screen, may be typed by pasting too. To avoid that, start the flow with `clearState` before `launchApp`, since `launchApp` alone does not restart an app that is already running ([Resetting state](#resetting-state)). If a field refuses the paste, text of digits only is typed one key at a time, and any other text, or a step with `replace: true`, fails. For a value that must not be written in the flow file, such as a password, see [Secrets](#secrets). |
@@ -61,6 +61,7 @@ These steps cover most scenarios.
 | `pinch` | `{ on, scale, durationMs? }` | Two fingers about the center of an element or a point. See [Pinch](#pinch). |
 | `setOrientation` | `portrait` or `landscape` | Turns the device upright or sideways. See [Orientation and posture](#orientation-and-posture). |
 | `setPosture` | `folded` or `unfolded` | Folds or unfolds a foldable device. See [Orientation and posture](#orientation-and-posture). |
+| `setNetwork` | `offline` or `online` | Takes the device offline or brings it back online. See [Going offline](#going-offline). |
 
 There is no fixed `sleep` step. Waiting is always condition-based. To wait for a transition, give `assertVisible` a `timeout`.
 
@@ -357,13 +358,50 @@ A foldable on Android 15 or later puts up a "Swipe up to continue" lock screen w
 
 A step the device cannot do ends as an environment failure. `setPosture` fails this way on a device that does not fold. `setOrientation` fails this way on a device that does not report which way it is held: an iOS device with more than one panel, or an Android device streaming over scrcpy without gRPC. With `--parallel`, the worker does not leave the device over this failure, because other flows still run fine on it.
 
+### Going offline {#going-offline}
+
+`setNetwork` takes the device offline (`offline`) and brings it back (`online`), so a flow can check offline banners, failed requests and retries.
+
+```yaml
+- tapOn: "Upload"
+- setNetwork: offline
+- assertVisible: "Upload failed"
+- setNetwork: online
+- tapOn: "Try again"
+- assertVisible: { text: "Uploaded", timeout: 20 }
+```
+
+The step waits until the device reports the change. A request the app has in progress fails within about a second, so a small upload can finish before it is cut. Use a file large enough to still be uploading.
+
+To check how the app starts with no connection, go offline first, then clear the app and launch it. `clearState` also stops the app: without it, `launchApp` only brings a running app forward ([Resetting state](#resetting-state)).
+
+```yaml
+- setNetwork: offline
+- clearState
+- launchApp
+- assertVisible: "No connection"
+```
+
+Check a screen in a WebView on iOS this way too. A WebView that is already open keeps its connections, and its requests can still succeed ([Network control limits](/testing/network-control#limits)).
+
+**`tapflow flow run` brings the device back online when a flow ends**, passed or failed, so the next flow does not start offline. If it cannot, the flow's own result stands, but no more flows run on that device. Flows left with no device to run them are counted as not run, and the run exits with code 2, or 1 if a flow failed in the app. When you cancel a run, tapflow asks the device to go back online and exits without waiting for the answer. The MCP server's `run_flow` puts the network back as it was before the flow.
+
+On iOS, `setNetwork: offline` has two requirements:
+
+- The [network extension](/operate/network-extension) is installed on every Mac that runs the flows, CI Macs included.
+- The flow launches the app with `launchApp`, before this step or right after it. Only `clearState`, `setOrientation` and `setPosture` can come between. tapflow can take an app offline only if tapflow launched it.
+
+The step ends as an environment failure when one of these is missing, or when the device does not confirm the change on either platform. On iOS, a flow also ends this way when the device comes back online by itself, because what it checked while offline can no longer be trusted.
+
 ### Resetting state
 
 `clearState` wipes the app data so every run starts from the same state. It uses `pm clear` on Android and empties the app data container on iOS. The installed binary survives either way, so you can follow `clearState` with `launchApp`.
 
 `tapflow flow run` also resets the device once, before its first flow, unless you pass `--no-reset`, to clear what an earlier run left in the app. Flows after the first are not reset between them. On iOS the reset also covers the keychain and privacy permissions of every app on the simulator. A reset that fails, or an agent or relay too old to reset, is reported, and the run goes on. What each platform resets, and when the build is included, is listed under [`tapflow flow run`](/reference/cli#tapflow-flow-run). `clearState` is still how a flow resets its app between its own steps.
 
-If the app is already running, `launchApp` does not restart it: it brings the app forward on whatever screen it was last on. A `launchApp` with [launch arguments](#launch-arguments) is the exception. A flow can then start from a screen an earlier run or a manual test left behind, so a flow that must start from the app's first screen puts `clearState` before `launchApp`. `clearState` stops the app before wiping its data.
+If the app is already running, `launchApp` does not restart it: it brings the app forward on whatever screen it was last on. A flow can then start from a screen an earlier run or a manual test left behind, so a flow that must start from the app's first screen puts `clearState` before `launchApp`. `clearState` stops the app before wiping its data.
+
+To start the app again in the middle of a flow and keep its data, for example to check that a sign-in survives a restart, use `launchApp: { restart: true }`. A `launchApp` with [launch arguments](#launch-arguments) also stops the app and starts it again. `restart` needs a relay and an agent that support it. With an older one the step ends as an environment failure.
 
 ```yaml
 # uses the top-level appId
@@ -371,6 +409,9 @@ If the app is already running, `launchApp` does not restart it: it brings the ap
 
 # names a different bundle
 - clearState: com.other.app
+
+# restarts the app, keeping its data
+- launchApp: { restart: true }
 ```
 
 ### Launch arguments {#launch-arguments}
@@ -408,7 +449,7 @@ If the app is already running, `launchApp` does not restart it: it brings the ap
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build` takes the ID of a build uploaded to the relay ([Upload from CI](/operate/ci-distribution)). A flow with a `launchApp` step needs it. You can pass several files at once.
+`--build` takes the ID of a build uploaded to the relay. [`tapflow build upload`](/reference/cli#tapflow-build-upload) uploads one and prints its ID, and [`tapflow build latest`](/reference/cli#tapflow-build-latest) finds the newest one already there. For a CI job that uploads a build and runs flows on it, see [Run flows in CI](/automation/ci). A flow with a `launchApp` step needs a build ID. You can pass several files at once.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42
@@ -433,7 +474,7 @@ With no token, or a `view` token, the relay cannot say which app the build is. T
 
 ### Run records {#run-records}
 
-With a token that can write records, the runner records the run on the relay: each flow's pass, fail or skip, why a flow was skipped, its steps, a screenshot of the screen each flow failed on or ended on, the device it ran on and what was reset on it, and the build passed with `--build`. In CI it also records the provider, branch, commit and a link to the CI run. When the relay created the record, the runner prints its id on a `recorded as run` line at the end of the run, followed outside CI by a link to the run's dashboard page. The records are on the dashboard's [Flow Runs](/automation/runs) page.
+With a token that can write records, the runner records the run on the relay: each flow's pass, fail or skip, why a flow was skipped, its steps, a screenshot of the screen each flow failed on or ended on, the device it ran on and what was reset on it, and the build passed with `--build`. In CI it also records the provider, branch, commit and a link to the CI run. When the relay created the record, the runner prints its id on a `recorded as run` line at the end of the run. Outside CI, or with [`--dashboard-url`](/automation/ci#run-link), a link to the run's dashboard page follows it. The records are on the dashboard's [Flow Runs](/automation/runs) page.
 
 - Recording never changes the result or the exit code. If the relay does not answer or refuses the record, the runner prints one warning line and records nothing more for that run. A screenshot the relay cannot take (for example, one over 5 MB) gets its own warning, and the rest of the run is still recorded. At the end of a run it waits at most 10 seconds for the record to finish sending. Capturing a passed flow's last screen takes one screenshot before the next flow starts, at most 5 seconds.
 - While recording, the runner also sends each flow's video. It cuts the device stream it already receives, so a flow never waits on the video being sent. On iOS it asks the agent for an H.264 stream for this, and when the agent is set to send JPEG (`TAPFLOW_IOS_CODEC=jpeg`) no video is kept. If video cannot be sent, the runner prints one warning line and the record carries on. At the end of a run the record is sent first, and video gets what is left of the 10 seconds.
@@ -447,9 +488,9 @@ The exit codes are a contract so CI can tell what happened.
 
 | Code | Meaning |
 |------|---------|
-| `0` | At least one flow ran, and every flow that ran passed |
-| `1` | At least one product failure, including a run with both product and environment failures |
-| `2` | Environment/config error before execution, every failed flow was environmental, or a `--parallel` run with no product failure left flows that no device ran |
+| `0` | At least one flow ran, and every flow that ran passed, on a [retry](#retries) or not |
+| `1` | At least one product failure, including a run with both product and environment failures. With `--fail-on-flaky`, also a run where a flow passed only on a retry, whatever else failed. |
+| `2` | Environment/config error before execution, every failed flow was environmental, or a run with no product failure left flows that no device ran |
 | `130` | Cancelled by `SIGINT` (Ctrl+C, or a cancelled GitHub Actions job) |
 | `143` | Cancelled by `SIGTERM` (what `kill` sends by default) |
 
@@ -457,7 +498,36 @@ Distinguishing `1` from `2` matters: a product failure (`1`) and an infrastructu
 
 A run cancelled while its flows are running leaves its session and, when it is being recorded, marks the record cancelled before it exits. A second signal exits at once.
 
+### When a step fails {#failed-steps}
+
 A failed flow leaves a screenshot from the point of failure in `.tapflow/artifacts/` (`--artifacts` changes it), and with `--junit` each flow is recorded as one `testcase`. A skipped flow is a `testcase` with `<skipped>`.
+
+Under a failed step's message, the runner prints how busy the machine was, as in `host CPU 96% · screen read 4 times, slowest 3.4 s`. The first part is the CPU use of the machine the device runs on, as its agent last reported it (every 5 seconds). The second is how many times that step read the screen, and the slowest read. High CPU use means the machine may have been too busy for the step to finish in time, so run the flow again before looking for a bug in the app. When CPU use is low and a read was slow, the app itself may have stopped responding, because reading the screen waits for the app to answer. The line never changes a flow's result or the exit code. A part that is not known is left out. The [run record](#run-records) keeps the line too.
+
+### Retrying a failed flow {#retries}
+
+A flaky flow fails on one run and passes on the next, with no change to the app. `--retries` runs a failed flow again, so a flaky flow does not fail the CI job and is still reported.
+
+```sh
+tapflow flow run .tapflow/flows/*.yaml --build 42 --retries 2
+```
+
+```text
+▶ Checkout ✗
+  tapOn("Pay"): no element matched "Pay" within 10s
+  host CPU 96% · screen read 4 times, slowest 3.4 s
+  screenshot: .tapflow/artifacts/03-Checkout-failure.jpg
+  retry 1 of 2 ✓ flaky (8.2s)
+
+12/12 flows passed, 1 flaky
+```
+
+- A flow is retried right after it fails, on the same device, up to the number you give (3 at most), and stops at the first pass. Only a product failure is retried. An environment failure is not, because the device or the relay is likely to fail the next attempt too.
+- A flow that passes on a retry counts as passed, and the exit code stays `0`. Add `--fail-on-flaky` to exit with `1` instead, for example on a nightly run where you want to find flaky flows.
+- The device is not reset and the build is not installed again before a retry, so the retry starts from the state the failed attempt left. Start the flow with `clearState`, so that every attempt starts with empty app data, and set the orientation with `setOrientation` if the flow turns the device. On iOS, `clearState` leaves keychain items in place, so an app that keeps its sign-in there may still be signed in on the retry.
+- When a flow that does not start with `clearState` passes on a retry, the runner prints a warning. Check such a flow before you treat it as flaky: the app may fail only on its first launch after an install, and a retry is no longer a first launch.
+- The [run record](#run-records) keeps the steps, the screenshot and the video of the first attempt, because that is the failure to look into. Of each retry it keeps only the result, the duration and the failure message. The run's page in **Flow Runs** lists every attempt, and [`GET /api/v1/runs/:id`](/reference/api#get-api-v1-runs-id) and the `get_run` MCP tool return them.
+- In the JUnit report, a flaky flow is a passing `testcase` with a `<flakyFailure>` for each failed attempt. When every attempt failed, the retries follow `<failure>` as `<rerunFailure>`, or `<rerunError>` for one that failed on the environment. These are the elements Maven Surefire writes.
 
 ## File location convention
 
@@ -487,10 +557,11 @@ tapflow flow import --from maestro .maestro/
 
 | Maestro | Becomes |
 |---------|---------|
-| `launchApp` (with `clearState: true`, `arguments`) | `launchApp`, after `clearState` when it cleared state. Maestro allows every permission when it launches, and tapflow does not. After `flow run`'s device reset the app asks again on every run, so add a `tapOn` on the prompt's button where the prompt appears, with the button's whole label, such as `tapOn: { label: "Allow While Using App", exact: true }` ([Selectors](#selectors)). With `--no-reset`, a permission granted in an earlier run is not asked for again. On iOS, a prompt over an app drawn in landscape cannot be selected, so tap its button by a point there ([Tapping a point](#tapping-a-point)). |
+| `launchApp` (with `clearState: true`, `stopApp`, `arguments`) | `launchApp: { restart: true }`, since Maestro stops a running app before it launches it. Right after a `clearState` in the source, which already stops the app, and with `stopApp: false`, it is `launchApp` without `restart`. `clearState: true` becomes a `clearState` before it, and a flow without one [can get one at its start](#import-clear-state). `arguments` are kept. Maestro allows every permission when it launches, and tapflow does not. After `flow run`'s device reset the app asks again on every run, so add a `tapOn` on the prompt's button where the prompt appears, with the button's whole label, such as `tapOn: { label: "Allow While Using App", exact: true }` ([Selectors](#selectors)). On iOS with `--no-reset`, a permission granted in an earlier run is not asked for again. On Android, `clearState` also takes back the permissions. On iOS, a prompt over an app drawn in landscape cannot be selected, so tap its button by a point there ([Tapping a point](#tapping-a-point)). |
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | The step of the same name. `longPressOn` holds for 3000 ms, as Maestro does. |
 | `inputText` | `inputText`. Text that is a whole `${NAME}` becomes `inputText: { secret: NAME }`, so its value is in neither the flow nor the report. See [Secrets](#secrets). The secret is named after where the value comes from: `--env` or a variable never set keeps its own name, and a value written in an `env` keeps the name it was set under. |
 | `openLink` | `openUrl` |
+| `setAirplaneMode` | `setNetwork`: `enabled` becomes `offline`, `disabled` becomes `online`. Maestro's command does nothing on iOS, while `setNetwork` takes the simulator offline and needs [the setup for it](#going-offline). A flow that relied on an earlier one to go offline needs its own `setNetwork: offline`, since tapflow goes back online after each flow. |
 | `back` | `pressButton: back` |
 | `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
 | `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose center it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
@@ -514,17 +585,24 @@ The conversion aims never to let a step pass where Maestro's command would have 
 A command that cannot be converted is a gap in the report, with its file, line and source text. A flow with a gap gets no flow file. These are gaps:
 
 - A flow file with no config section, or with one that names neither `appId` nor `url`, subflows included. Maestro refuses to run such a file.
-- Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
+- Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `toggleAirplaneMode`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
 - `repeat` with `while`, `runFlow` with `when`, and `onFlowStart` / `onFlowComplete` hooks.
 - `optional: true`, since a tapflow step either runs or fails the flow.
 - Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `selected`, `focused`, and `checked` anywhere but in `assertVisible` and the `visible` of `extendedWaitUntil`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
 - `index`, because Maestro counts matches by screen position and tapflow in tree order, so the same index could tap another element.
 - `assertNotVisible`, and `extendedWaitUntil` with `notVisible`. Maestro matches `text` and `id` ignoring case, and text also against hint text, so a narrower match could make these assertions pass while the element is on screen.
-- `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
+- `launchApp` with `clearKeychain` or `permissions`, with `stopApp: false` and `arguments` together, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
 - `${...}` that is a JavaScript expression, a variable that is not set, or an `env` key with no value. A `runFlow` file path with `${...}`, which Maestro does not fill either. Typed text that mixes a variable with other text, which cannot be a secret, and one secret name standing for two different values in a flow.
 - A flow that would be over 10,000 steps once its `repeat`s are written out.
 
 Options that only change how Maestro waits for or retries something, such as `waitForAnimationToEnd`, `retryTapIfNoChange` and `scrollUntilVisible`'s `speed`, are left out and listed as removed. tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving. So are options written as their default, such as `optional: false`, a subflow's `name` and `tags`, `jsEngine`, and config keys Maestro keeps without acting on them. A web flow's `url` is a gap.
+
+### Where a converted flow starts {#import-clear-state}
+
+Maestro keeps the app's data between flows unless a flow clears it. When the source does not clear the data before it opens the app, the converted flow gets a `clearState` at its start, so it does not pass or fail on the app data the flow before it left. The report marks that step as added, and the output counts the flows that got one. On iOS, `clearState` leaves keychain items in place, so an app that keeps its sign-in there may still start signed in.
+
+- If a flow builds on what another flow left, such as a sign-in, the converted flow can fail when you run it. Put the sign-in steps in the flow itself, or remove the added `clearState` and pass the flow after the one that signs in, in one `flow run`. Keep `restart: true` on its `launchApp`, so the app still starts again as it does in Maestro.
+- No `clearState` is added when the source's first `launchApp` says `clearState: false` or `stopApp: false`, when the flow touches the app before it launches it, or when it never opens the app. The output lists these flows, because what an earlier flow left can change their result.
 
 ### The import report {#import-report}
 
@@ -552,6 +630,7 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
 | Field | Meaning |
 |-------|---------|
 | `complete` | `true` when no item is a gap. Only then is the flow file written. |
+| `clearState` | Where the `clearState` at the start of a complete flow came from: `source` when the source clears the data before it opens the app, `added` when the conversion added it, or `none` when the flow has none. Left out when the report has a gap. |
 | `assertions` | `source` is how many assertion commands the source runs, those inside a gap included, counted as the flow would run: once per subflow call and per `repeat` pass, and a conditional body once. `converted` is how many assertion steps the conversion wrote. A conditional body is a gap, so its assertions count in `source` and not in `converted`, and the difference shows what was lost. |
 | `items[].kind` | `step` (a converted step, in the flow file's form), `removed` or `gap` |
 | `items[].reason` | For a gap: `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable` or `unreadable`. For a removed command: `implicit`. |

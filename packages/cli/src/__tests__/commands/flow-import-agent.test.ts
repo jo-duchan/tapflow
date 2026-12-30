@@ -634,6 +634,31 @@ describe('flow import --agent: resume', () => {
     expect(exists('.tapflow/import/login.staging/login.failed.yaml')).toBe(false)
   })
 
+  // A newer tapflow can convert the same source differently (#1212's follow-up did), and --overwrite would run every
+  // finished unit's agent again.
+  it('says how to keep finished units when a converted flow no longer matches', async () => {
+    write('m/ok.yaml', 'appId: com.a\n---\n- launchApp\n')
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    fs.appendFileSync(path.join(dir, '.tapflow/flows/ok.yaml'), '# older\n')
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(2)
+    expect(output()).toMatch(/move the files above and run again/)
+    expect(output()).not.toMatch(/The AI agent finished/)
+    fs.rmSync(path.join(dir, '.tapflow/flows/ok.yaml'))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(1)
+  })
+
+  it('says which file above the agent finished, when tapflow has come to convert that flow itself', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    write('m/login.yaml', 'appId: com.a\n---\n- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(2)
+    expect(output()).toMatch(/The AI agent finished \.tapflow\/flows\/login\.yaml/)
+  })
+
   it('does not skip a unit whose flow was removed from --out', async () => {
     write('m/login.yaml', GAPPED)
     agentScripts.push(saves('login', { 'login.yaml': FLOW }))

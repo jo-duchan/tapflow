@@ -50,6 +50,17 @@ Connects to the relay over WebSocket + REST (`TapflowClient`), registers MCP too
 
 `run_flow` replays a `@tapflowio/flow-runner` YAML flow deterministically (no LLM at replay time) over this process's existing relay connection — it shares the session joined via `connect_device`, so it never opens a second WebSocket or hits "Session busy".
 
+**`set_network` is judged by flow-runner's `switchNetwork`, never here** (#1552), so it and a flow's `setNetwork` cannot
+disagree on what offline means. An app yet to start is a success with a note, and `launch_app` asks again after a launch
+made while this client has the device offline; a `run_flow` with no `setNetwork` of its own does not ask. A switch that got only halfway (`hooks-not-installed`)
+is undone, since a device cut off while its app is told it is online is no state to test in. **Whoever took it offline
+brings it back**: `disconnect_device` and `TapflowClient.close` (SIGINT, SIGTERM) send `online` for a device in
+`tookOffline`; one found offline (`foundOffline`, at the join) is only told of by `connect_device` and left so, since a person may have, until `set_network` brings it online: an offline after that is the agent's. When a reset, a boot or the device ends an offline, the next tool's answer says so (`heldOffline`, in the `register` wrapper). `close` waits
+1.5 s, under the 2 s the TypeScript SDK gives a server between SIGTERM and SIGKILL. A socket the relay closed leaves the
+device as it is. The join waits up to a second for the `network:state` the relay asks a running device for, which nothing
+correlates. In a capture, `AgentCapture.networks` is where the device said it was, asked or not: it tells a step done
+offline and a device that came back by itself, which the actions alone cannot.
+
 `query_ui_tree` returns the unified element schema (`role`/`label`/`identifier`/`placeholder`/`frame`/`enabled`/`rawRole`) via `GET /api/v1/sessions/:sessionId/ui-tree`. Frames are normalized 0-1 in the screenshot's space — `query_ui_tree` turns each frame by `interfaceTurn` via `toFramePoint` (#1119), so a frame center multiplied by the screenshot pixel size feeds straight into `tap` and `swipe` even on an iOS app drawn in landscape (where the screenshot stays the portrait framebuffer). The capture recorder (`recording(sessionId)?.tree`) still receives unturned app-space elements with `interfaceTurn`, because it maps pixel taps back via `fromFramePoint`.
 
 ### MCP Flow Capture (L6a): this server keeps the record, the relay keeps none

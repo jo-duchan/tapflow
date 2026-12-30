@@ -1,7 +1,7 @@
 import type { BrowserToRelay, CaptureObservation, UIElement } from '@tapflowio/protocol'
 import { fromFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import { reachSubject, type AgentAction, type AgentCapture, type TreeRead } from '@tapflowio/flow-runner/browser'
-import type { FlowDriver, Viewport } from '@tapflowio/flow-runner'
+import type { FlowDriver, NetworkPosition, Viewport } from '@tapflowio/flow-runner'
 
 /** How long a capture outlives the device it was made on (D8): an upper bound, not a promise. It holds what was typed,
  *  passwords included, so it is dropped sooner when a new capture opens or this process ends. */
@@ -23,6 +23,7 @@ export class AgentCaptureRecorder implements AgentCapture {
   readonly trees: TreeRead[] = []
   /** When a Verify reset this capture's device: a tree read after it says nothing of what was done before it. */
   readonly resets: number[] = []
+  readonly networks: Array<{ at: number; offline: boolean }> = []
   /** The app's interface turn from the latest tree, to carry a screenshot pixel into the app's space as a flow's points
    *  are. Undefined (Android, an older agent) turns nothing. */
   turn: InterfaceTurn | undefined
@@ -58,6 +59,14 @@ export class AgentCaptureRecorder implements AgentCapture {
   /** A Verify is about to reset the device the capture is on. */
   noteReset(): void {
     this.resets.push(this.now())
+  }
+
+  /** The `client.onNetworkState` listener, and where the device was as the capture opened. Kept through a Verify too: its
+   *  reset brings the device online, and what is done after it is done there. */
+  noteNetwork(sessionId: string, position: NetworkPosition | undefined): void {
+    const offline = position === 'offline'
+    if (sessionId !== this.sessionId || position === undefined || this.networks.at(-1)?.offline === offline) return
+    this.networks.push({ at: this.now(), offline })
   }
 
   /** The `client.onSend` listener. */

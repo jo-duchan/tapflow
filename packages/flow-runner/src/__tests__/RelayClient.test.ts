@@ -113,7 +113,7 @@ describe('RelayClient.queryUITree — transient vs permanent classification', ()
     vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(403))
     await expect(client().readField('s1')).rejects.toMatchObject({ status: 403 })
     vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(401))
-    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringContaining('the relay at') })
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringMatching(/the relay.* did not accept the token/) })
   })
 
   it('carries the server error message', async () => {
@@ -1111,6 +1111,13 @@ describe('RelayClient — session lifecycle (#512, finding 4)', () => {
     await expect(install).resolves.toBeUndefined()
   })
 
+  it('waits for the device list no longer than it is told', async () => {
+    const { client } = await harness()
+    const began = Date.now()
+    await expect(client.listDevices(30)).rejects.toThrow('timed out')
+    expect(Date.now() - began).toBeLessThan(2_000)
+  })
+
   // `agents:list` carries no session on the wire, so no session ending can be about it.
   it('leaves a session-less waiter alone', async () => {
     const { client, push } = await harness()
@@ -2093,6 +2100,25 @@ describe('RelayClient launch options', () => {
     const err = await other.client.launchApp('s1', 7, { env: { A: '1' } }).catch((e: unknown) => e)
     expect((err as Error).message).toMatch(/env is iOS-only/)
     expect(isEnvironmentStepFailure(err)).toBe(false)
+  })
+
+  // A launch without the restart brings the app forward as it was, so every way of losing it has to fail.
+  it('sends a restart and takes the agent\'s word that it did it', async () => {
+    const { client, received } = await relay({ features: ['launch-options', 'launch-restart'], applied: { arguments: [], env: [], restart: true } })
+    expect(await client.launchApp('s1', 7, { restart: true })).toEqual({ arguments: [], env: [], restart: true })
+    expect(received.find((m) => m['type'] === 'app:launch')).toMatchObject({ restart: true })
+  })
+
+  it.each([
+    ['a relay that strips it', { features: ['launch-options'] }, /relay is too old to restart/, false],
+    ['an answer with no applied', { features: ['launch-options', 'launch-restart'] }, /did not say it restarted/, true],
+    ['an answer that names no restart', { features: ['launch-options', 'launch-restart'], applied: true }, /did not say it restarted/, true],
+  ])('fails a restart as environment on %s', async (_, opts, message, sent) => {
+    const { client, received } = await relay(opts)
+    const err = await client.launchApp('s1', 7, { restart: true }).catch((e: unknown) => e)
+    expect((err as Error).message).toMatch(message)
+    expect(isEnvironmentStepFailure(err)).toBe(true)
+    expect(received.some((m) => m['type'] === 'app:launch')).toBe(sent)
   })
 
   it('asks the relay nothing for a plain launch, and needs no applied keys', async () => {

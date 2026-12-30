@@ -155,11 +155,13 @@ describe.each(Object.entries(DOCS))('docs/%s cli.md matches the registered CLI',
     // 29 since `flow run --include-tags` / `--exclude-tags` (2026-10-23); 30 since `flow run --admission-timeout`, 32 since
     // `--service-tier` / `--keep` (2026-10-23); 33 since `flow run --no-reset` (2026-10-24); 35 since `--parallel` / `--platform` (2026-10-25);
     // 36 since `flow run --secret` (2026-11-08); 19 and 40 since `flow import` and its `--from` / `--out` / `--env` / `--overwrite`;
-    // 44 since `flow import --agent` / `--agent-timeout` / `--limit` / `--yes` (2026-12-18).
+    // 46 since `flow run --retries` / `--fail-on-flaky` (2026-12-28);
+    // 21 and 53 since `build upload` / `build latest` and `flow run --result` (2026-12-28);
+    // 55 since `flow run --summary` / `--dashboard-url` (2026-12-29).
     const code = codeSurface(cli)
-    expect(code.invocations.size).toBe(19)
-    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(44)
-    expect(docSurface(markdown).invocations.size).toBe(19)
+    expect(code.invocations.size).toBe(21)
+    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(55)
+    expect(docSurface(markdown).invocations.size).toBe(21)
 
     expect(parity(cli, markdown)).toEqual({ undocumented: [], nonexistent: [] })
   })

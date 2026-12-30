@@ -1,11 +1,14 @@
 import { holdStill, MAX_HOLD_MS } from './hold.js'
 import type {
+  NetworkStatePayload,
   BrowserToRelay, ChromePayload, InputErrorReason, LaunchApplied, LaunchOptions, PosturesPayload, SessionTerminatedReason,
 } from '@tapflowio/protocol'
 import { PlatformError } from '@tapflowio/agent-core/errors'
+import { hasLaunchValues } from '@tapflowio/protocol/launch'
 import { chromeOrientation } from '@tapflowio/protocol/screen'
 import type { PinchFingers } from './engine.js'
-import { DeviceLacksError, markEnvironmentFailure, TransientQueryError } from './errors.js'
+import { DeviceLacksError, NetworkUnsupportedError, markEnvironmentFailure, TransientQueryError } from './errors.js'
+import { isBackOnline, isNetworkState, NETWORK_ANSWER_MS } from './network.js'
 import { keyModifierBits, type KeyModifier } from './schema.js'
 import {
   InputRefusedError, InputUnconfirmedError, RelayClosedError, RelayHttpError, RequestTimeoutError, SessionEndedError,
@@ -222,6 +225,10 @@ export abstract class SessionChannel {
   private readonly chromes = new Map<string, ChromePayload>()
   /** The latest postures the relay sent for each session — what `setPosture` picks an id from. Same lifetime. */
   private readonly postures = new Map<string, PosturesPayload>()
+  /** How many times each session's device was reported back online by itself: told unasked, so kept. Same lifetime. */
+  private readonly networkLosses = new Map<string, number>()
+  /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what `leaveSession` undoes. */
+  private readonly tookOffline = new Map<string, string>()
   /** A gesture this client opened and has not ended, per session — what `leaveSession` closes before it goes. */
   private readonly openGestures = new Map<string, OpenGesture>()
 
@@ -363,6 +370,11 @@ export abstract class SessionChannel {
     if (msg['type'] === 'device:postures' && typeof msg['sessionId'] === 'string' && isPostures(msg['payload'])) {
       this.postures.set(msg['sessionId'], msg['payload'])
     }
+    if (msg['type'] === 'network:state' && typeof msg['sessionId'] === 'string' && isNetworkState(msg['payload'])) {
+      if (msg['payload'].available === false && msg['payload'].reason === 'enforcement-lost') {
+        this.networkLosses.set(msg['sessionId'], this.networkLost(msg['sessionId']) + 1)
+      }
+    }
     if (msg['type'] === 'error' && typeof msg['sessionId'] !== 'string' && !this.addressSkewLogged) {
       // A relay older than L5d. The refusal matches no waiter, so the join times out with no reason — this is
       // the only trace. One flow run holds one client, so once is once.
@@ -448,6 +460,11 @@ export abstract class SessionChannel {
     // down. No pairing is worse than today, so this needs no capability check. A pinch is only ended: its moves have
     // already applied it, and the wire has no pinch cancel.
     this.liftOpenGesture(sessionId)
+    // Nor does anything put the network back: a leave keeps the device up as it is, offline until its next boot. A
+    // cancelled run ends here, before the engine can. Unanswered, like the gesture; the relay routes it before the leave.
+    if (this.tookOffline.delete(sessionId)) {
+      this.send({ type: 'network:set', sessionId, requestId: newRequestId(), payload: { offline: false } })
+    }
     this.send({ type: 'session:leave', sessionId })
     this.settleSessionWaiters(sessionId, (w) => new SessionLeftError(
       `${w.what} failed: this client left session ${sessionId} while the request was in flight. Whether it ` +
@@ -466,10 +483,17 @@ export abstract class SessionChannel {
   }
 
   /**
+   * How the connection this channel sends on was lost for good, or `undefined` while it is open or can come back. A host
+   * that never reconnects says so here, and a read that fails after it ends its step (#1250).
+   */
+  protected lostForGood(): string | undefined { return undefined }
+
+  /**
    * What a failed ui-tree read means, for a host that read it over its own transport. **Judged by what this client
    * knows about the session before the HTTP status**: a `terminated` session can never answer again and a rebound one
    * cannot answer *this run* — nothing in a flow boots — so those fail now and name the cause, while a retryable status
-   * becomes a `TransientQueryError` the runner polls past. Permanent failures keep their type.
+   * becomes a `TransientQueryError` the runner polls past, unless the connection is `lostForGood`. Permanent failures
+   * keep their type.
    */
   protected treeQueryFailure(sessionId: string, e: unknown): unknown {
     const s = this.lifecycle.get(sessionId)
@@ -488,13 +512,16 @@ export abstract class SessionChannel {
       return new SessionUnavailableError(`ui-tree query failed — ${why}`, { cause: e })
     }
     if (e instanceof RelayHttpError && !e.permanent && !PERMANENT_QUERY_STATUSES.has(e.status)) {
+      // Only a read worth asking again: a refusal already names its fix, a token's above all.
+      const lost = this.lostForGood()
+      if (lost !== undefined) return new SessionUnavailableError(`${e.message} — ${lost}`, { cause: e })
       return new TransientQueryError(e.message, { cause: e })
     }
     return e
   }
 
   /** Close the gesture this client left open on the session, unanswered — see `leaveSession`. A held button is let go. */
-  private liftOpenGesture(sessionId: string): void {
+  protected liftOpenGesture(sessionId: string): void {
     const open = this.openGestures.get(sessionId)
     if (!open) return
     this.openGestures.delete(sessionId)
@@ -590,8 +617,14 @@ export abstract class SessionChannel {
   async launchApp(sessionId: string, buildId: number, options?: LaunchOptions): Promise<LaunchApplied | undefined> {
     // An older relay's validator strips both fields and the launch still answers done, so a flow that asked for
     // arguments would pass having launched without them.
-    if (options && !(await this.relayFeatures()).includes('launch-options')) {
-      throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+    if (options) {
+      const features = await this.relayFeatures()
+      if (hasLaunchValues(options) && !features.includes('launch-options')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+      }
+      if (options.restart && !features.includes('launch-restart')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to restart the app — update the relay'))
+      }
     }
     const requestId = newRequestId()
     this.send({ type: 'app:launch', sessionId, requestId, buildId, ...options })
@@ -608,10 +641,14 @@ export abstract class SessionChannel {
     }
     // The agent names the keys it applied. Sent with keys and answered without them means something on the way
     // dropped them, which the feature check above cannot see past the relay.
-    if (options && msg['applied'] === undefined) {
+    if (hasLaunchValues(options) && msg['applied'] === undefined) {
       throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent launched the app without the launch arguments — update tapflow on that Mac'))
     }
     const applied = msg['applied']
+    // Its own answer, since the app coming forward as it was is what a launch without it does.
+    if (options?.restart && (applied as Partial<LaunchApplied> | null | undefined)?.restart !== true) {
+      throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent did not say it restarted the app — update tapflow on that Mac'))
+    }
     if (applied === undefined) return undefined
     // Read off an agent's reply, which nothing on the way validates; a malformed one would throw later, after the
     // app is up, and be counted as the app failing.
@@ -867,6 +904,49 @@ export abstract class SessionChannel {
       if (e instanceof RequestTimeoutError) throw markEnvironmentFailure(this.failed(sessionId, `setPosture: the device did not report ${posture} within ${timeoutMs / 1000}s`))
       throw e
     }
+  }
+
+  /**
+   * Take the device offline or bring it back, resolving to what it answers, `available: false` included: the engine
+   * judges it (`FlowNetwork`). Rejects when nothing answered or the switch never reached a device.
+   */
+  async setNetwork(sessionId: string, offline: boolean): Promise<NetworkStatePayload> {
+    const requestId = newRequestId()
+    const what = `network ${offline ? 'offline' : 'online'}`
+    const answered = this.waitFor(
+      (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
+      NETWORK_ANSWER_MS, what, sessionId,
+    )
+    // Before the send: an answer that never comes may still have landed.
+    const owed = this.tookOffline.get(sessionId)
+    if (offline) this.tookOffline.set(sessionId, requestId)
+    const undoes = this.tookOffline.get(sessionId)
+    try {
+      this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
+    } catch (e) {
+      answered.catch(() => {})
+      throw e
+    }
+    const msg = await answered
+    if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
+      // This one changed nothing; an earlier one the device took is still to undo.
+      if (this.tookOffline.get(sessionId) === requestId) {
+        if (owed === undefined) this.tookOffline.delete(sessionId)
+        else this.tookOffline.set(sessionId, owed)
+      }
+      throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
+    }
+    if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
+      throw markEnvironmentFailure(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`))
+    }
+    // Not an offline sent after this one: its answer is still to come.
+    if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
+    return msg['payload']
+  }
+
+  /** How many times this session's device was reported back online by itself (`enforcement-lost`). */
+  networkLost(sessionId: string): number {
+    return this.networkLosses.get(sessionId) ?? 0
   }
 
   /** A gesture `leaveSession` closed while its sender was still pacing it: the leave is why, and it says so. */

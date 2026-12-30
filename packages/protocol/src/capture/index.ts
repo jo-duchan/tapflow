@@ -23,6 +23,9 @@ export type CaptureEntry =
   /** The device's chrome changed (a turn, a fold), images emptied. `unknown`: agent chrome is not validated by the
    *  relay, so a reader narrows it. It lags a turn by 0.6–3.6 s, so it describes the steps, it does not place them. */
   | { at: number; kind: 'chrome'; chrome: unknown }
+  /** Whether the device is off the network, as its agent reported it: what the capture starts with, and each report
+   *  after. A step taken offline is replayed offline, though the switch may be out of the range or the capture. */
+  | { at: number; kind: 'network'; offline: boolean }
   /**
    * The keyboard-focused text field, read by the relay while the person was typing (#1135): what the keys really typed,
    * which the keys alone cannot say (the device's IME, its language, Caps Lock). `focus` is read at a run's first

@@ -44,6 +44,9 @@ export function keyModifierBits(modifiers: readonly KeyModifier[] = []): number 
   return modifiers.reduce((bits, m) => bits | KEY_MODIFIER_BITS[m], 0)
 }
 
+/** Where a flow puts the device's network (#1552). A target, never a toggle, as `setOrientation`. */
+export type NetworkPosition = 'offline' | 'online'
+
 export type Step =
   | { type: 'clearState'; appId?: string }
   | { type: 'launchApp'; options?: LaunchOptions }
@@ -89,6 +92,7 @@ export type Step =
   | { type: 'pinch'; on: Selector | [number, number]; scale: number; durationMs: number }
   | { type: 'setOrientation'; orientation: 'portrait' | 'landscape' }
   | { type: 'setPosture'; posture: 'folded' | 'unfolded' }
+  | { type: 'setNetwork'; network: NetworkPosition }
 
 /** A screen's size in the device's own units (iOS points, Android pixels), the shorter side first. */
 export interface Viewport {
@@ -337,14 +341,15 @@ function parseAction(raw: unknown, ctx: string): Step {
     case 'launchApp': {
       // `launchApp:` with nothing after it is YAML null, the same step as the bare keyword.
       if (value === null) return { type: 'launchApp' }
-      if (!isRecord(value)) throw new ValidationError(`${ctx}: "launchApp" takes { arguments, env } or nothing`)
-      const { arguments: args, env, ...rest } = value
+      if (!isRecord(value)) throw new ValidationError(`${ctx}: "launchApp" takes { arguments, env, restart } or nothing`)
+      const { arguments: args, env, restart, ...rest } = value
       const unknownKeys = Object.keys(rest)
-      if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown launchApp keys: ${unknownKeys.join(', ')} (expected arguments, env)`)
+      if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown launchApp keys: ${unknownKeys.join(', ')} (expected arguments, env, restart)`)
+      if (restart !== undefined && restart !== true) throw new ValidationError(`${ctx}: launchApp restart takes only true; leave it out to bring a running app forward as it is`)
       // The same check the relay and the agents apply, so a flow that loads is one every door accepts.
       const problem = launchOptionsProblem({ arguments: args, env })
       if (problem) throw new ValidationError(`${ctx}: launchApp ${problem}`)
-      const options = compactLaunchOptions({ arguments: args, env } as LaunchOptions)
+      const options = compactLaunchOptions({ arguments: args, env, restart } as LaunchOptions)
       return options ? { type: 'launchApp', options } : { type: 'launchApp' }
     }
     // An array is a point and anything else a selector, as `pinch.on` reads them.
@@ -510,6 +515,10 @@ function parseAction(raw: unknown, ctx: string): Step {
       // end of the device's list it wants: folded is the most closed posture, unfolded the most open.
       if (value !== 'folded' && value !== 'unfolded') throw new ValidationError(`${ctx}: "setPosture" must be folded or unfolded`)
       return { type: 'setPosture', posture: value }
+    }
+    case 'setNetwork': {
+      if (value !== 'offline' && value !== 'online') throw new ValidationError(`${ctx}: "setNetwork" must be offline or online`)
+      return { type: 'setNetwork', network: value }
     }
     default:
       throw new ValidationError(`${ctx}: unknown step "${key}"${STEP_HINTS[key!] ?? ''}`)

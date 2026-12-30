@@ -24,8 +24,11 @@ The filters are kept in the URL, so you can share a filtered list as a link.
 A run's page lists its flows in the order they ran.
 
 - A failed flow shows its failure message, each step's result and a screenshot from the moment it failed. A passed flow shows the screen it ended on, so you can see where it finished: a login flow shows the screen after sign-in. Select a screenshot to open it full size. A flow whose screenshot was not kept says why in its place: it was over the relay's 5 MB limit, what the device sent was not an image, the relay's disk was full, or the device did not return one.
+- A failed step also shows how busy the machine running the device was, and how slowly the screen was read. [Flows](/automation/flows#failed-steps) explains how to read the line. A run recorded with an older runner or relay does not have it.
 - A `tapOn`, `turnOn`, `turnOff`, `longPressOn` or `pinch` step that failed because its selector found no element, or several, lists lines to try instead under **Try instead**, from the screen at the moment it failed. Each line has a **Copy** button. [Flows](/automation/flows#selectors) explains how they are chosen.
 - A step that failed on its [`expect`](/automation/flows#expected-effects) names every element that did not appear or did not go away. If the touch should still do that, the app changed, so compare with the screenshot. If the text changes by itself, such as a status, the page gives the lines to remove from the flow file, as Flow Capture writes them, with a **Copy** button. When only a number in the text differs from run to run, such as a count kept on a server, it first gives the same lines with `ignoreNumbers: true`, to replace them with. When removing them would leave `appear`, `gone` or the whole `expect` empty, it gives that whole block, because an empty list does not load. A touch that was not checked to land on its element gets no lines, because it may have missed. When the screen already looked that way before the touch, the page points at how the flow starts instead, such as `clearState` before `launchApp`.
+- A flow that failed and then passed on a [retry](/automation/flows#retries) is marked **Flaky** and counts as passed. The list shows how many there were next to the passed count.
+- A flow that was run again lists every attempt, even if none passed. The steps, screenshot and video are the first attempt's. A retry shows its time and, if it failed, why.
 - A flow the run never reached is marked **Not run**.
 - A flow the runner chose not to run is marked **Skipped: another app** (a flow for a different app than the build) or **Skipped: tags** (left out by the tag options), with the reason beside it. The list shows how many were skipped next to the passed count. See [Choosing flows](/automation/flows#choosing-flows).
 - **Open the CI run** opens the run on the CI side when the CI recorded a link to it. For a run with a build, **Other runs of this build** lists the same build's other runs.
@@ -51,8 +54,8 @@ A run across several devices (`--parallel`) lists them at the top of its page, e
 | Status | Meaning |
 |--------|---------|
 | **Running** | In progress |
-| **Passed** | Every flow that ran passed. Skipped flows are counted apart. |
-| **Failed** | At least one flow failed on the app |
+| **Passed** | Every flow that ran passed, flaky ones included. Skipped flows are counted apart. |
+| **Failed** | At least one flow failed on the app, or a flow was flaky in a run with `--fail-on-flaky` |
 | **Environment problem** | Every failure was the environment (the device, the agent or the relay), not the app. A run that failed before any flow started is shown here too, and its page gives the reason. Shown in gray rather than red so a regression stands out. The Status filter counts it under **Failed**. |
 | **Cancelled** | The run was cancelled (Ctrl+C, a cancelled CI job). A run whose runner disconnected before saying it was over is shown here too, and its page says so. |
 
@@ -60,8 +63,8 @@ A run across several devices (`--parallel`) lists them at the top of its page, e
 
 - Give `tapflow flow run` an API-type token (`view, builds:write`) whose owner is not a Viewer, and recording starts just before the runner chooses a device, so a run that fails to find, boot or install one is still recorded. A run that stops before that, such as one with a flow file that does not parse or one that cannot reach the relay, shows only in the command's output. If the relay refuses the record or does not answer, the runner prints a warning and the run goes on with the same result ([run records](/automation/flows#run-records)). Pass it with `--token` or `TAPFLOW_TOKEN`, or keep it in the [token file](/ai-agents/mcp-server#token-file). The details are in the [Flow reference's run records](/automation/flows#run-records).
 - Add `--no-record` to skip recording.
-- Video retention is set in the **Flow run videos** card of **Settings → Default** (Admin): how many days passed flows' videos are kept and how much storage videos may use, with what is in use now. The defaults are 3 days and 20 GB. A failed flow's video is kept as long as its run unless storage runs out: when storage is full the oldest passed videos go first, and failed ones only after every passed one has gone.
-- When you run it locally, the runner prints a link to the run's page when it ends. In CI it prints the run's id only, so the relay's address stays out of the log.
+- Video retention is set in the **Flow run videos** card of **Settings → Default** (Admin): how many days passed flows' videos are kept and how much storage videos may use, with what is in use now. The defaults are 3 days and 20 GB. A failed or flaky flow's video is kept as long as its run unless storage runs out: when storage is full the oldest passed videos go first, and failed and flaky ones only after every passed one has gone.
+- When you run it locally, the runner prints a link to the run's page when it ends. In CI it prints only the run's ID, so the relay's address stays out of the log. To print the link there too, give the dashboard's address with [`--dashboard-url`](/automation/ci#run-link).
 - A run's record is deleted with its build; a record of a run with no build is deleted after 7 days.
 
 ## Related {#related}

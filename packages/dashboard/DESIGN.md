@@ -50,8 +50,8 @@ All color values are defined as CSS variables in `src/index.css`. Tailwind refer
 |-------|-------|------|-----|
 | `--destructive` | `0 100% 47%` (~`#ee0000`) | `0 70% 62%` | Destructive actions, error states |
 | `--destructive-foreground` | `#ffffff` | `#fafafa` | Text on destructive backgrounds |
-| `--warning` | `48 100% 96%` (~`#fffbeb`) | `31 60% 14%` | Background of a notice that needs attention but blocks nothing |
-| `--warning-foreground` | `31 85% 25%` | `48 65% 78%` | The notice's title. Its body stays `--foreground` |
+| `--warning` | `48 100% 96%` (~`#fffbeb`) | `31 60% 14%` | Background of a notice that needs attention but blocks nothing, and of the `warning` badge |
+| `--warning-foreground` | `31 85% 25%` | `48 65% 78%` | The notice's title (its body stays `--foreground`), the `warning` badge's text, and a short count or label (`(1 flaky)`, `Not replayed`) |
 | `--warning-border` | `48 97% 77%` (~`#fde68a`) | `31 50% 30%` | The notice's border |
 | `--warning-solid` | `40 91% 57%` (~`#f3b23b`) | `43 96% 60%` | A line or mark that needs attention: the outline on a picture that differs |
 | `--machine` | `214 100% 97%` | `215 33% 16%` | Fill of something tapflow added rather than the person: Flow Capture's checks in Edit. The touch marks' machine tone |
@@ -61,8 +61,10 @@ All color values are defined as CSS variables in `src/index.css`. Tailwind refer
 > **Dark mode `--destructive`**: lightness is raised from `47%` to `62%`. Both the `/10` background opacity and the text color need L ≥ 60% to stay visible on dark surfaces.
 
 > **`--warning` is a surface, not a solid colour.** `--destructive` fills a button, so it is the saturated
-> red and its foreground is the text on it. `--warning` is only ever a notice box's pale fill, and
-> `--warning-foreground` its title — never a dot, badge or line of text, where its near-white fill would vanish.
+> red and its foreground is the text on it. `--warning` is only ever a pale fill, a notice box's or the
+> `warning` badge's, and `--warning-foreground` the words on it. The fill is never a dot or a line of text, where near-white
+> would vanish; `--warning-foreground` alone may colour a short count or label, as Flow Runs'
+> `(1 flaky)` and Flow Capture's `Not replayed`.
 > Toasts keep sonner's own warning palette, and QASession's status dots and `Stale` label are still raw amber. It follows the avatar palette's rule: light
 > mode pairs a pale fill with a dark title, dark mode a desaturated dark fill with a light one, and the
 > title colours are slot 3's. The body is `--foreground` because it has to be read — `--muted-foreground`
@@ -271,7 +273,7 @@ files themselves — the library or the screens — starts with [design/figma.md
 | Select | `components/ui/select.tsx` | size 4 × state 3 × content 2 | [select.md](./design/components/select.md) |
 | Dialog | `components/ui/dialog.tsx` | size 4 × actions 4 | [dialog.md](./design/components/dialog.md) |
 | Separator | `components/ui/separator.tsx` | orientation 2 | [separator.md](./design/components/separator.md) |
-| Badge | `components/ui/badge.tsx` | variant 10 (variant 4 + tone 6) | [badge.md](./design/components/badge.md) |
+| Badge | `components/ui/badge.tsx` | variant 11 (variant 4 + tone 7) | [badge.md](./design/components/badge.md) |
 | AlertDialog | `components/ui/alert-dialog.tsx` | — | [alert-dialog.md](./design/components/alert-dialog.md) |
 | Tooltip | `components/ui/tooltip.tsx` | — | [tooltip.md](./design/components/tooltip.md) |
 | TechLabel | `components/ui/tech-label.tsx` | tone 2 | [tech-label.md](./design/components/tech-label.md) |

@@ -80,6 +80,12 @@ describe('resolveToken', () => {
     expect(resolveToken({ relayUrl: 'ws://localhost:4000', env: env(), warn }).token).toBe('')
     expect(warn.mock.calls.map(([l]) => l)).toEqual([expect.stringContaining('not valid JSON')])
   })
+
+  it.each(['null', '[]', '"text"', '{"relays":null}'])('reads no token from a file that holds %s', (content) => {
+    fs.writeFileSync(file, content)
+    fs.chmodSync(file, 0o600)
+    expect(resolveToken({ relayUrl: 'ws://localhost:4000', env: env() }).token).toBe('')
+  })
 })
 
 describe('fetchWithToken', () => {
@@ -158,18 +164,36 @@ describe('fetchWithToken', () => {
 describe('tokenRefusal', () => {
   it('names the relay, where the token came from, and the fix for that source', () => {
     const relayUrl = 'wss://team.example.test'
-    expect(tokenRefusal(resolveToken({ relayUrl, explicit: 'x', env: env() })))
+    expect(tokenRefusal(resolveToken({ relayUrl, explicit: 'x', env: env() }), {}))
       .toMatch(/^the relay at https:\/\/team\.example\.test did not accept the token from --token .*remove --token and run `tapflow token set --relay https:\/\/team\.example\.test` \(or store one in .*credentials\.json under "https:\/\/team\.example\.test"\)/)
-    expect(tokenRefusal(resolveToken({ relayUrl, env: env({ TAPFLOW_TOKEN: 'x' }) }))).toContain('from TAPFLOW_TOKEN')
+    expect(tokenRefusal(resolveToken({ relayUrl, env: env({ TAPFLOW_TOKEN: 'x' }) }), {})).toContain('from TAPFLOW_TOKEN')
     write({ 'https://team.example.test': 'tflw_pat_x' })
-    expect(tokenRefusal(resolveToken({ relayUrl, env: env() }))).toContain('the token stored for it in')
+    expect(tokenRefusal(resolveToken({ relayUrl, env: env() }), {})).toContain('the token stored for it in')
   })
 
   it('without a token, lists the relays the file does have one for', () => {
     write({ 'http://localhost:4000': 'tflw_pat_x' })
-    const message = tokenRefusal(resolveToken({ relayUrl: 'wss://team.example.test', env: env() }))
+    const message = tokenRefusal(resolveToken({ relayUrl: 'wss://team.example.test', env: env() }), {})
     expect(message).toMatch(/^no token for the relay at https:\/\/team\.example\.test: run `tapflow token set --relay https:\/\/team\.example\.test`, or store one in /)
     expect(message).toContain('(the file has tokens for http://localhost:4000)')
+  })
+
+  // `https://host` is not the secret `wss://host`, so CI would print it unmasked.
+  it('in CI names no relay, whichever way it was refused', () => {
+    const relayUrl = 'wss://team.example.test'
+    const none = () => tokenRefusal(resolveToken({ relayUrl, env: env() }), { CI: 'true' })
+    write({ 'https://other.example.test': 'tflw_pat_x' })
+    const messages = [
+      tokenRefusal(resolveToken({ relayUrl, explicit: 'x', env: env() }), { CI: 'true' }),
+      tokenRefusal(resolveToken({ relayUrl, env: env({ TAPFLOW_TOKEN: 'x' }) }), { CI: 'true' }),
+      none(),
+    ]
+    expect(messages[1]).toMatch(/^the relay did not accept the token from TAPFLOW_TOKEN .*tapflow token set --relay <relay URL>/)
+    expect(messages[2]).toMatch(/^no token for the relay: .*\(the file has tokens for 1 other relay\)$/)
+    write({ 'https://team.example.test': 'tflw_pat_x' })
+    messages.push(none())
+    expect(messages[3]).toContain('the token stored for it in')
+    for (const m of messages) expect(m).not.toContain('example.test')
   })
 
   it('reads a missing file as no token', () => {

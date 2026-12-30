@@ -670,12 +670,17 @@ export type LaunchArgumentValue = string | number | boolean | string[]
 export interface LaunchOptions {
   arguments?: Record<string, LaunchArgumentValue>
   env?: Record<string, string>
+  /** Stop a running app and launch it again, its data kept. Without it, or the two above, a running app is only
+   *  brought forward. Never `false`: next to `arguments`, which restart the app anyway, it would not be true. */
+  restart?: true
 }
 
-/** The names of the launch options an agent applied: never the values. */
+/** The names of the launch options an agent applied: never the values. `restart` when it was asked for and the app was
+ *  stopped first. */
 export interface LaunchApplied {
   arguments: string[]
   env: string[]
+  restart?: true
 }
 
 export interface ScreenshotRequest {
@@ -1339,7 +1344,8 @@ export type NetworkUnavailableReason =
   | 'unsupported-device'
   /**
    * **A read that could not be confirmed, so what the device is doing is not known.** On Android that
-   * is an adb round trip failing: the write threw, or the read threw, or the answer did not parse. On
+   * is an adb round trip failing: the write threw, or the read threw, or the answer did not parse — or
+   * the device still having a network seconds after airplane mode went on. On
    * iOS it is the injected library's verdict file arriving in a shape that says nothing — caught
    * mid-write, since the library writes it non-atomically, but equally a file that parses and carries
    * no verdict. What it is *not* is a verdict about the device — the same shape is produced by a
@@ -1509,6 +1515,9 @@ export interface NetworkError extends SessionScoped {
   type: 'network:error'
   message: string
   requestId: string
+  /** `unsupported`: the relay did not send it, because the agent does not take `network:set` (no `network-control`
+   *  capability). The one refusal that says nothing reached the device: any other may follow a switch that half landed. */
+  reason?: 'unsupported'
 }
 
 export type RelayOrAgentToBrowser =
@@ -1554,9 +1563,10 @@ export interface AgentsListed {
 /** Values of `AgentsListed.features`. A client meeting one it does not know ignores it.
  *  `'launch-options'`: `app:launch` carries `arguments` and `env` through. An older relay's validator strips both and
  *  still answers `app:launch-done`, so a client checks this before sending either.
+ *  `'launch-restart'`: the same for `restart`, which an older relay strips.
  *  `'capture-observe'`: the relay takes `capture:observe` (L6a). An older one drops it unanswered while still passing an
  *  agent's `capture-observe` capability through, so a client needs both before it sends one. */
-export type RelayFeature = 'device-lease' | 'launch-options' | 'capture-observe'
+export type RelayFeature = 'device-lease' | 'launch-options' | 'launch-restart' | 'capture-observe'
 
 export interface SessionJoined {
   type: 'session:joined'
@@ -1675,7 +1685,7 @@ export interface GenericError extends SessionScoped {
  * - the relay dispatched it and the session ended before the agent answered — the outcome is unknown;
  * - an agent attempted it and could not confirm it — both tear the session's stream down *before* they
  *   try, so the device may still be running with nothing streaming from it;
- * - an agent held no state for the session — nothing was attempted.
+ * - an agent held no state for the session, or the request named another device — nothing was attempted.
  *
  * So a consumer that renders it must not claim the device was left untouched, nor that it is still up.
  *

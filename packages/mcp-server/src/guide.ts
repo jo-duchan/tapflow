@@ -76,7 +76,9 @@ Goal: find real defects in the requested feature and prove each with evidence. L
 - Overlapping or clipped text: report only when clearly visible.
 
 ## 3. Not testable here: list, never attempt
-Rotation, dark mode, font size, locale and RTL, network loss or throttling, push notifications, calls, location, paste and autofill, long-press, multi-touch, granting or revoking permissions outside the app, performance, contrast, screen-reader order. If the feature depends on one, write "untested: <item> (no tool)". Never describe how it behaves.
+Rotation, dark mode, font size, locale and RTL, network throttling, push notifications, calls, location, paste and autofill, long-press, multi-touch, granting or revoking permissions outside the app, performance, contrast, screen-reader order. If the feature depends on one, write "untested: <item> (no tool)". Never describe how it behaves.
+
+Network loss is testable: set_network with offline: true, check, then put it back as connect_device found it. On iOS a WebView already open keeps its connections: go offline, then run_flow clearState and launchApp, since launch_app only brings a running app forward. To cut a request off midway, run_flow the tap and setNetwork: offline together: between two calls it may finish. A flow undoes its own switch unless the result says networkNotRestored.
 
 ## 4. Before calling something a bug
 - Read the tree again after the action. A missing element may still be loading: check a few times first.
@@ -87,7 +89,7 @@ Rotation, dark mode, font size, locale and RTL, network loss or throttling, push
 
 ## 5. Flows, when asked
 - Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use. Before you open a capture (connect_device with capture: true) or edit a flow, call get_testing_guide with topic flows: how to capture, what to edit, and the steps.
-- For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors.
+- For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors. A high load.hostCpuPercent on the failed step means its machine may have been too busy: replay the flow before editing it. A low one with a slow read (slowestReadMs) can be the app hanging. A flaky flow failed, then passed on a retry: its steps and screenshot are the failed attempt's.
 
 ## 6. Report
 One block per finding:
@@ -113,8 +115,8 @@ A flow replays the same steps and checks with no model, in CI (tapflow flow run)
 - Add a check a capture cannot record (assertField, assertNotVisible for what should be gone, an assertVisible with a timeout after a slow step) while capturing: read the screen, then run it with run_flow, without buildId so the app is not reinstalled. It is recorded there and capture_flow replays it; if it failed, drop it and say why. Edit YAML only to repair a flow (a failed CI run). A flow is one mapping: name, appId, steps (a list) — not Maestro's appId, ---, list. Selectors: id, then exact label, then { role, index }; never coordinates. { text, timeout } is the bare string: an id first, then a label, then part of one; a value takes { label, exact: true }; keep a tapOn's at (where in it to touch). Wait with assertVisible, never a pause. End the capture first (connect_device with capture: false), then replay an edited flow twice with run_flow and keep it only if both pass; run_flow takes no secrets, so capture a flow that types one again rather than edit it. If it fails, fix the selector or the wait, or report the instability. Never loosen an assertion to make it pass.
 
 ## Steps
-clearState, launchApp (the build run_flow or the CI run names), tapOn, turnOn / turnOff, longPressOn, inputText, pressKey, imeAction (the field's action key), swipe, scroll (scroll: { until: <selector> } scrolls to an element), openUrl, pressButton, pinch, setOrientation, setPosture. Checks: assertVisible (checked: true or false for a switch), assertNotVisible (a selector can carry a timeout, in seconds; Maestro's is ms), and assertField.
-- assertField checks the focused field's value: assertField: "text", or { value, exact: false, id }. It reads what the device ended up with, so it proves something where the app changes or fills a field (formatting, autocapitalization, a default). A value you just typed proves only that typing worked. A password field cannot be checked: the step fails.`
+clearState, launchApp (the build the run names; { restart: true } stops it first, keeping its data), tapOn, turnOn/turnOff, longPressOn, inputText, pressKey, imeAction (the field's action key), swipe, scroll (or scroll: { until: <selector> }), openUrl, pressButton, pinch, setOrientation, setPosture, setNetwork: offline|online. Checks: assertVisible (checked: true or false for a switch), assertNotVisible (a selector can carry a timeout, in seconds; Maestro's is ms), and assertField.
+- assertField checks the focused field's value: assertField: "text", or { value, exact: false, id }. It proves something where the app changes or fills a field (formatting, autocapitalization, a default). A value you just typed proves only that typing worked. A password field cannot be checked: it fails.`
 
 export const MIGRATION_GUIDE = `# Migrating tests from another tool
 

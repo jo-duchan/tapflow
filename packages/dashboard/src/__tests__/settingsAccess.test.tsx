@@ -97,7 +97,10 @@ describe('the sidebar and the route guard apply the rule', () => {
         </Routes>
       </MemoryRouter>,
     ))
-    if (refused) expect(await screen.findByText('Access Denied')).toBeInTheDocument()
+    if (refused) {
+      expect(await screen.findByText('Access Denied')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Go to App Center' })).toHaveAttribute('href', '/app-center')
+    }
     else expect(await screen.findByText('tokens page')).toBeInTheDocument()
     expect(!!screen.queryByText(refused ? 'tokens page' : 'Access Denied')).toBe(false)
   })

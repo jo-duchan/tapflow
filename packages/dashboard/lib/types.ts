@@ -4,7 +4,7 @@
 // and `DeviceDetails`; the old `DeviceInfo` also collided with the relay's own `DeviceInfo`, which is
 // the *other* shape. Re-exported so this module stays the one import site for view code.
 import type { VideoSummary } from './runVideo'
-import type { AnchorFailure } from '@tapflowio/flow-runner/browser'
+import type { AnchorFailure, StepLoad } from '@tapflowio/flow-runner/browser'
 import type {
   AgentResources, AndroidButton, ChromeButton, ChromeData, ChromeRect,
   AndroidChrome, BrowserInbound, ChromePayload, DeviceDetails, DevicePosture, DeviceSummary,
@@ -168,6 +168,8 @@ export interface RunDevice {
 export interface RunListItem extends RunSummary {
   flowsPassed: number
   flowsFailed: number
+  /** Those of `flowsPassed` that passed only on a retry. Absent from an older relay. */
+  flowsFlaky?: number
   /** Flows the runner chose not to replay. */
   flowsSkipped: number
 }
@@ -187,6 +189,8 @@ export interface RunStep {
   suggestions?: { yaml: string; element: { role: string; label: string; identifier?: string } }[]
   /** A step that failed on its `expect` (#1148): which anchors and why, and the step's whole `expect`. */
   anchorFailure?: AnchorFailure
+  /** On a failed step: the host's CPU and how slowly the screen was read. */
+  load?: StepLoad
 }
 
 /**
@@ -228,6 +232,9 @@ export type RunFlow =
       screenshotNote?: ScreenshotNote | null
       /** Absent from a relay older than flow videos; null when this flow has none. */
       video?: VideoSummary | null
+      /** It failed, then passed when run again (`--retries`). Its steps, message and screenshot are the failed attempt's. */
+      flaky?: true
+      retries?: { status: 'passed' | 'failed'; durationMs: number; failureKind?: string; failureMessage?: string }[]
     }
 
 /** Why a flow's screenshot was not kept: refused by the relay (too large, not an image, no disk room), or never taken. */

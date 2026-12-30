@@ -1,0 +1,9 @@
+# Has to fail with exit code 1: the device is offline, so the request cannot succeed. A pass here is a false pass.
+name: Offline request
+steps:
+  - launchApp
+  - tapOn: "Gestures"
+  - setNetwork: offline
+  - tapOn: { id: net.fetch }
+  - assertVisible: { label: "tapped:net.failed", exact: true }
+  - assertVisible: { label: "tapped:net.ok", exact: true, timeout: 3 }

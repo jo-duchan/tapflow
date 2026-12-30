@@ -1,11 +1,16 @@
 import { Pace, positions, TRANSITION_MS, type LastAction } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
-import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
-import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
+import type { ChromePayload, LaunchApplied, LaunchOptions, NetworkStatePayload, ReachResult } from '@tapflowio/protocol'
+import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type NetworkPosition, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
+import {
+  cameLate, describeAnchor, elementAt, effectPending, EffectWatch, judgeEffect, looksByShape, NumberMoves, observeEffect, unmetAnchors,
+  type EffectAnchor, type EffectVerdict, type ShapeLook, type StepExpect, type TouchReads,
+} from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
+import { FlowNetwork, LOST } from './network.js'
+import { HOST_CPU_TIMEOUT_MS, type StepLoad } from './stepLoad.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -69,6 +74,15 @@ export interface FlowDriver {
    */
   setPosture(posture: 'folded' | 'unfolded', timeoutMs: number): Promise<void>
   /**
+   * Take the device offline or bring it back, and resolve to what it answers. The driver judges nothing: `available:
+   * false` is an answer, and `FlowNetwork` reads it. Optional, for a driver written before it: a flow with a
+   * `setNetwork` then fails as the environment's.
+   */
+  setNetwork?(offline: boolean): Promise<NetworkStatePayload>
+  /** How many times this device has been reported back online by itself (`enforcement-lost`). It is told unasked, and
+   *  the next answer hides it, so it is counted rather than read from the latest state. */
+  networkLost?(): number
+  /**
    * Where touches meant for elements land, judged by the device rather than by a frame's centre (#1125). Points are in
    * the app's interface, as a selector's centre is. Optional: a driver without it taps the centre, and the step says
    * the tap was not checked.
@@ -77,6 +91,9 @@ export interface FlowDriver {
   /** The focused field, for `assertField` (#1486); `undefined` when this host cannot ask. Optional: a driver written
    *  before it runs every other step, and an `assertField` fails as the environment's. */
   readField?(signal?: AbortSignal): Promise<FieldRead | undefined>
+  /** The CPU use of the machine the device runs on, 0-100, or `undefined` when nothing says. Asked once, of a step that
+   *  failed, and waited for `HOST_CPU_TIMEOUT_MS` at most. Optional. */
+  hostCpu?(): Promise<number | undefined>
 }
 
 export interface EngineOptions {
@@ -127,6 +144,18 @@ export interface EngineOptions {
    * run.
    */
   observeEffects?: boolean
+  /** With `observeEffects`, touches not to watch, as the flow holds them: watching one waits its screen out, and the
+   *  request a `setNetwork` right after it is there to cut would be over (`cutShort`). */
+  notObserved?: ReadonlySet<Step>
+  /** With `observeEffects`, anchors to look for with any number after a touch, by its step as the flow holds it
+   *  (`StepResult.byShape`): what another look saw the touch bring, whose number may differ here (#1460). Costs one more
+   *  read, and only where one of them came late. */
+  judgeByShape?: ReadonlyMap<Step, readonly EffectAnchor[]>
+  /**
+   * Where the network is left when a flow that switched it ends (default online). `offline` for a host whose caller had
+   * the device offline before the flow: `run_flow`.
+   */
+  networkAfter?: NetworkPosition
   /**
    * The clock the engine's waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
    * before a point touch or swipe, with `observeEffects` the settled read after each touch and the confirming one after
@@ -173,12 +202,16 @@ export interface StepResult {
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** With `judgeByShape`, on its step: the anchors the touch brought with any number. Absent when it brought none. */
+  byShape?: ShapeLook[]
   /** On a `turnOn` / `turnOff` whose press reached the device, passed or failed: one that fails after it must not be
    *  touched again by a host with another way to make the touch (Flow Capture's Match). */
   pressed?: true
   /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
    *  remove from the flow. Absent on any other failure, an environment one included. */
   anchorFailure?: AnchorFailure
+  /** On a failed step: how busy the machine was (`StepLoad`). */
+  load?: StepLoad
 }
 
 /**
@@ -209,6 +242,7 @@ interface StepReport {
   turned?: { tree: UIElement[]; control: UIElement }
   effect?: StepResult['effect']
   observed?: StepExpect | null
+  byShape?: ShapeLook[]
 }
 
 export type { SelectorSuggestion }
@@ -249,6 +283,13 @@ export interface FlowResult {
    * fold. Environmental, and like `failedBeforeRun` it does not make the device suspect.
    */
   deviceLacks?: true
+  /** The flow switched the network, and this is where the run put it back to. Absent when there was nothing to put back. */
+  networkRestored?: NetworkPosition
+  /**
+   * The flow switched the network and it could not be put back: why. **The flow's own status stands** — what it checked
+   * was checked — but the device may still be offline, so nothing else should be run on it.
+   */
+  networkNotRestored?: string
   /**
    * The last action this run sent and the last move it saw, or the ones it was given (`EngineOptions.lastAction`), for
    * the next run on the session to pick up. Not for a report: it holds a whole screen.
@@ -280,6 +321,22 @@ const SCROLL_GESTURES: Record<ScrollDirection, { from: [number, number]; to: [nu
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const REAL_CLOCK: EngineClock = { now: () => Date.now(), sleep: delay }
 const round4 = (n: number): number => Math.round(n * 10000) / 10000
+
+/** Never rejects and never outlasts its limit: the flow's network is put back only after this. */
+async function askHostCpu(driver: FlowDriver): Promise<number | undefined> {
+  if (!driver.hostCpu) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      driver.hostCpu(),
+      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), HOST_CPU_TIMEOUT_MS) }),
+    ])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function captureScreenshot(driver: FlowDriver, timeoutMs: number): Promise<Uint8Array | undefined> {
   const controller = new AbortController()
@@ -317,7 +374,7 @@ function describeSelector(sel: Selector): string {
 function describeLaunchOptions(opts: LaunchOptions): string {
   const args = Object.entries(opts.arguments ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`)
   const env = Object.keys(opts.env ?? {}).map((k) => `${k}=***`)
-  return [...args, ...(env.length > 0 ? [`env ${env.join(', ')}`] : [])].join(', ')
+  return [...(opts.restart ? ['restart'] : []), ...args, ...(env.length > 0 ? [`env ${env.join(', ')}`] : [])].join(', ')
 }
 
 // The step's own options, then the keys the relay's per-app defaults added (names only: their values are not sent
@@ -355,6 +412,7 @@ function describeStep(step: Step): string {
     case 'pinch': return `pinch(${Array.isArray(step.on) ? `[${step.on.join(',')}]` : describeSelector(step.on)}, ×${step.scale})`
     case 'setOrientation': return `setOrientation(${step.orientation})`
     case 'setPosture': return `setPosture(${step.posture})`
+    case 'setNetwork': return `setNetwork(${step.network})`
   }
 }
 
@@ -1177,9 +1235,10 @@ const OBSERVE_CONFIRM_MS = 1_500
 
 async function observeTouch(
   driver: FlowDriver, before: UIElement[] | undefined, timeoutMs: number, pollIntervalMs: number,
-  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, clock: EngineClock = REAL_CLOCK,
-): Promise<StepExpect | null | undefined> {
+  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, anchors: readonly EffectAnchor[] = [], moved?: (reads: TouchReads, looks: ShapeLook[]) => void, clock: EngineClock = REAL_CLOCK,
+): Promise<{ observed: StepExpect | null; byShape: ShapeLook[] } | undefined> {
   if (!before) return undefined
+  const previous = watch.lastScreen
   try {
     const read = (signal: AbortSignal) => driver.queryUITree(signal).then((elements) => ({ elements }))
     const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs, clock })
@@ -1195,14 +1254,22 @@ async function observeTouch(
     // left out, which leaves the flow checking less, never failing wrongly.
     // A number that moved between the settled read and this one changes by itself, on either call (second review of #1498).
     const earlier = after.elements
-    if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
+    const lateEffect = Boolean(observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear)
+    // A number that came late is none of that, as it reads as one changing by itself: the read more tells the two apart
+    // for the anchors looked for by shape alone, and `watch` never sees it.
+    const lateNumber = anchors.some((a) => cameLate(a, { before, after: earlier, confirm }))
+    let again: UIElement[] | undefined
+    if (lateEffect || lateNumber) {
       await clock.sleep(OBSERVE_CONFIRM_MS)
       // A read that fails here leaves only the late one unconfirmed: what the first two reads agreed on is still the
       // touch's, and dropping it left the next touch to take a toast that went by itself as its own (CodeRabbit, #1503).
-      const again = await readScreen(driver, timeoutMs).catch(() => undefined)
-      if (again) return watch.observe(before, confirm, again, { ...opts, earlier })
+      again = await readScreen(driver, timeoutMs).catch(() => undefined)
     }
-    return watch.observe(before, after.elements, confirm, opts)
+    const observed = lateEffect && again ? watch.observe(before, confirm, again, { ...opts, earlier }) : watch.observe(before, earlier, confirm, opts)
+    const reads = { before, after: earlier, confirm, again, previous }
+    const byShape = looksByShape(anchors, reads)
+    moved?.(reads, byShape)
+    return { observed, byShape }
   } catch {
     // Watching is for the person verifying; a read that fails here says nothing about the step, which the next one reads.
     return undefined
@@ -1630,7 +1697,7 @@ function pinchFingers(center: [number, number], scale: number): { start: PinchFi
 
 // Resolves to what a launch applied; every other step to nothing.
 async function executeStep(
-  step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pace: Pace,
+  step: Exclude<Step, { type: 'setNetwork' }>, flow: Flow, driver: FlowDriver, timeoutMs: number, pace: Pace,
   secrets: EngineOptions['secrets'], report: StepReport,
 ): Promise<LaunchApplied | void> {
   // A wait that compares reads over time keeps the whole interval; a check of a condition takes the pace's gap (#1505 E).
@@ -1958,7 +2025,30 @@ export function firstPointStep(flow: Pick<Flow, 'steps'>): number {
     || (s.type === 'pinch' && Array.isArray(s.on)))
 }
 
+/** Steps that can stand between an offline device and the launch that starts its app: they touch and read nothing of the app's. */
+const BEFORE_LAUNCH: ReadonlySet<Step['type']> = new Set(['clearState', 'setOrientation', 'setPosture', 'setNetwork'])
+
+/** Whether `launchApp` is the next thing after step `index` that has to do with the app. */
+const appStartsNext = (flow: Flow, index: number): boolean =>
+  flow.steps.slice(index + 1).find((s) => !BEFORE_LAUNCH.has(s.type))?.type === 'launchApp'
+
 export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOptions = {}): Promise<FlowResult> {
+  const network = new FlowNetwork(driver, options.clock ?? REAL_CLOCK, options.networkAfter ?? 'online')
+  let result: FlowResult
+  try {
+    result = await runSteps(flow, driver, options, network)
+  } catch (e) {
+    await network.restore()
+    throw e
+  }
+  // After the last screen was taken, so the picture is of the app as the flow left it.
+  const { restored, notRestored } = await network.restore()
+  if (restored) result.networkRestored = restored
+  if (notRestored !== undefined) result.networkNotRestored = notRestored
+  return result
+}
+
+async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, network: FlowNetwork): Promise<FlowResult> {
   const timeoutMs = normalizeTimeoutMs(options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS, 'default timeout')
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const pace = new Pace(pollIntervalMs, options.clock ?? REAL_CLOCK)
@@ -1990,6 +2080,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
   let screenshotMissed = false
   // What earlier touches brought, kept across steps that changed nothing — a toast outlives a step or two (review of #1125).
   const effects = new EffectWatch()
+  const moves = options.judgeByShape ? new NumberMoves([...options.judgeByShape.values()].flat()) : undefined
 
   for (const [index, step] of flow.steps.entries()) {
     const started = describeStep(step)
@@ -1998,15 +2089,18 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       continue
     }
     const stepStart = Date.now()
+    pace.stepStarted()
     options.onStep?.({ index, name: started, phase: 'start', label: activityLabel(step) })
     const report: StepReport = {}
     const touched = () => ({
       ...(report.reach ? { reach: report.reach } : {}), ...(report.reachNote ? { reachNote: report.reachNote } : {}),
       ...(report.effect ? { effect: report.effect } : {}), ...(report.observed !== undefined ? { observed: report.observed } : {}),
+      ...(report.byShape?.length ? { byShape: report.byShape } : {}),
       ...(report.pressed ? { pressed: report.pressed } : {}),
     })
     const expect = EXPECTING_STEPS.has(step.type) ? (step as { expect?: StepExpect }).expect : undefined
-    const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || options.observeEffects === true)
+    const observing = options.observeEffects === true && !options.notObserved?.has(step)
+    const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || observing)
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
@@ -2023,16 +2117,23 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
           throw new EnvironmentStepError(`the screen before this touch could not be read within ${timeoutMs / 1000}s, so what it does could not be told from what was there already: it was not sent`)
         }
       }
-      const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
+      const applied = step.type === 'setNetwork' ? await network.set(step.network, appStartsNext(flow, index))
+        : await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
+      if (step.type === 'launchApp') await network.launched()
       if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
       // A turn too: what it brought must not be taken for a later touch's.
-      if (watch && options.observeEffects) {
-        report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
+      if (watch && observing) {
+        const at = step.type === 'tapPoint' || step.type === 'longPressPoint' ? elementAt(report.screen ?? [], step.at) : undefined
+        const target = at ?? started
+        const look = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
-        }, options.clock)
+        }, options.judgeByShape?.get(step), (reads, looks) => moves?.touched(target, reads, looks), options.clock)
+        report.observed = look?.observed
+        report.byShape = look?.byShape
       }
+      network.assertHeld()
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
         : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
@@ -2043,18 +2144,27 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started
-      const message = e instanceof Error ? e.message : String(e)
+      const said = e instanceof Error ? e.message : String(e)
+      // An app that behaved as online because it was: the check that failed is not the product's.
+      const broke = network.brokeOffline() && said !== LOST
+      const message = broke ? `${said} — ${LOST}` : said
       failureMessage = `${name}: ${message}`
-      if (failureKind === undefined) failureKind = isEnvironmentStepFailure(e) ? 'environment' : 'product'
+      if (failureKind === undefined) failureKind = broke || isEnvironmentStepFailure(e) ? 'environment' : 'product'
       if (e instanceof DeviceLacksError) deviceLacks = true
       const suggestions = e instanceof StepFailure ? e.suggestions : undefined
       const anchorFailure = e instanceof StepFailure ? e.anchorFailure : undefined
-      steps.push({
+      const failed: StepResult = {
         index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched(),
         ...(anchorFailure ? { anchorFailure } : {}),
-      })
+      }
+      steps.push(failed)
+      const load = pace.load
       options.onStep?.({ index, name, phase: 'end', status: 'failed' })
+      const cpu = askHostCpu(driver)
       failureScreenshot = await captureScreenshot(driver, FAILURE_SCREENSHOT_TIMEOUT_MS)
+      const hostCpuPercent = await cpu
+      if (hostCpuPercent !== undefined) load.hostCpuPercent = hostCpuPercent
+      if (load.screenReads > 0 || load.hostCpuPercent !== undefined) failed.load = load
       if (failureScreenshot === undefined) screenshotMissed = true
     }
   }

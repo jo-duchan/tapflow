@@ -46,7 +46,9 @@ export type SkipReason =
   | 'posture-between'
   /** The run installs and resets the app itself (`--build`, and the reset it does by default). */
   | 'install'
-  | 'network' | 'cut' | 'keyboard'
+  /** Not given since #1552, which writes a switch as `setNetwork`; kept for a reader that names every reason. */
+  | 'network'
+  | 'cut' | 'keyboard'
   /** A key on the soft keyboard whose typing no field read caught (#1135): what it typed is not known. */
   | 'keyboard-key'
   /** Went down on a list that was still moving: it stopped the list and pressed nothing (`RawStep.dropped`). */
@@ -504,14 +506,14 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
     case 'launch': {
       const msg = raw.messages[0]!.msg
       const options = msg.type === 'app:launch'
-        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}) }
+        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}), ...(msg.restart ? { restart: msg.restart } : {}) }
         : {}
       return { raw, step: Object.keys(options).length > 0 ? { type: 'launchApp', options } : { type: 'launchApp' } }
     }
     case 'clearState': return { raw, step: { type: 'clearState', appId: raw.bundleId } }
     case 'openUrl': return { raw, step: { type: 'openUrl', url: raw.url } }
     case 'install': return { raw, step: null, skipped: 'install' }
-    case 'network': return { raw, step: null, skipped: 'network' }
+    case 'network': return { raw, step: { type: 'setNetwork', network: raw.offline ? 'offline' : 'online' } }
     case 'cut': return { raw, step: null, skipped: 'cut' }
     case 'keyboardToggle': return { raw, step: null, skipped: 'keyboard' }
     case 'keyboardKey': return { raw, step: null, skipped: 'keyboard-key' }
@@ -1066,9 +1068,37 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     // A field's whole value replaces what it holds, as a written one does; typed after it, it would double up (#1135).
     steps[i] = { ...s, step: s.raw.kind === 'text' && s.raw.replace ? { type: 'inputSecret', name, replace: true } : { type: 'inputSecret', name } }
   }
-  // A clear-state may come before the launch; anything else means the flow already started without one.
-  const lead = steps.flatMap((s) => (s.step ? [s.step] : [])).find((s) => s.type !== 'clearState')
-  return { steps, secrets, launchAdded: lead?.type !== 'launchApp' }
+  return { steps, secrets, launchAdded: !startsWithLaunch(steps) }
+}
+
+/** Whether the flow's own launch is what starts it. A clear-state may come before it, and a network switch (an app
+ *  started offline); anything else means the flow already started without one. */
+export function startsWithLaunch(steps: readonly CapturedStep[]): boolean {
+  return steps.flatMap((s) => (s.step ? [s.step] : [])).find((s) => s.type !== 'clearState' && s.type !== 'setNetwork')?.type === 'launchApp'
+}
+
+/** How soon after an action a network switch counts as made to cut short what the action began. */
+export const CUT_SHORT_MS = 3_000
+/** What can begin a request. Not a launch, which is waited out before anything after it, nor typing, whose field is read
+ *  after it to tell a password. */
+const BEGINS_A_REQUEST = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'holdDrag', 'pinch', 'key', 'imeAction', 'button'])
+
+/**
+ * Whether `next` is the person going offline right after `action` (not a switch `segment` put in for a device that
+ * switched by itself, nor going back online, which cuts nothing): an upload begun and cut off. A host sends it at the
+ * recorded pace, reading nothing in between, since waiting for the screen to settle takes a second or more and a short
+ * upload is over by then. The other way to read three seconds — a page opened, then gone offline to use it — cannot be
+ * told apart, and its flow fails at the next step in Verify, where the person can say what to wait for.
+ */
+export function cutsShort(action: RawStep | undefined, next: RawStep): boolean {
+  return action !== undefined && next.kind === 'network' && next.offline && next.messages.length > 0 && BEGINS_A_REQUEST.has(action.kind) && next.at - action.endAt <= CUT_SHORT_MS
+}
+
+/** The steps a network switch right after them cuts short, for Verify not to watch (`EngineOptions.notObserved`). A
+ *  check the person put between the two is theirs to wait for. */
+export function cutShort(steps: readonly CapturedStep[]): Set<Step> {
+  const said = steps.filter((s) => s.step !== null)
+  return new Set(said.flatMap((s, i) => (s.step!.type !== 'assertVisible' && said[i + 1]?.step?.type === 'setNetwork' && cutsShort(s.raw, said[i + 1]!.raw) ? [s.step!] : [])))
 }
 
 /**

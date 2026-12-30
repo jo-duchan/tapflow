@@ -302,8 +302,9 @@ and goes with the input when a trim cuts it — unless the dialog's snapshot sti
 ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:requestId`, `private, no-store`.
 
 - **Recorded after the send, never before.** One `captures.recordInput` call follows each `agentSocket.send` in the
-  input, app-command, clipboard and network paths, so a refused input is not recorded. `CaptureStore` never throws into
-  that path. The agent's ack is recorded too (`recordAck`), so a refused or failed input reads differently from one that
+  input, app-command, clipboard and network paths, so a refused input is not recorded. A network switch is settled by the
+  position the agent then reports, never by `available`, and that position is kept beside it (`recordNetwork`, #1552),
+  through a pause too. A `network:error` records no ack, since the switch may have half landed. `CaptureStore` never throws into that path. The agent's ack is recorded too (`recordAck`), so a refused or failed input reads differently from one that
   landed — except an error that may have landed (`unconfirmed`, or a reason this relay does not know: `mayHaveLanded`),
   which records none, so the step replays rather than being skipped as refused, and so is each chrome change (a turn or fold: points on either side are in different frames) — its geometry
   only: the bezel and button images are emptied (`withoutImages`), keeping `framePng` as a key since it marks iOS chrome.
@@ -403,6 +404,7 @@ A flow's whole recording, as evidence that it passed as much as of how it failed
 chunks of the stream it already receives, and ends it; the dashboard reads the chunk index and fetches byte ranges.
 Files live in `run-videos/` beside `uploads/`.
 
+- **`passed` with `retries_json` is a flaky flow** (#1212): its steps, message, screenshot and video are the failed attempt's, so every rule that lets a passed flow's evidence go first (`makeRoom`, `purgeRunVideos`) must ask for `retries_json IS NULL` too. The report's answer says `flaky: true`, which is how the CLI knows this relay keeps it.
 - **A video is its own row, not a column of the flow's.** Chunks arrive while the flow runs, before any flow row
   exists, and a runner killed mid-flow never reports one.
 - **Chunks are numbered and written at the committed length** (`r+` at `bytes`, never append). A retried chunk is a

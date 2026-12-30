@@ -38,6 +38,8 @@ interface Body {
   watchSessionId: string | null
   watchSessionIds: string[]
   items: { id: string; flowsSkipped?: number }[]
+  ok?: boolean
+  flaky?: boolean
   nextCursor: string | null
   prevCursor: string | null
 }
@@ -339,6 +341,47 @@ describe('flow run records', () => {
     expect(list.body.items[0]).toMatchObject({ id, flowsPassed: 1, flowsFailed: 0, flowsSkipped: 1, flowsTotal: 2 })
   })
 
+  // #1212: a flow the runner ran again. `passed` with retries is a flaky one, and the answer says this relay knows.
+  describe('retries', () => {
+    const flaky = {
+      ...passed, failureKind: 'product', failureMessage: 'no Pay',
+      retries: [{ status: 'failed', durationMs: 20, failureKind: 'product', failureMessage: 'still no Pay', extra: 1 }, { status: 'passed', durationMs: 30, failureMessage: 'x' }],
+    }
+    const flowOf = async (id: string) => (await call('GET', `/api/v1/runs/${id}`, bearer(PAT_VIEW))).body.flows[0]
+
+    it('keeps them, marks the flow flaky and counts it among the passed', async () => {
+      const id = await create()
+      expect((await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), flaky)).body).toEqual({ ok: true, flaky: true })
+      await call('POST', `/api/v1/runs/${id}/flows/1`, bearer(PAT_CI), passed)
+      expect(await flowOf(id)).toMatchObject({
+        status: 'passed', flaky: true, failureMessage: 'no Pay',
+        retries: [{ status: 'failed', durationMs: 20, failureKind: 'product', failureMessage: 'still no Pay' }, { status: 'passed', durationMs: 30 }],
+      })
+      expect(JSON.stringify(await flowOf(id))).not.toContain('extra')
+      expect((await call('GET', '/api/v1/runs', bearer(PAT_VIEW))).body.items[0]).toMatchObject({ flowsPassed: 2, flowsFlaky: 1, flowsFailed: 0 })
+    })
+
+    it('does not call a flow that kept failing, or was run once, flaky', async () => {
+      const id = await create()
+      const all = { ...flaky, status: 'failed', retries: [flaky.retries[0]] }
+      expect((await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), all)).body).toEqual({ ok: true })
+      expect(await flowOf(id)).toMatchObject({ status: 'failed', retries: [{ status: 'failed' }] })
+      expect(await flowOf(id)).not.toHaveProperty('flaky')
+      // A report sent again takes the place of the last one, retries too.
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), passed)
+      expect(await flowOf(id)).not.toHaveProperty('retries')
+    })
+
+    it('drops what is not an attempt, and all past ten', async () => {
+      const id = await create()
+      const retries = [null, { status: 'odd' }, ...Array.from({ length: 12 }, () => ({ status: 'failed', durationMs: -1 }))]
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { ...flaky, status: 'failed', retries })
+      expect((await flowOf(id) as { retries?: unknown[] }).retries).toEqual(Array.from({ length: 8 }, () => ({ status: 'failed', durationMs: 0 })))
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { ...passed, retries: 'odd' })
+      expect(await flowOf(id)).not.toHaveProperty('flaky')
+    })
+  })
+
   it('clears the reason when a retried report turns a skipped flow into a run one', async () => {
     const id = await create()
     await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'skipped', skipReason: 'tag-filter', durationMs: 0, steps: [] })
@@ -412,6 +455,31 @@ describe('flow run records', () => {
       { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login' } },
       { yaml: 'turnOn: "Wi-Fi"', element: { role: 'switch', label: 'Wi-Fi' } },
     ])
+  })
+
+  describe('load', () => {
+    const post = async (load: unknown, status = 'failed') => {
+      const id = await create()
+      const step = { index: 0, name: 'tapOn("Save")', status, durationMs: 900, load }
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'failed', durationMs: 900, steps: [step] })
+      return ((await call('GET', `/api/v1/runs/${id}`, bearer(PAT_VIEW))).body.flows[0].steps as { load?: unknown }[])[0]!
+    }
+
+    it('keeps the numbers of a failed step, and nothing else', async () => {
+      const load = { screenReads: 4, slowestReadMs: 3400, hostCpuPercent: 96.4 }
+      expect((await post({ ...load, note: 'x' })).load).toEqual(load)
+      expect((await post({ screenReads: 0, hostCpuPercent: 12 })).load).toEqual({ screenReads: 0, hostCpuPercent: 12 })
+      expect((await post({ ...load, hostCpuPercent: 400 })).load).toEqual({ screenReads: 4, slowestReadMs: 3400 })
+    })
+
+    it.each([[{ screenReads: 0 }], [{ screenReads: 2, slowestReadMs: 'slow' }], ['busy'], [null]])('drops %j, and keeps the step', async (load) => {
+      expect(await post(load)).toMatchObject({ name: 'tapOn("Save")' })
+      expect(await post(load)).not.toHaveProperty('load')
+    })
+
+    it('drops it on a step that passed', async () => {
+      expect(await post({ screenReads: 1, slowestReadMs: 5 }, 'passed')).not.toHaveProperty('load')
+    })
   })
 
   // #1148: a failed step's anchors, whole or not at all — Run detail tells a person to remove these lines from the flow,

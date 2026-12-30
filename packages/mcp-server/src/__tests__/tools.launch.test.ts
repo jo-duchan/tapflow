@@ -13,7 +13,7 @@ const LOGIN: UIElement = { role: 'button', label: 'Log in', identifier: 'login',
 function launchTool(client: Partial<TapflowClient>, launchScreenWaitMs?: number): Handler {
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  const full = { reconnectIfClosed: vi.fn(async () => {}), releasedByReconnect: vi.fn(() => undefined), activity: vi.fn(), ...client }
+  const full = { reconnectIfClosed: vi.fn(async () => {}), releasedByReconnect: vi.fn(() => undefined), activity: vi.fn(), tookItOffline: vi.fn(() => false), ...client }
   registerTools(server as unknown as McpServer, full as unknown as TapflowClient, launchScreenWaitMs === undefined ? {} : { launchScreenWaitMs })
   return handlers.get('launch_app')!
 }
@@ -57,6 +57,20 @@ describe('launch_app waits for the app\'s screen', () => {
     const res = await launch({ sessionId: 's1', buildId: 7 })
     expect(res.isError).toBeFalsy()
     expect(queryUITree).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks an app started offline to take the switch too, and says when it did not', async () => {
+    const setNetwork = vi.fn<TapflowClient['setNetwork']>(async () => ({ offline: true, available: true }))
+    const offline = { launchApp: vi.fn(async () => undefined), queryUITree: startingThen(0), setNetwork, isOffline: vi.fn(() => true), tookItOffline: vi.fn(() => true) }
+    const answer = async (client: Partial<TapflowClient>) => JSON.parse((await launchTool(client, 0)({ sessionId: 's1', buildId: 7 })).content[0]!.text!) as unknown
+    expect(await answer(offline)).toEqual({ launched: true, buildId: 7 })
+    expect(setNetwork.mock.calls).toEqual([['s1', true]])
+    setNetwork.mockResolvedValue({ offline: true, available: false, reason: 'hooks-not-installed' })
+    expect(await answer(offline)).toMatchObject({ launched: true, network: { note: expect.stringContaining('did not reach the app') } })
+    // Offline by somebody else's hand: not this client's to press again.
+    setNetwork.mockClear()
+    await answer({ ...offline, tookItOffline: vi.fn(() => false) })
+    expect(setNetwork).not.toHaveBeenCalled()
   })
 
   it('reads nothing when the launch itself fails', async () => {

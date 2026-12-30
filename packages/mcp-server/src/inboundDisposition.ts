@@ -100,10 +100,10 @@ export const INBOUND_DISPOSITION = {
       + 'nothing it asked for.',
   },
   'network:state': {
-    ignored: 'No network tool here. Taking a device off the network is a manual-testing control a person '
-      + 'arms while watching the screen; an agent driving a flow has no use for a device it cannot reach.',
+    does: 'answers `set_network` and `run_flow`\'s `setNetwork`, and is kept per session: a flow puts the network back where it was, and a '
+      + 'device that came back online by itself fails the flow that had it offline',
   },
-  'network:error': { ignored: 'Same as `network:state` — nothing in this package sends a `network:set`.' },
+  'network:error': { does: 'answers `set_network` and `run_flow`\'s `setNetwork` with why it could not be sent' },
   'keyboard:toggled': {
     ignored: 'Nothing here sends `input:keyboard:toggle`. It reports the on-screen keyboard\'s visibility, '
       + 'which is a viewer concern — this client has no surface to reflect it on.',

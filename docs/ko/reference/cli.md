@@ -1,6 +1,6 @@
 ---
 title: CLI 레퍼런스
-description: "doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run, flow import, token, migrate 명령까지 tapflow CLI의 모든 명령과 플래그, 기본값, 종료 코드를 안내합니다."
+description: "doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, build upload, build latest, flow run, flow import, token, migrate 명령까지 tapflow CLI의 모든 명령과 플래그, 기본값, 종료 코드를 안내합니다."
 ---
 
 # CLI 레퍼런스
@@ -41,7 +41,7 @@ pnpm으로 설치했다면 대신 `pnpm add -g tapflow@latest`를 실행하세�
 |---|---|
 | `agent start`, `status`, `admin init` | `tapflow.config.json`의 `relay.url`(`TAPFLOW_RELAY_URL`이 덮어씀), 없으면 이 컴퓨터의 `local.port`(기본 4000) |
 | `logs` | 이 컴퓨터의 `local.port`. `relay.url`은 읽지 않습니다. |
-| `flow run` | `ws://localhost:4000`. `relay.url`과 `TAPFLOW_RELAY_URL` 모두 읽지 않습니다. |
+| `build upload`, `build latest`, `flow run` | `ws://localhost:4000`. `relay.url`과 `TAPFLOW_RELAY_URL` 모두 읽지 않습니다. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`. `relay.url`은 읽지 않습니다. |
 
 설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다. 이 컴퓨터를 사용할 때(`logs`는 항상, `admin init`은 `relay.url`이 없을 때) 설정에 `tls` 섹션이 있으면 `https://localhost:<port>`, 없으면 `http://localhost:<port>`를 사용합니다.
@@ -328,6 +328,47 @@ tapflow logs
 
 릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이에는 `https://localhost:<port>`로 연결하며, 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이의 인증서를 검증하지 않고 그 밖의 주소는 검증합니다. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
 
+## `tapflow build upload`
+
+빌드를 릴레이에 업로드하고 `tapflow flow run --build`에 넘길 ID를 출력합니다. 업로드한 빌드는 다른 빌드와 똑같이 [App Center](/ko/testing/app-center)에 표시됩니다.
+
+```sh
+RELAY=ws://192.168.0.10:4000
+BUILD_ID=$(tapflow build upload MyApp.app.zip --relay "$RELAY" --label main)
+tapflow flow run .tapflow/flows/*.yaml --relay "$RELAY" --build "$BUILD_ID"
+```
+
+ID는 빌드를 업로드한 릴레이에서만 유효하므로 두 명령의 `--relay`에 같은 주소를 지정하세요. 이 컴퓨터의 4000 포트에서 실행 중인 릴레이라면 생략해도 됩니다.
+
+iOS는 시뮬레이터 빌드가 든 `.app.zip`, `.tar.gz`, `.tgz`를, Android는 `.apk`를 받습니다([CI에서 올릴 수 있는 파일](/ko/operate/ci-distribution#prerequisites)). 표준 출력에는 ID만 나오고 진행 상황과 오류는 표준 오류로 나오므로 스크립트에서 ID를 바로 변수에 담을 수 있습니다.
+
+| 옵션 | 기본값 | 설명 |
+|--------|---------|-------------|
+| `--relay <url>` | `ws://localhost:4000` | 릴레이 URL. `relay.url`과 `TAPFLOW_RELAY_URL`은 읽지 않습니다. |
+| `--token <token>` | `TAPFLOW_TOKEN`, 다음으로 [토큰 파일](/ko/ai-agents/mcp-server#token-file) | 소유자가 Viewer가 아닌 API 유형 토큰(`view, builds:write`). 이 컴퓨터의 릴레이에 업로드할 때도 필요합니다. |
+| `--label <text>` | — | 브랜치 이름처럼 빌드에 붙이는 메모. `build latest --label`로 빌드를 찾을 때 사용합니다. 100자를 넘으면 잘립니다. |
+| `--status <status>` | — | 빌드의 첫 [리뷰 상태](/ko/testing/app-center#review-status). `Backlog`, `In Progress`, `Done`, `Rejected` 중 하나입니다. |
+
+파일을 읽을 수 없거나 토큰이 없거나 릴레이에 연결할 수 없거나 릴레이가 빌드를 거부하면 종료 코드 `2`로 마칩니다. 알 수 없는 옵션을 쓰거나 옵션 값이 잘못되었거나 비어 있을 때도 같습니다.
+
+## `tapflow build latest`
+
+릴레이에 있는 빌드 중 옵션에 맞는 가장 최근 빌드의 ID를 출력합니다. 야간 빌드처럼 다른 잡이 업로드한 빌드에서 플로우를 실행할 때 사용합니다.
+
+```sh
+tapflow build latest --platform ios --app com.example.app --label main
+```
+
+| 옵션 | 기본값 | 설명 |
+|--------|---------|-------------|
+| `--relay <url>`, `--token <token>` | `build upload`와 같음 | 빌드를 찾을 릴레이와 `builds:write` 스코프가 있는 토큰 |
+| `--platform <platform>` | — | `ios` 또는 `android` 빌드만 찾습니다. |
+| `--app <id>` | — | bundle ID나 패키지 이름이 일치하는 앱의 빌드만 찾습니다. |
+| `--label <text>` | — | 라벨이 정확히 일치하는 빌드만 찾습니다. `main`으로 `main-2`를 찾지 않습니다. |
+| `--status <status>` | — | 현재 리뷰 상태가 일치하는 빌드만 찾습니다. 예를 들어 `Done`이면 가장 최근에 업로드한 승인된 빌드를 찾습니다. |
+
+조건에 맞는 빌드가 여러 앱에 걸쳐 있거나 한 앱의 두 플랫폼에 모두 있으면 하나를 고르는 대신 지정할 수 있는 `--platform`과 `--app` 값을 보여 주고 종료 코드 `2`로 마칩니다. 다른 앱이 업로드되었다고 CI 잡이 멈추지 않도록 CI에서는 `--platform`과 `--app`을 함께 지정하세요. 맞는 빌드가 없거나 토큰이 없거나 릴레이에 연결할 수 없거나 릴레이가 토큰을 거부할 때도 `2`로 마칩니다. 옵션 오류는 `build upload`와 같습니다.
+
 ## `tapflow flow run`
 
 AI 모델 없이 저장한 플로우 파일을 재생합니다. 작성 방법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
@@ -347,6 +388,9 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--build <id>` | — | 테스트할 빌드. 실행 전에 설치하며 `launchApp` 단계에서 실행합니다. |
 | `--no-install` | — | `--build`를 설치하지 않고 실행합니다. 이미 설치된 빌드에서 다시 실행할 때 사용합니다. |
 | `--junit <path>` | — | JUnit XML 보고서를 작성할 경로 |
+| `--result <path>` | — | 종료 코드, 실행 ID와 링크, 플로우 개수를 JSON으로 작성할 경로. [결과 파일](#flow-run-result-file)을 참고하세요. |
+| `--summary <path>` | — | 결과 표를 추가할 Markdown 파일. 예: `"$GITHUB_STEP_SUMMARY"`. [요약](#flow-run-summary)을 참고하세요. |
+| `--dashboard-url <url>` | — | 실행 페이지 링크에 쓸 대시보드 주소. 지정하면 CI에서도 링크를 출력합니다. |
 | `--artifacts <dir>` | `.tapflow/artifacts` | 실패 스크린샷을 저장할 디렉터리 |
 | `--timeout <seconds>` | `10` | 셀렉터당 기본 대기 시간(초, 최대 2147483.647) |
 | `--service-tier <tier>` | 에이전트 설정 | 기기를 부팅할 때 켜는 백그라운드 서비스. `stock`(모두 켬), `lean`, `slim`(거의 모두 끔) 중 하나입니다. 다른 등급으로 실행 중인 기기는 재시작합니다. iOS 18.5 이상에서 사용하며 Android나 이전 런타임에는 영향을 주지 않습니다. [서비스 등급](#flow-run-service-tier)을 참고하세요. |
@@ -358,6 +402,8 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--exclude-tags <tags>` | — | 지정한 태그 중 하나라도 붙은 플로우를 건너뜁니다(쉼표로 구분). `--include-tags`보다 우선합니다. |
 | `--parallel <n>` | — | 릴레이가 선택한 최대 `n`대의 기기(1–16)에 플로우를 나누어 실행합니다. [병렬 실행](#flow-run-parallel)을 참고하세요. |
 | `--platform <platform>` | — | `--build` 없이 `--parallel`로 실행할 때 사용할 플랫폼. `ios` 또는 `android`입니다. |
+| `--retries <n>` | `0` | 앱에서 실패한 플로우를 최대 `n`번(0–3) 다시 실행합니다. 재시도에서 통과한 플로우는 flaky로 보고합니다. [실패한 플로우 재시도](/ko/automation/flows#retries)를 참고하세요. |
+| `--fail-on-flaky` | — | 재시도에서만 통과한 플로우가 있으면 종료 코드 `1`로 마칩니다. `--retries`가 필요합니다. |
 | `--secret <name>` | — | `inputText: { secret: NAME }` 단계에서 입력할 수 있는 환경 변수. 변수마다 반복해 지정하세요. [시크릿](/ko/automation/flows#secrets)을 참고하세요. |
 
 `--parallel`, `--session`, `--device`가 없으면 부팅된 기기가 정확히 하나일 때 그 기기를 사용합니다. 부팅된 기기가 없거나 둘 이상이면 환경 오류로 중단합니다.
@@ -376,7 +422,7 @@ Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기�
 
 ### 병렬 실행 {#flow-run-parallel}
 
-`--parallel 3`을 지정하면 릴레이가 그 플랫폼의 기기를 최대 세 대 선택해 실행에 할당합니다. 이전 실행에서 켜 둔 기기를 먼저 선택하고 그다음 기기를 부팅합니다. 사람이 사용 중인 기기나 사용을 마쳤지만 아직 돌아올 수 있는 기기는 선택하지 않습니다. 각 기기를 초기화하고(`--no-reset` 사용 시 제외) 빌드를 설치한 뒤 플로우가 남지 않을 때까지 하나씩 실행하므로 느린 플로우는 그 기기만 지연시킵니다. 플랫폼은 `--build`로 지정한 빌드에서 가져오며 빌드가 없으면 `--platform`에서 가져옵니다. `--parallel`은 `--device`나 `--session`과 함께 사용할 수 없습니다. 부팅이나 설치에 실패한 기기 또는 앱 외부의 이유로 플로우가 실패한 기기는 실행에서 빠지고 다른 기기는 계속 진행합니다. 실패한 플로우는 다시 실행하지 않습니다. 각 기기의 출력 줄 앞에는 기기 이름이 붙으며 JUnit 보고서에는 기기마다 `<testsuite>`가 있습니다. 어떤 기기에서도 실행하지 않은 플로우는 오류로 보고하고 종료 코드 `2`로 실행을 마칩니다. 다른 플로우가 앱에서 실패했다면 `1`로 마칩니다.
+`--parallel 3`을 지정하면 릴레이가 그 플랫폼의 기기를 최대 세 대 선택해 실행에 할당합니다. 이전 실행에서 켜 둔 기기를 먼저 선택하고 그다음 기기를 부팅합니다. 사람이 사용 중인 기기나 사용을 마쳤지만 아직 돌아올 수 있는 기기는 선택하지 않습니다. 각 기기를 초기화하고(`--no-reset` 사용 시 제외) 빌드를 설치한 뒤 플로우가 남지 않을 때까지 하나씩 실행하므로 느린 플로우는 그 기기만 지연시킵니다. 플랫폼은 `--build`로 지정한 빌드에서 가져오며 빌드가 없으면 `--platform`에서 가져옵니다. `--parallel`은 `--device`나 `--session`과 함께 사용할 수 없습니다. 부팅이나 설치에 실패한 기기, 앱 외부의 이유로 플로우가 실패한 기기, 플로우가 끝난 뒤 [온라인으로 복구하지 못한](/ko/automation/flows#going-offline) 기기는 실행에서 빠지고 다른 기기는 계속 진행합니다. 실패한 플로우는 다른 기기로 넘기지 않습니다. [`--retries`](/ko/automation/flows#retries)를 지정하면 앱에서 실패한 플로우만 같은 기기에서 다시 실행합니다. 각 기기의 출력 줄 앞에는 기기 이름이 붙으며 JUnit 보고서에는 기기마다 `<testsuite>`가 있습니다. 어떤 기기에서도 실행하지 않은 플로우는 오류로 보고하고 종료 코드 `2`로 실행을 마칩니다. 다른 플로우가 앱에서 실패했거나 `--fail-on-flaky`를 지정한 실행에 flaky 플로우가 있다면 `1`로 마칩니다.
 
 ### 건너뛴 플로우, 종료 코드, 기록 {#flow-run-results}
 
@@ -385,6 +431,32 @@ Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기�
 종료 코드 `0`은 통과, `1`은 제품 실패, `2`는 환경 또는 사용 문제, `130`과 `143`은 취소를 뜻하며 CI에서 이 규약을 신뢰하고 사용할 수 있습니다. 각 코드의 범위는 [종료 코드](/ko/automation/flows#exit-codes)를 참고하세요.
 
 `builds:write` 스코프가 있고 소유자가 Viewer가 아닌 토큰을 사용하면 `--no-record`를 지정하지 않는 한 릴레이에 실행을 기록합니다. 기록 여부는 종료 코드를 바꾸지 않습니다. [실행 기록](/ko/automation/flows#run-records)을 참고하세요.
+
+### 결과 파일 {#flow-run-result-file}
+
+`--result result.json`을 지정하면 스크립트나 CI 단계에서 쓸 수 있도록 실행 결과를 파일로 남깁니다.
+
+```json
+{
+  "exitCode": 1,
+  "runId": "f9b21b61-b567-4141-9221-bfe5fb837f76",
+  "runUrl": "https://tapflow.example.com/automation/runs/f9b21b61-b567-4141-9221-bfe5fb837f76",
+  "flows": { "total": 5, "passed": 3, "flaky": 1, "failed": 1, "skipped": 1, "notRun": 0 }
+}
+```
+
+- `runId`는 릴레이에 남은 실행 기록의 ID입니다. 기록하지 않은 실행이면 `null`입니다.
+- `runUrl`은 대시보드의 실행 페이지 주소입니다. 기록하지 않은 실행이면 `null`입니다. `--dashboard-url`을 지정하지 않았다면 CI에서 실행했거나 기기를 확보하기 전에 끝난 실행도 `null`입니다.
+- `passed`, `failed`, `skipped`, `notRun`을 더하면 `total`이 됩니다. `flaky`는 `passed` 가운데 처음에는 실패했다가 [재시도](/ko/automation/flows#retries)에서 통과한 플로우의 수입니다.
+- `notRun`은 실행이 도중에 멈추거나 취소되어 결과가 없는 플로우의 수입니다.
+
+플로우를 하나도 시작하지 못하고 실패하거나 실행이 취소되어도 파일을 작성합니다. 같은 경로에 있던 이전 결과 파일은 실행을 시작할 때 지웁니다. 결과 파일이 아닌 파일이 있으면 그대로 두고 종료 코드 `2`로 중단합니다. 알 수 없는 옵션처럼 명령줄 자체가 거부되면 파일을 작성하지 않고 이전 파일도 그대로 남으므로 파일을 읽기 전에 종료 코드를 확인하세요. 파일을 쓸 수 없으면 `0`으로 마칠 실행도 `2`로 마칩니다.
+
+### 요약 {#flow-run-summary}
+
+`--summary summary.md`를 지정하면 파일에 결과를 정리한 Markdown 표를 추가합니다. GitHub Actions의 `$GITHUB_STEP_SUMMARY`처럼 잡 페이지에 Markdown을 보여 주는 CI 서비스에서 쓸 수 있습니다. 표에는 플로우별 결과, 시간, 실패 이유가 나오며 실패한 플로우를 맨 위에 둡니다. 표 아래에는 `runUrl` 값이 있으면 실행 페이지 링크를, 없으면 실행 ID를 적습니다. 플로우 이름과 실패 이유에 나온 릴레이 주소는 가립니다. 릴레이가 같은 컴퓨터에서 실행 중이면 가리지 않습니다. 링크에는 대시보드 주소가 그대로 나옵니다.
+
+표는 파일 끝에 추가하며 기존 내용은 지우지 않습니다. 실행을 시작할 때 파일을 쓸 수 없거나 경로가 플로우 파일처럼 `.yaml` 또는 `.yml`로 끝나면 종료 코드 `2`로 중단합니다. 실행이 끝난 뒤 쓰지 못하면 경고만 출력하고 종료 코드는 바꾸지 않습니다.
 
 ## `tapflow flow import`
 
@@ -424,7 +496,7 @@ tapflow flow import --from maestro .maestro/
 
 ## `tapflow token set`
 
-MCP 서버와 `tapflow flow run`이 읽는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 토큰을 저장합니다. 먼저 릴레이에 확인하며 릴레이가 받아들이지 않는 토큰은 저장하지 않습니다.
+MCP 서버, `tapflow flow run`, `tapflow build`가 읽는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 토큰을 저장합니다. 먼저 릴레이에 확인하며 릴레이가 받아들이지 않는 토큰은 저장하지 않습니다.
 
 ```sh
 tapflow token set --relay wss://tapflow.example.com

@@ -228,6 +228,18 @@ tags:
     expect(gaps(g).map((i) => i.reason)).toEqual(['unsupported-option', 'unsupported-option'])
   })
 
+  it('takes setAirplaneMode as setNetwork in both its forms, and says where it differs; a toggle names no target', () => {
+    const r = one('- setAirplaneMode: enabled\n- setAirplaneMode:\n    value: disabled\n')
+    expect(gaps(r)).toEqual([])
+    const steps = stepItems(r)
+    expect(steps.map((i) => i.step)).toEqual([{ setNetwork: 'offline' }, { setNetwork: 'online' }])
+    expect(steps[0]!.detail).toMatch(/on iOS this really takes the device offline/)
+    expect(gaps(one('- setAirplaneMode: on\n- toggleAirplaneMode\n')).map((g) => [g.reason, g.detail])).toEqual([
+      ['unsupported-option', '"setAirplaneMode" must be enabled or disabled, not on'],
+      ['no-step', expect.stringContaining('does not say which it leads to')],
+    ])
+  })
+
   it('makes setOrientation values other than portrait gaps, since tapflow says only upright or sideways', () => {
     expect(gaps(one('- setOrientation: LANDSCAPE_LEFT\n- setOrientation: UPSIDE_DOWN\n')).map((g) => g.reason)).toEqual(['unsupported-option', 'unsupported-option'])
   })
@@ -359,12 +371,55 @@ tags:
     expect(r.report.complete).toBe(true)
     expect(removedItems(r).map((i) => i.detail)).toEqual([
       expect.stringMatching(/jsEngine/),
-      expect.stringMatching(/stopApp: true/),
       expect.stringMatching(/clearState: false/),
       expect.stringMatching(/optional: false/),
       expect.stringMatching(/subflow's name/),
       expect.stringMatching(/subflow's tags/),
     ])
+  })
+
+  describe('the state a flow starts from', () => {
+    const types = (r: MaestroImport) => r.flow!.steps.map((s) => (s.type === 'launchApp' && s.options?.restart ? 'restart' : s.type))
+
+    it.each([
+      ['a launch', '- launchApp\n- back\n', ['clearState', 'restart', 'pressButton'], 'added'],
+      ['a launch that names the app', '- launchApp: com.example.app\n', ['clearState', 'restart'], 'added'],
+      ['a deep link', '- openLink: https://x.test\n', ['clearState', 'openUrl'], 'added'],
+      ['going offline, then a launch', '- setAirplaneMode: enabled\n- launchApp\n', ['clearState', 'setNetwork', 'restart'], 'added'],
+      ['another app cleared, then a launch', '- clearState: com.other\n- launchApp\n', ['clearState', 'clearState', 'restart'], 'added'],
+      ['its own clearState', '- clearState\n- launchApp\n', ['clearState', 'launchApp'], 'source'],
+      ['a launch that clears', '- launchApp:\n    clearState: true\n', ['clearState', 'launchApp'], 'source'],
+      ['a launch that says it keeps the data', '- launchApp:\n    clearState: false\n', ['restart'], 'none'],
+      ['a launch that says it keeps the app running', '- launchApp:\n    stopApp: false\n', ['launchApp'], 'none'],
+      ['a deep link, then a launch that keeps the app running', '- openLink: https://x.test\n- launchApp:\n    stopApp: false\n', ['openUrl', 'launchApp'], 'none'],
+      ['a deep link, then a launch that keeps the data', '- openLink: https://x.test\n- launchApp:\n    clearState: false\n', ['openUrl', 'restart'], 'none'],
+      ['a deep link, then a launch that clears the data itself', '- openLink: https://x.test\n- launchApp:\n    clearState: true\n    stopApp: false\n', ['clearState', 'openUrl', 'clearState', 'launchApp'], 'added'],
+      ['a touch on an app already open', '- back\n- launchApp\n', ['pressButton', 'restart'], 'none'],
+    ])('%s', (_, body, steps, clearState) => {
+      const r = one(body)
+      expect(types(r)).toEqual(steps)
+      expect(r.report.clearState).toBe(clearState)
+    })
+
+    it('restarts the app at every launch, the one after the added clear included, since that clear may be removed', () => {
+      expect(types(one('- launchApp\n- back\n- launchApp\n- clearState\n- back\n- launchApp\n')))
+        .toEqual(['clearState', 'restart', 'pressButton', 'restart', 'clearState', 'pressButton', 'restart'])
+    })
+
+    it('keeps the arguments of the launch after the added clear', () => {
+      expect(one('- launchApp:\n    arguments:\n      a: 1\n').flow!.steps).toEqual([{ type: 'clearState' }, { type: 'launchApp', options: { arguments: { a: 1 }, restart: true } }])
+    })
+
+    it('adds nothing to a flow with a gap, which an AI agent finishes, or to one that names no app', () => {
+      const gap = one('- launchApp\n- takeScreenshot: x\n')
+      expect(stepItems(gap).map((i) => i.step)).toEqual([{ launchApp: { restart: true } }])
+      expect(gap.report.clearState).toBeUndefined()
+      expect(one('- launchApp\n', 'name: x').report.clearState).not.toBe('added')
+    })
+
+    it('leaves stopApp: false beside arguments as a gap, since arguments restart the app', () => {
+      expect(gaps(one('- launchApp:\n    stopApp: false\n    arguments:\n      a: 1\n')).map((g) => g.detail)).toEqual([expect.stringMatching(/restarts the app to pass it "arguments"/)])
+    })
   })
 
   it('makes a launchApp naming an app a gap when the config names none, and a repeat count that is not a whole number', () => {
@@ -423,7 +478,7 @@ tags:
   it('says what launchApp and scrollUntilVisible do differently, lists an empty hook, and reads a numeric tag', () => {
     const r = convert({ 'flow.yaml': 'appId: a\ntags:\n  - 2024\nonFlowStart: []\n---\n- launchApp\n- scrollUntilVisible:\n    element:\n      id: x\n    visibilityPercentage: 100\n' })
     expect(r.flow!.tags).toEqual(['2024'])
-    expect(stepItems(r).map((s) => s.detail)).toEqual([expect.stringMatching(/permission/), expect.stringMatching(/cut off/)])
+    expect(stepItems(r).map((s) => s.detail)).toEqual([expect.stringMatching(/added so the flow starts from cleared/), expect.stringMatching(/permission/), expect.stringMatching(/cut off/)])
     expect(removedItems(r).map((i) => i.detail)).toEqual([expect.stringMatching(/empty "onFlowStart"/), expect.stringMatching(/Maestro's default/)])
   })
 
@@ -608,7 +663,7 @@ describe('Maestro\'s own Wikipedia suite, imported as written', () => {
     for (const [entry, appId] of [['ios-flow.yaml', 'org.wikimedia.wikipedia'], ['android-flow.yaml', 'org.wikipedia']]) {
       const r = imported(entry)
       expect(r.report.complete).toBe(true)
-      expect(r.flow).toMatchObject({ appId, tags: [expect.any(String), 'passing'], steps: [{ type: 'launchApp' }] })
+      expect(r.flow).toMatchObject({ appId, tags: [expect.any(String), 'passing'], steps: [{ type: 'clearState' }, { type: 'launchApp' }] })
     }
   })
 

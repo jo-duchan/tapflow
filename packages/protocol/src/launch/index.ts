@@ -114,12 +114,17 @@ export function launchOptionsProblem(opts: { arguments?: unknown; env?: unknown 
 
 /** True when the options carry anything to apply. An empty map is the same as none. */
 export function hasLaunchOptions(opts: LaunchOptions | undefined): boolean {
+  return hasLaunchValues(opts) || opts?.restart === true
+}
+
+/** True when there are arguments or env to deliver, which `restart` alone is not: a launch can only fail to carry these. */
+export function hasLaunchValues(opts: LaunchOptions | undefined): boolean {
   return Object.keys(opts?.arguments ?? {}).length > 0 || Object.keys(opts?.env ?? {}).length > 0
 }
 
 /** The `applied` an agent reports for these options: the names, never the values. */
 export function appliedKeys(opts: LaunchOptions): LaunchApplied {
-  return { arguments: Object.keys(opts.arguments ?? {}), env: Object.keys(opts.env ?? {}) }
+  return { arguments: Object.keys(opts.arguments ?? {}), env: Object.keys(opts.env ?? {}), ...(opts.restart ? { restart: true } : {}) }
 }
 
 /** The options with empty maps dropped, or undefined when nothing is left — what goes on the wire. */
@@ -128,5 +133,6 @@ export function compactLaunchOptions(opts: LaunchOptions | undefined): LaunchOpt
   const out: LaunchOptions = {}
   if (Object.keys(opts?.arguments ?? {}).length > 0) out.arguments = opts!.arguments
   if (Object.keys(opts?.env ?? {}).length > 0) out.env = opts!.env
+  if (opts?.restart === true) out.restart = true
   return out
 }

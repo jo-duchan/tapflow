@@ -4,7 +4,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
-import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
+import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
 import { ClipboardTooLargeError } from '../SimctlWrapper.js'
 import { SimulatorNetwork } from '../SimulatorNetwork.js'
 
@@ -6609,6 +6609,38 @@ describe('IOSAgent', () => {
         agent.disconnect(); browser.close()
       })
 
+      // Delivered to the agent, not sent through the relay: the relay refuses these first, and would hide a missing check.
+      it('refuses a boot or a shutdown of another device, and leaves the session\'s own boot alone (#1576)', async () => {
+        const simctl = mockSimctlTwoDevices()
+        const agent = new IOSAgent({ intervalMs: 50 }, simctl)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const [sessionId, state] = [...internals(agent).deviceStates.entries()].find(([, v]) => v.deviceId === 'dev-1')!
+        const sent = vi.spyOn(agent as unknown as { sendMsg(m: unknown): void }, 'sendMsg')
+
+        deliver(agent, { type: 'device:boot', requestId: 'own', sessionId, payload: { deviceId: 'dev-1', secureContext: true } })
+        const before = { ...state }
+        const other = { deviceId: 'dev-2', resetMode: 'full-erase', acceptH264: true, secureContext: false, external: true }
+        sent.mockClear()
+        deliver(agent, { type: 'device:boot', requestId: 'b', sessionId, payload: other })
+        deliver(agent, { type: 'device:boot', sessionId, payload: other })
+        deliver(agent, { type: 'device:shutdown', requestId: 's', sessionId, payload: { deviceId: 'dev-2' } })
+        deliver(agent, { type: 'device:shutdown', sessionId, payload: { deviceId: 'dev-2' } })
+        expect({ ...state }).toEqual(before)
+        expect(sent.mock.calls.map(([m]) => m)).toEqual([
+          { type: 'device:boot-error', sessionId, requestId: 'b', message: BOOT_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: 's', message: SHUTDOWN_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: undefined, message: SHUTDOWN_OTHER_DEVICE },
+        ])
+
+        await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: 'device:ready', requestId: 'own' })), { timeout: 3000 })
+        const touched = Object.values(simctl).flatMap((f) => (vi.isMockFunction(f) ? f.mock.calls.flat() : []))
+        expect(touched).toContain('dev-1')
+        expect(touched).not.toContain('dev-2')
+        expect(simctl.shutdown).not.toHaveBeenCalled()
+
+        agent.disconnect()
+      })
+
       it('a session drives its own device, not the first registered one', async () => {
         const simctl = mockSimctlTwoDevices()
         const agent = new IOSAgent({ intervalMs: 50 }, simctl)
@@ -6945,6 +6977,17 @@ describe('IOSAgent', () => {
         expect(simctl.launchApp).toHaveBeenCalledWith('dev-1', 'com.example.app', { arguments: { FIRDebugEnabled: true }, env: { API_TOKEN: 'secret' } })
         expect(msg['applied']).toEqual({ arguments: ['FIRDebugEnabled'], env: ['API_TOKEN'] })
         expect(JSON.stringify(msg)).not.toContain('secret')
+
+        agent.disconnect(); browser.close()
+      })
+
+      it('launch passes a restart on and says it was done', async () => {
+        const { simctl, agent, browser } = await bootedAgent()
+
+        const done = waitForType(browser, 'app:launch-done')
+        deliver(agent, { type: 'app:launch', requestId: 'rq-restart', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app', restart: true } })
+        expect((await done)['applied']).toEqual({ arguments: [], env: [], restart: true })
+        expect(simctl.launchApp).toHaveBeenCalledWith('dev-1', 'com.example.app', { restart: true })
 
         agent.disconnect(); browser.close()
       })
@@ -7542,6 +7585,43 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-net-3', sessionId: agent.sessionId, payload: { offline: true } }))
       const reply = await waitForType(browser, 'network:state')
       expect(reply.requestId).toBe('rq-net-3')
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('switches in the order asked, even while it still has to ask whether the device is up', async () => {
+      // A cancelled flow's `online` overtaking its `offline` leaves the device offline after the leave.
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = await bootedSession(agent)
+      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      const lookups = [60, 0]
+      vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
+        .mockImplementation(async () => { await new Promise((r) => setTimeout(r, lookups.shift() ?? 0)); return true })
+
+      for (const [requestId, offline] of [['rq-first', true], ['rq-second', false]] as const) {
+        browser.send(JSON.stringify({ type: 'network:set', requestId, sessionId: agent.sessionId, payload: { offline } }))
+      }
+      expect((await waitForType(browser, 'network:state')).requestId).toBe('rq-first')
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('does not take a device offline by a request older than its boot', async () => {
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = await bootedSession(agent)
+      const states = [...internals(agent).deviceStates.values()] as unknown as { booted: boolean; bootSeq: number }[]
+      for (const state of states) state.booted = false
+      vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
+        .mockImplementation(async () => { for (const state of states) state.bootSeq++; return true })
+
+      browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-old', sessionId: agent.sessionId, payload: { offline: true } }))
+      const reply = await waitForType(browser, 'network:error')
+      expect(reply.requestId).toBe('rq-old')
+      expect(reply.message).toContain('restarted')
 
       agent.disconnect()
       browser.close()

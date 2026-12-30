@@ -50,7 +50,7 @@
 - [Automation QA](https://www.tapflow.dev/automation): Overview of replaying saved YAML flows with `tapflow flow run` and no AI model, mostly in CI: where flows come from (Flow Capture in Manual QA, AI Agent Flow Capture, by hand, or converted from Maestro), the results on Flow Runs, and running in CI.
 - [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format that `tapflow flow run` replays with no AI model: file structure, every step type, selectors, running flows and their exit codes, converting Maestro flows with `tapflow flow import` and its report, the link for watching a run, and how it differs from the `run_flow` MCP tool.
 - [Flow Runs](https://www.tapflow.dev/automation/runs): The dashboard page for `tapflow flow run`'s records — CI and local runs apart, each flow's result, steps, the screen it failed on or ended on and a video of the whole flow, product vs environment failures, and a link to watch a run in progress.
-- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows on every build in CI with `tapflow flow run`, which calls no AI model (a GitHub Actions job that uploads the build and runs the flows), and get those flows from Flow Capture, an AI agent or by hand.
+- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows on every build in CI with `tapflow flow run`, which calls no AI model (a GitHub Action that uploads the build or picks one on the relay and runs the flows, its inputs and outputs, and a script for other CI services), and get those flows from Flow Capture, an AI agent or by hand.
 
 ## Operate
 
@@ -78,12 +78,12 @@
 
 ### Deliver builds
 
-- [Upload from CI](https://www.tapflow.dev/operate/ci-distribution): Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload request and its fields, a commit comment, a GitHub Actions example, and who sets the review status.
+- [Upload from CI](https://www.tapflow.dev/operate/ci-distribution): Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload command, a commit comment, a GitHub Actions example, and who sets the review status.
 - [Review webhooks](https://www.tapflow.dev/operate/webhooks): Have tapflow POST to your URL when a teammate marks a build Done or Rejected in the dashboard: when it sends, registering an endpoint in tapflow.config.json or the REST API, the payload, verifying the signature, and which addresses it reaches.
 
 ## Reference
 
-- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run (every option with its default), flow import, token set, token status, migrate, migrate data-dir, migrate net-filter, with exit codes and which relay address each command uses. How to write flows, and what `flow run`'s exit codes mean, is in Flow Reference.
+- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, build upload, build latest, flow run (every option with its default), flow import, token set, token status, migrate, migrate data-dir, migrate net-filter, with exit codes and which relay address each command uses. How to write flows, and what `flow run`'s exit codes mean, is in Flow Reference.
 - [Configuration](https://www.tapflow.dev/reference/configuration): Every tapflow.config.json key and the environment variables the relay, the commands and the agent read (JWT_SECRET, TAPFLOW_PORT, TAPFLOW_DATA_DIR, SMTP_*, streaming, Lean mode, etc.), which ones cannot come from the data directory's .env, and the first Admin account in a Docker container.
 - [REST API](https://www.tapflow.dev/reference/api): Full REST API reference — authentication and PAT scopes, roles, field formats and errors, then Auth, Invitations, Password reset, Apps, Builds, Webhooks, Comments, Team, Tokens, Profile, Settings, Recordings, Runs, Flow run videos, Agents, Device settings, Sessions, Flow Capture, Relay, Logs. Base path: /api/v1/.
 - [Keyboard shortcuts](https://www.tapflow.dev/reference/keyboard-shortcuts): Every dashboard shortcut: QA Session actions (deep link, screenshot, recording, rotate, Home, software keyboard, pinch, clipboard), typing on the device, the sidebar, and the Mac Resources charts.

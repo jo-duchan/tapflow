@@ -63,6 +63,14 @@ describe('the Node floor is stated once and agreed on everywhere', () => {
     expect(body).not.toMatch(/\d{2}/)
   })
 
+  it('the GitHub Action, which runs before the CLI is there to say it, gives the same message', () => {
+    const source = readFileSync(join(PKGS, 'agent-core', 'src', 'utils', 'nodeSupport.ts'), 'utf8')
+    const message = source.match(/NODE_REQUIREMENT = '([^']+)\.'/)[1]
+    const action = readFileSync(join(ROOT, 'action.yml'), 'utf8')
+    expect(action).toContain(message)
+    expect(action.match(/napi\) >= (\d+)/)[1]).toBe(source.match(/MIN_NODE_API = (\d+)/)[1])
+  })
+
   it('no README states a lower one', () => {
     const readmes = [join(ROOT, 'README.md'), join(ROOT, 'CONTRIBUTING.md'),
       ...published().map(({ dir }) => join(PKGS, dir, 'README.md')).filter(existsSync)]

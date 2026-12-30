@@ -42,7 +42,7 @@ On iOS, a step taken while the app under test was not in front, such as on the h
 
 Your captured steps are cleared as soon as anyone else uses the device, including your own AI agent or `tapflow flow run`. Export the flow you want before that. [Limits](#limits) lists every case that clears them.
 
-Then test as usual. The range of steps for the flow starts at the first launch after the app was installed or cleared, so launch the app with the toolbar's **Launch app** button when you start the test you want to keep.
+Then test as usual. The range of steps for the flow starts at the first launch after the app was installed or cleared, so launch the app with the toolbar's **Launch app** button when you start the test you want to keep. If you plan to take the device offline during the test, first read [Going offline](#switching-the-network) for when to do it.
 
 ### 2. Open Capture flow {#open}
 
@@ -101,7 +101,7 @@ Badges flag steps that need a look:
 |---|---|
 | **fragile** | The step may not replay the same way on another screen size or layout. This includes a tap with no selector, which taps its recorded point, and a swipe, which replays its two ends at the recorded speed. It also includes a tap that may have been a key on the on-screen keyboard, typing whose field could not be read back, a quick second tap that tapflow could not judge, a tap on a switch that was in the other state when you tapped it, if Match could not repeat the tap from that state, a `turnOn` or `turnOff` on a switch that tapflow can find only by a name that changed with its state, such as **Sound is off**, and a tap on text you made a secret, which is replayed at its point to keep the text out of the file. |
 | **auto** | A swipe turned into "scroll until the element the next step taps appears" (`scroll: { until }`). |
-| **not in the flow** | Something a flow cannot express, such as switching the network, cut, showing or hiding the on-screen keyboard, or a long press of more than 60 seconds. The card says why. |
+| **not in the flow** | Something a captured flow leaves out, such as cut, showing or hiding the on-screen keyboard, or a long press of more than 60 seconds. The card says why. |
 | **by position** | The step finds its element by its place among similar elements. |
 
 On Android, tapflow reads what a tap touched before you lift your finger. The read can fail, or come too late on a quick tap or a busy Mac, and the card then says **tapflow could not read what this tap touched. Check the step.** Make sure the step names the element you tapped. The step is also marked **fragile** when it taps a recorded point, finds its element by its place, or taps a switch or checkbox.
@@ -112,7 +112,7 @@ A typing step into a secure text field keeps only a secret's name. Check the oth
 
 **Add expectations.** A recording keeps your taps, but not the result you looked at after each one. Without an expectation, Verify does not check what a step changed ([What the replay checks](#what-the-replay-checks)). To add one, select a tap step and switch to **After this tap**, which shows the screen right after the tap. Click an element on it, such as a total or a count, and choose **Add**. The element appears under **Expected** on the card and goes into the file as an `assertVisible` step right after the tap, matching its whole label (`exact: true`). An input field, the on-screen keyboard, an element without text, and text that holds a secret's value cannot be added. An element that was already on screen before the tap, or a time or date, can be added with a warning. Click a chip to see its element on the screen, or × to remove it.
 
-**Checks tapflow adds.** Beside the elements you expect, a selected tap shows in blue what it changed when Match replayed it: an element that appeared, such as `"Delivered"`, or one that went away, drawn as an outline and marked `gone`. Click a `gone` chip to see its element on **At this tap**, the screen before the tap. The ones Verify also sees go into the file as the tap's expected effect ([Export](#export)). If one is text that changes by itself, such as an "Online" status, remove it with ×, or a later run can fail at that step. If only its number changes, such as a cart count kept on a server, click the number instead: it shows as `#`, and the check passes when one reading of that text, such as `Cart 5`, is on more elements after the tap than before. A check whose number differs between Match and Verify is otherwise left out of the file. The button with a count after **+ Add** puts the removed checks back. If Match could not read the screen after a tap, the tap shows no checks here, and Verify adds its own to the file; remove one from the YAML if it changes by itself. A tap with no checks and nothing expected shows **Nothing is checked after this tap**.
+**Checks tapflow adds.** Beside the elements you expect, a selected tap shows in blue what it changed when Match replayed it: an element that appeared, such as `"Delivered"`, or one that went away, drawn as an outline and marked `gone`. Click a `gone` chip to see its element on **At this tap**, the screen before the tap. The ones Verify also sees go into the file as the tap's expected effect ([Export](#export)). If one is text that changes by itself, such as an "Online" status, remove it with ×, or a later run can fail at that step. If only its number changes, such as a cart count kept on a server, click the number instead: it shows as `#`, and the check passes when one reading of that text, such as `Cart 5`, is on more elements after the tap than before. Otherwise, a check whose number differs between Match and Verify is left out of the file. The [Verify](#verify) screen can offer to keep it. The button with a count after **+ Add** puts the removed checks back. If Match could not read the screen after a tap, the tap shows no checks here, and Verify adds its own to the file; remove one from the YAML if it changes by itself. A tap with no checks and nothing expected shows **Nothing is checked after this tap**.
 
 **Show YAML** previews the flow. **Verify and export** moves on.
 
@@ -121,7 +121,8 @@ A typing step into a secure text field keeps only a secret's name. Check the oth
 Verify runs the edited flow from the start on the same device, after the same reset, on the same engine as `tapflow flow run` in CI. Each step shows as passed or failed, with how long it took. Open a step to see the expected effect a later run will check.
 
 - A touch that changed nothing on the screen opens with **Nothing on the screen changed after this touch**. If it should have changed something, an overlay you cannot see may be covering the element.
-- A touch that changed the screen but has no check in the file shows **A run does not check what this touch changes**. Match did not see the same change, you removed its checks in Edit, or each check would have shown a secret's value.
+- A touch that changed the screen but has no check in the file, and none you can keep, shows **A run does not check what this touch changes**. Match did not see the same change, its number changed by itself, you removed its checks in Edit, or each check would have shown a secret's value.
+- A touch left with no check because a number differed from Match opens with both values, such as `Cart 5` and `Cart 6`. If the touch is what changes that number, as adding an item changes a cart count, click **Keep with any number**. The check goes into the file as if you had clicked the number in Edit, and you do not need to verify again. Otherwise leave it, and a run does not check it. When the touch still has another check, the step does not open by itself, but the button is there when you open it. A number that Verify saw change by itself is not offered.
 - A step where the device could not judge where the touch landed also opens, with the reason ([Where a touch lands](/automation/flows#where-a-touch-lands)).
 - If the flow passes, click **Continue**.
 - If a step fails, it opens to show why. When a tap found nothing, Verify also suggests selectors that would have found the element on that screen. Click **Back to Edit** to fix the flow, or **Export anyway** to export it as it is.
@@ -137,7 +138,7 @@ Export shows the file name (`flows/<name>.yaml`) and the YAML.
 What the file contains:
 
 - The flow starts by clearing the app's data (`clearState`) and launching it (`launchApp`), and runs only against builds of this app (its bundle ID or package name). If the range started with the device sideways, a `setOrientation: landscape` step follows the launch. If the build's bundle ID could not be read, Range shows a warning, and the flow neither clears the app's data nor is tied to one app. Verify then did not start from cleared app data either, so a later run can fail where Verify passed.
-- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`), built from what it changed. Text that tapflow can tell changes by itself, such as a time or a count, is left out. Other text, a status for example, can get in, so look over the checks in Edit. Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Checks you removed in Edit are left out ([Edit](#edit)). Editing a step drops the Verify result, so verify again to have them written.
+- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`), built from what it changed. Text that tapflow can tell changes by itself, such as a time or a count, is left out. Other text, a status for example, can get in, so look over the checks in Edit. Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Checks you removed in Edit are left out ([Edit](#edit)). So are those of your last tap or long press before going offline, if you took the device offline within 3 seconds of it ([Going offline](#switching-the-network)). Editing a step drops the Verify result, so verify again to have them written.
 - A tap that turned a switch or checkbox on or off is written as `turnOn` or `turnOff`, so a later run ends with the switch as you left it, even if it starts the other way ([Switches and checkboxes](/automation/flows#switches-and-checkboxes)). The `tapflow` your CI uses must support these steps. The exception is a switch that tapflow can find only by a name that changes with its state, such as **Sound is off**: a run that starts in the other state does not find it, and the step fails. Give such a switch an identifier in the app, or start each run in the same state. A tap stays a tap in these cases:
   - It did not change the state in Match, as with a list item that was already selected or a switch that asks for confirmation first. If the item was selected when you tapped it but not after the reset, Match adds a `turnOn` before the tap. Keep that step, so the tap starts from the same state.
   - The switch has no label, identifier or row title that finds it alone on the screen.
@@ -179,6 +180,21 @@ A quick second tap, such as the second half of a double tap, is replayed unless 
 **Typing**
 
 A typing step replaces the field's contents with the text the field held when you finished typing, so the result of Korean input, Caps Lock, the on-screen keyboard and Backspace is kept. If you typed into a field that was focused before the range started, the replay taps that field first, and that tap goes into the flow.
+
+<a id="switching-the-network"></a>
+
+**Going offline**
+
+When you press **Take device offline** or **Bring device online** in the toolbar, the flow gets a [`setNetwork`](/automation/flows#going-offline) step, and Match and Verify switch the device at the same point. If the device was already offline where the range starts, the flow takes it offline there too.
+
+When to press **Take device offline** depends on what you are testing:
+
+- **A screen while offline**: after your last tap, swipe or key press, wait more than 3 seconds. If you press it sooner, the replay can go offline while the screen is still loading, and a later step can fail.
+- **Something cut off partway, such as an upload**: press it within 3 seconds of the tap that starts it. The replay then switches the network at the same moment instead of waiting for the screen, and the tap gets no expected effect in the file.
+
+When a replay passes, fails or is stopped, tapflow puts the network back as it was when you opened **Capture flow**. If it could not, the dialog says so. If the dashboard lost its connection to tapflow during the replay, check the network button in the toolbar and press it if the device is in the wrong state.
+
+A flow that switches the network on iOS needs the [network extension](/operate/network-extension) on every Mac that runs it, CI Macs included. Ask your operator whether it is installed.
 
 ## Secrets {#secrets}
 

@@ -417,7 +417,7 @@ flow-runner's own `SessionChannel` (`lib/flowCapture/channel.ts`), so a flow ver
 - **`vite build` reads flow-runner's `dist`; `pnpm dev` and the tests read its source.** The dev server prepends the
   `source` export condition (`vite.config.ts`, serve only), so a fresh checkout opens the dialog with no flow-runner
   build and an edit there shows without one. A dashboard build still needs flow-runner built first
-  (`pnpm --filter @tapflowio/flow-runner build`), which is why CI, both Dockerfiles and the playground's
+  (`pnpm --filter @tapflowio/flow-runner build`), which is why CI, the Dockerfile and the playground's
   `pre-release` build it before the dashboard.
 
 ## Testing

@@ -51,6 +51,7 @@ export const copy = {
   resetFailed: (items: string) => `Could not reset: ${items}. The replay went on, and these may still hold what was left on the device.`,
   // At most the app's data: a build whose bundle id was not read has none to clear.
   resetUnsupported: 'This device’s tapflow agent cannot reset it the way a run does. Update tapflow on that Mac.',
+  networkLeft: 'Could not put this device’s network back as you had it. Check the network button in the toolbar.',
   resetting: 'Resetting the device…',
   resetItems: {
     'app-reinstall': 'app reinstall', 'app-data': 'app data', 'app-files': 'app files', 'app-uninstall': 'app removal',
@@ -160,7 +161,7 @@ export const copy = {
     'orientation-upside-down': 'The device ended up upside down, and a flow can turn it only to portrait or landscape.',
     'posture-between': 'A flow can fold or unfold fully, not stop between.',
     install: 'The run installs the build itself.',
-    network: 'A flow cannot switch the network.',
+    network: 'Switching the network was left out.',
     cut: 'A flow cannot cut text.',
     keyboard: 'The on-screen keyboard toggle is not a flow step.',
     'keyboard-key': 'A key on the on-screen keyboard. What it typed could not be read, so it is not in the flow. Type with your computer’s keyboard for text the flow can replay.',
@@ -252,6 +253,14 @@ export const copy = {
   touchChangedNothing: 'Nothing on the screen changed after this touch, so a run cannot check that it lands. If it should have changed something, something may be covering what it touches.',
   /** What a run looks for after this touch, written into the flow (#1125). */
   touchEffect: (line: string) => `A run checks that ${line} after this touch.`,
+  // #1460: a check left out because its number differed between Match and Verify.
+  numbersDiffered: (n: number) => (n === 1 ? '1 step has no check left: its number differed from Match' : `${n} steps have no check left: their numbers differed from Match`),
+  numbersDifferedHelp: 'If the touch is what changes the number, keep the check with any number.',
+  numbersNoVerify: 'No need to verify again.',
+  numbersKept: 'Every step with a differing number has a check again',
+  numberDiffered: (was: string, now: string) => `“${was}” in Match was “${now}” here, so a run will not check it.`,
+  keepWithAnyNumber: 'Keep with any number',
+  leaveOutNumber: 'Leave out',
   touchNotChecked: 'A run does not check what this touch changes.',
   /** A touch the device could not judge (#1125): it went to the element's centre, which something may cover. */
   uncheckedTouch: (note: string | undefined) =>

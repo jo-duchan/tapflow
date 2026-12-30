@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { BrowserToRelay, CaptureObservation, CapturePhase, UIElement } from '@tapflowio/protocol'
+import type { BrowserToRelay, CaptureObservation, CapturePhase, NetworkStatePayload, UIElement } from '@tapflowio/protocol'
 import { registerTools } from '../tools.js'
 import type { TapflowClient } from '../client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
@@ -20,6 +20,7 @@ const field = (over: Partial<UIElement>): UIElement =>
 function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number; pointReachMs?: number; progressHeartbeat?: (tick: () => void) => () => void } = {}) {
   const sends = new Set<(m: BrowserToRelay) => void>()
   const observations = new Set<(m: CaptureObservation) => void>()
+  const networks = new Set<(sessionId: string, state: NetworkStatePayload) => void>()
   let n = 0
   const touchIds: string[] = []
   let screen: UIElement[] = [LOGIN, FORMS]
@@ -31,6 +32,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   const client = {
     onSend: (l: (m: BrowserToRelay) => void) => { sends.add(l); return () => sends.delete(l) },
     onObservation: (l: (m: CaptureObservation) => void) => { observations.add(l); return () => observations.delete(l) },
+    onNetworkState: (l: (sessionId: string, state: NetworkStatePayload) => void) => { networks.add(l); return () => networks.delete(l) },
     connectDevice: vi.fn(async () => ({ watchUrl: 'http://relay/watch' })),
     disconnectDevice: vi.fn(),
     bootDevice: vi.fn(async (_s: string, _d: string) => {}),
@@ -56,8 +58,15 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
+    releasedError: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
+    isOffline: vi.fn((_s: string): boolean | undefined => undefined),
+    networkLost: vi.fn((_s: string) => 0),
+    tookItOffline: vi.fn((_s: string) => false),
+    networkState: vi.fn((_s: string): NetworkStatePayload | undefined => undefined),
+    forgetFoundOffline: vi.fn(),
+    setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
     capturePhase: vi.fn(),
@@ -77,6 +86,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   return {
     client, call, json, touchIds,
     show: (elements: UIElement[]) => { screen = elements },
+    hearNetwork: (state: NetworkStatePayload, sessionId = 's1') => { for (const l of networks) l(sessionId, state) },
     observe: (msg: Omit<CaptureObservation, 'type' | 'sessionId'>, sessionId = 's1') => {
       for (const l of observations) l({ type: 'capture:observation', sessionId, ...msg })
     },
@@ -810,7 +820,7 @@ describe('MCP Flow Capture', () => {
     // On the replay, the device refuses the second tap.
     h.client.tap.mockImplementationOnce(async () => {}).mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
     const { body: failed } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
-    expect(failed).toMatchObject({ verified: false, attempt: 1, failedStep: 3 })
+    expect(failed).toMatchObject({ verified: false, attempt: 1, failedStep: 3, load: { screenReads: expect.any(Number) as number } })
     const { body: list } = await h.json('list_captured_steps')
     expect(list['notes']).toContain('Failed in an earlier Verify: #3')
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
@@ -980,6 +990,204 @@ describe('MCP Flow Capture', () => {
     await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n' })
     const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
     expect(steps.map((s) => [s.step, s.origin])).toEqual([[{ type: 'tapOn', selector: { id: 'login' } }, 'agent-step']])
+  })
+
+  it('says when a Verify could not bring the device back online, passed or failed', async () => {
+    for (const missing of [false, true]) {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+      const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+      h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+      if (missing) h.client.setNetwork.mockImplementation((async () => ({ offline: true, available: false, reason: 'filter-unavailable' })) as never)
+      // Without the step that goes online, bringing it back is left to the run.
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+      expect(body).toMatchObject({ verified: !missing, networkNotRestored: expect.stringContaining('network filter') })
+      // Offline by the Verify's doing, so the next flow does not take it for how the device was found.
+      h.client.isOffline.mockReturnValue(true)
+      h.client.setNetwork.mockReset().mockImplementation(async (_s: string, offline: boolean) => ({ offline, available: true as const }))
+      await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - setNetwork: offline\n' })
+      expect(h.client.setNetwork.mock.calls.at(-1)?.[1]).toBe(false)
+    }
+  })
+
+  it('says nothing of a first replay left offline once the second, from a reset, came back online', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    let onlines = 0
+    h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline || ++onlines > 1 ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+    expect(body['verified']).toBe(true)
+    expect(onlines).toBe(2)
+    expect(body).not.toHaveProperty('networkNotRestored')
+  })
+
+  it('keeps the first replay\'s warning when nothing after it could have brought the device back', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    // An agent too old for the run reset, and a second replay that stops before it switches anything.
+    h.client.runReset.mockResolvedValue(undefined as never)
+    h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+    h.client.tap.mockImplementationOnce(async () => {}).mockImplementation(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+    expect(body).toMatchObject({ verified: true, networkNotRestored: expect.stringContaining('network filter') })
+  })
+
+  it('lists where a run_flow put the network back to, so the steps after it start where the agent\'s did', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - setNetwork: offline\n' })
+    const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    expect(steps.map((s) => s.step)).toEqual([{ type: 'setNetwork', network: 'offline' }, { type: 'setNetwork', network: 'online' }])
+  })
+
+  describe('set_network', () => {
+    const pause = () => new Promise((r) => setTimeout(r, 2))
+    /** A device whose answers are heard as the client hears them. */
+    function onDevice() {
+      const h = harness()
+      let offline = false
+      h.client.isOffline.mockImplementation(() => offline)
+      h.client.tookItOffline.mockImplementation(() => offline)
+      h.client.networkState.mockImplementation(() => ({ offline, available: true }))
+      h.client.setNetwork.mockImplementation(async (_s: string, to: boolean) => { await pause(); offline = to; h.hearNetwork({ offline: to, available: true }); return { offline: to, available: true as const } })
+      h.client.runReset.mockImplementation(async () => { offline = false; h.hearNetwork({ offline: false, available: true }); return { done: ['app-reinstall'], failed: [] } })
+      return h
+    }
+    const listed = async (h: ReturnType<typeof harness>) => ((await h.json('list_captured_steps')).body as unknown as { steps: Array<{ step: Record<string, unknown>; offline?: true; unasked?: true }> }).steps
+
+    it('is recorded as a setNetwork step once the device took it, and never when it did not', async () => {
+      const h = onDevice()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await pause()
+      expect((await h.json('set_network', { sessionId: 's1', offline: true })).body).toEqual({ offline: true })
+      await pause()
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      await pause()
+      await h.call('set_network', { sessionId: 's1', offline: false })
+      h.client.setNetwork.mockImplementation((async () => ({ offline: false, available: false, reason: 'filter-unavailable' })) as never)
+      expect((await h.call('set_network', { sessionId: 's1', offline: true })).isError).toBe(true)
+      expect((await listed(h)).map((s) => [s.step['network'] ?? s.step['type'], s.offline])).toEqual([
+        ['launchApp', undefined], ['offline', undefined], ['tapOn', true], ['online', true],
+      ])
+    })
+
+    it('says so when a capture opens on a device already offline, and starts the flow there', async () => {
+      const h = onDevice()
+      await h.client.setNetwork('s1', true)
+      const { body } = await h.json('connect_device', { sessionId: 's1', capture: true })
+      expect(body).toMatchObject({ connected: true, network: { offline: true } })
+      await pause()
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const { body: made } = await h.json('capture_flow', { sessionId: 's1', name: 'offline start' })
+      expect(made['verified']).toBe(true)
+      const yaml = String(made['yaml'])
+      expect(yaml.indexOf('setNetwork: offline')).toBeGreaterThan(-1)
+      expect(yaml.indexOf('setNetwork: offline')).toBeLessThan(yaml.indexOf('launchApp'))
+    })
+
+    it('does not start a capture offline on an answer the device could not confirm', async () => {
+      const h = onDevice()
+      h.client.isOffline.mockReturnValue(true)
+      h.client.networkState.mockReturnValue({ offline: true, available: false, reason: 'state-unconfirmed' })
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await pause()
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      expect((await listed(h)).map((s) => s.offline)).toEqual([undefined])
+    })
+
+    it('lists a device that came back online by itself', async () => {
+      const h = onDevice()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.call('set_network', { sessionId: 's1', offline: true })
+      await h.call('press_button', { sessionId: 's1', button: 'home' })
+      await pause()
+      h.hearNetwork({ offline: false, available: false, reason: 'enforcement-lost' })
+      await pause()
+      await h.call('press_button', { sessionId: 's1', button: 'home' })
+      expect((await listed(h)).slice(-2)).toMatchObject([{ step: { type: 'setNetwork', network: 'online' }, unasked: true }, { step: { type: 'pressButton' } }])
+    })
+
+    it('does not watch the touch it cuts off in either replay', async () => {
+      const made = async (network: boolean) => {
+        const h = onDevice()
+        await h.call('connect_device', { sessionId: 's1', capture: true })
+        await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+        await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+        if (network) await h.call('set_network', { sessionId: 's1', offline: true })
+        const tap = h.client.tap.getMockImplementation()!
+        h.client.tap.mockImplementation(async (s: string) => { await tap(s); h.show([WELCOME, FORMS]) })
+        const reset = h.client.runReset.getMockImplementation()!
+        h.client.runReset.mockImplementation(async () => { h.show([LOGIN, FORMS]); return reset() })
+        // Trees read between each replay's tap and what comes after it: a look at the touch takes at least two.
+        const looks: number[] = []
+        let reads: number | undefined
+        const read = h.client.queryUITree.getMockImplementation()!, readTurn = h.client.queryUITreeWithTurn.getMockImplementation()!
+        h.client.queryUITree.mockImplementation(async () => { if (reads !== undefined) reads++; return read() })
+        h.client.queryUITreeWithTurn.mockImplementation(async () => { if (reads !== undefined) reads++; return readTurn() })
+        const press = h.client.tap.getMockImplementation()!
+        h.client.tap.mockImplementation(async (s: string) => { await press(s); reads = 0 })
+        const put = h.client.setNetwork.getMockImplementation()!
+        h.client.setNetwork.mockImplementation(async (s: string, to: boolean) => { if (to && reads !== undefined) { looks.push(reads); reads = undefined } return put(s, to) })
+        return { yaml: String((await h.json('capture_flow', { sessionId: 's1', name: 'cut' })).body['yaml']), looks }
+      }
+      expect((await made(false)).yaml).toContain('expect:')
+      const { yaml: cut, looks } = await made(true)
+      expect(looks).toEqual([0, 0])
+      expect(cut).toContain('setNetwork: offline')
+      expect(cut).not.toContain('expect:')
+    })
+
+    it('has the next tool say, once, that a reset ended the offline', async () => {
+      const h = onDevice()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      expect((await h.call('set_network', { sessionId: 's1', offline: true })).content).toHaveLength(1)
+      expect((await h.call('press_button', { sessionId: 's1', button: 'home' })).content).toHaveLength(1)
+      const verified = await h.call('capture_flow', { sessionId: 's1', name: 'x' })
+      expect(verified.content.at(-1)!.text).toContain('online again')
+      expect((await h.call('press_button', { sessionId: 's1', button: 'home' })).content).toHaveLength(1)
+      // Brought back by the agent itself, there is nothing to say.
+      await h.call('set_network', { sessionId: 's1', offline: true })
+      expect((await h.call('set_network', { sessionId: 's1', offline: false })).content).toHaveLength(1)
+    })
+
+    it('is refused while the device is being reset for a capture', async () => {
+      const h = onDevice()
+      let finish = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = () => r({ done: ['app-reinstall'], failed: [] }) }))
+      const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+      await new Promise((r) => setTimeout(r, 0))
+      expect((await h.call('set_network', { sessionId: 's1', offline: true })).content[0]!.text).toContain('being reset')
+      expect(h.client.setNetwork).not.toHaveBeenCalled()
+      finish()
+      await opening
+    })
+
+    it('is refused while a Verify runs on the device', async () => {
+      const h = onDevice()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      let finish = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = () => r({ done: ['app-reinstall'], failed: [] }) }))
+      const verifying = h.call('capture_flow', { sessionId: 's1', name: 'x' })
+      await vi.waitFor(() => expect(h.client.runReset).toHaveBeenCalled())
+      expect((await h.call('set_network', { sessionId: 's1', offline: true })).content[0]!.text).toContain('being verified')
+      finish()
+      await verifying
+    })
   })
 
   // A tap that turned a switch is written as the state it left (`turnOn` / `turnOff`), and replayed so.

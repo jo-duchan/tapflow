@@ -39,6 +39,12 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
 }
 
+/** A step's or a flow's time, to a tenth under a minute: most steps take a second or two, and whole seconds would call them equal. */
+export function formatStepTime(ms: number): string {
+  const tenths = Math.max(0, Math.round(ms / 100))
+  return tenths < 600 ? `${(tenths / 10).toFixed(1)}s` : formatDuration(ms)
+}
+
 /** How long a run took, or has been going. */
 export function runDuration(run: Pick<RunSummary, 'createdAt' | 'finishedAt'>, now = Date.now()): string {
   const start = parseRelayTime(run.createdAt).getTime()
@@ -96,6 +102,18 @@ export function runOutcomeText(run: RunSummary): string | null {
     return run.errorMessage ? `Environment problem: ${run.errorMessage}` : 'Every failure was an environment problem (device, agent or relay), not the app.'
   }
   return run.errorMessage ?? 'At least one flow failed on the app.'
+}
+
+/**
+ * The run's outcome with the flows that passed only on a retry (#1212), which its status does not show. Not added when
+ * `--fail-on-flaky` is what failed the run, since its message counts them already.
+ */
+export function runFlakyText(run: RunSummary, flows: readonly RunFlow[]): string | null {
+  const outcome = runOutcomeText(run)
+  const flaky = flows.filter((f) => f.status === 'passed' && f.flaky).length
+  if (flaky === 0 || (run.status !== 'passed' && run.status !== 'failed') || run.errorMessage?.includes('--fail-on-flaky')) return outcome
+  if (outcome === null) return `Every flow${flows.some((f) => f.status === 'skipped') ? ' that ran' : ''} passed, ${flaky} only on a retry.`
+  return `${/[.!?]$/.test(outcome) ? outcome : `${outcome}.`} ${flaky} passed only on a retry.`
 }
 
 /** The words for a flow that has no result of its own. */

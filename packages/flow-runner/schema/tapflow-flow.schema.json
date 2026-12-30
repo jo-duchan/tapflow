@@ -163,13 +163,14 @@
             "expect": { "$ref": "#/definitions/expect" },
             "clearState": { "type": "string", "minLength": 1, "description": "Reset the app data of this bundle id." },
             "launchApp": {
-              "description": "Launch the build under test with launch arguments, and on iOS environment variables. A running app is restarted so it reads them.",
+              "description": "Launch the build under test with options. With any of them a running app is stopped and started again; without, it is only brought forward.",
               "oneOf": [
                 { "type": "null" },
                 {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
+                    "restart": { "const": true, "description": "Stop a running app and start it again, keeping its data. Use clearState to clear the data." },
                     "arguments": {
                       "type": "object",
                       "description": "iOS: passed as -key value (read with UserDefaults). Android: intent extras typed by value (read with getIntent().getExtras()). Quote a number to pass it as a string.",
@@ -328,6 +329,10 @@
             "setPosture": {
               "enum": ["folded", "unfolded"],
               "description": "Fold or unfold a foldable and wait until it reports the posture. A device that does not fold fails the step as the environment's."
+            },
+            "setNetwork": {
+              "enum": ["offline", "online"],
+              "description": "Take the device offline or bring it back, and wait until it reports the change. The device goes back online when the flow ends. iOS needs the tapflow network extension on the agent Mac; without it the step fails as the environment's."
             },
             "pinch": {
               "type": "object",

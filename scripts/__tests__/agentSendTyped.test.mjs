@@ -35,13 +35,21 @@ const AGENTS = {
   'android-agent': 'packages/android-agent/src/AndroidAgent.ts',
 }
 
-const HELPER_BODIES = [
-  // `sendMsg` gained a readyState guard (#526): a send to a closing socket is buffered and dropped in
-  // silence, which turns a boot answer into the silence it was written to end. Matched exactly, guard
-  // included — loosening this to "contains JSON.stringify" is what the three bypasses below did.
-  /private sendMsg\(msg: AgentControlOutbound\): void \{\n {4}if \(this\.ws\?\.readyState !== WebSocket\.OPEN\) return\n {4}this\.ws\.send\(JSON\.stringify\(msg\)\)\n {2}\}/,
-  /private sendOn\(ws: WebSocket, msg: AgentControlOutbound\): void \{\n {4}ws\.send\(JSON\.stringify\(msg\)\)\n {2}\}/,
-]
+// `sendMsg` gained a readyState guard (#526): a send to a closing socket is buffered and dropped in
+// silence, which turns a boot answer into the silence it was written to end. Matched exactly, guard
+// included — loosening this to "contains JSON.stringify" is what the three bypasses below did.
+const SEND_ON = /private sendOn\(ws: WebSocket, msg: AgentControlOutbound\): void \{\n {4}ws\.send\(JSON\.stringify\(msg\)\)\n {2}\}/
+const HELPER_BODIES = {
+  'ios-agent': [
+    /private sendMsg\(msg: AgentControlOutbound\): void \{\n {4}if \(this\.ws\?\.readyState !== WebSocket\.OPEN\) return\n {4}this\.ws\.send\(JSON\.stringify\(msg\)\)\n {2}\}/,
+    SEND_ON,
+  ],
+  // One line more, as exact: every reply passes here, and it is when the action it answers ended (`ActionClock`, #1531).
+  'android-agent': [
+    /private sendMsg\(msg: AgentControlOutbound\): void \{\n\s*if \('requestId' in msg && typeof msg\.requestId === 'string'\) this\.actions\.answered\(msg\.requestId\)\n {4}if \(this\.ws\?\.readyState !== WebSocket\.OPEN\) return\n {4}this\.ws\.send\(JSON\.stringify\(msg\)\)\n {2}\}/,
+    SEND_ON,
+  ],
+}
 
 describe('agent sends go through the typed helpers', () => {
   for (const [name, path] of Object.entries(AGENTS)) {
@@ -49,12 +57,12 @@ describe('agent sends go through the typed helpers', () => {
 
     it(`${name} declares both helpers`, () => {
       // Read from the comment-stripped source, so a decoy in a comment cannot satisfy it.
-      for (const rx of HELPER_BODIES) expect(src).toMatch(rx)
+      for (const rx of HELPER_BODIES[name]) expect(src).toMatch(rx)
     })
 
     it(`${name} serializes nothing outside them`, () => {
       let rest = src
-      for (const rx of HELPER_BODIES) rest = rest.replace(rx, '')
+      for (const rx of HELPER_BODIES[name]) rest = rest.replace(rx, '')
       expect([...rest.matchAll(/JSON\.stringify/g)].map((m) => rest.slice(Math.max(0, m.index - 60), m.index + 30))).toEqual([])
     })
   }

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { CaptureEntry, CaptureSnapshot } from '@tapflowio/protocol/capture'
 import type { CapturedStep, RawStep } from '@tapflowio/flow-runner/browser'
 import FlowCaptureDialog from '@/components/flow-capture/FlowCaptureDialog'
-import { matchRange } from '@/lib/flowCapture/runner'
+import { matchRange, verifyFlow } from '@/lib/flowCapture/runner'
 import { copy } from '@/lib/flowCapture/copy'
 import type { CaptureTap } from '@/lib/flowCapture/tap'
 import { withQuery } from './withQuery'
@@ -14,6 +14,7 @@ import { withQuery } from './withQuery'
 vi.mock('@/lib/flowCapture/runner', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/flowCapture/runner')>()),
   matchRange: vi.fn(),
+  verifyFlow: vi.fn(),
 }))
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -86,5 +87,53 @@ describe('Put back and match again', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Put back and match again' }))
     await screen.findByRole('button', { name: copy.verifyAndExport })
     expect(screen.queryByText(copy.reviewHint)).toBeNull()
+  })
+})
+
+// #1552: a stopped Match ends only once the device's network is back, which Verify's start does not wait for.
+describe('Verify begun while a stopped Match is still ending', () => {
+  it('is not failed by it', async () => {
+    relay()
+    let end: (e: Error) => void = () => {}
+    vi.mocked(matchRange).mockImplementationOnce((_t, _c, _l, steps, _r, _b, hooks) => {
+      hooks.onStep({ raw: steps[1]!, step: { type: 'launchApp' } } as CapturedStep)
+      void hooks.onDiverged!(3, stop).catch(() => {})
+      return new Promise<never>((_, reject) => { end = reject })
+    })
+    vi.mocked(verifyFlow).mockImplementationOnce(() => new Promise<never>(() => {}))
+    render(withQuery(<FlowCaptureDialog tap={tap} returnFocusRef={{ current: null }} onClose={vi.fn()} />))
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit what matched' }))
+    await userEvent.click(await screen.findByRole('button', { name: copy.verifyAndExport }))
+    await waitFor(() => expect(verifyFlow).toHaveBeenCalled())
+    end(new Error('late'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByText(copy.matchStopped)).toBeNull()
+    expect(screen.getByText(copy.resetting)).toBeTruthy()
+  })
+})
+
+// #1460: from what the run saw, through the offer and its button, to the file.
+describe('a check whose number differed in Verify', () => {
+  it('is written with any number once it is kept, with no second Verify', async () => {
+    relay()
+    const cart = { text: 'Cart 5', role: 'text' }
+    vi.mocked(verifyFlow).mockClear()
+    vi.mocked(matchRange).mockImplementationOnce(async (_t, _c, _l, steps, range) =>
+      steps.slice(range.start, range.end).map((raw) => (raw.kind === 'launch'
+        ? { raw, step: { type: 'launchApp' } } : { raw, step: { type: 'tapOn', selector: { text: '+' } }, observed: { appear: [cart] } }) as CapturedStep))
+    vi.mocked(verifyFlow).mockImplementationOnce(async (_t, _c, _l, flow) => ({
+      name: 'f', status: 'passed', durationMs: 1,
+      steps: flow.steps.map((s, index) => ({ index, name: s.type, status: 'passed' as const, durationMs: 1,
+        ...(s.type === 'tapOn' ? { observed: null, byShape: [{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }] } : {}) })),
+    }))
+    render(withQuery(<FlowCaptureDialog tap={tap} returnFocusRef={{ current: null }} onClose={vi.fn()} />))
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: copy.verifyAndExport }))
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Keep with any number “Cart 5”' }))[0]!)
+    expect(screen.getAllByRole('button', { name: 'Leave out “Cart 5”' }).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(document.body.textContent).toMatch(/Cart 5.*ignoreNumbers: true/s))
+    expect(verifyFlow).toHaveBeenCalledTimes(1)
   })
 })

@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, WebSocket } from 'ws'
 import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice, UNCONFIRMED_INPUT_PREFIX } from '../client.js'
 import { makeFlowDriver } from '../tools.js'
-import { EnvironmentStepError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
+import { EnvironmentStepError, NetworkUnsupportedError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
 
 // inputAck models the agent's terminal-input ack: 'done' = new agent (booted), 'error' = rejects with prose only, 'error-with-reason' = rejects with the machine-readable reason too, 'none' = older agent that never acks (degradation).
 function createMockRelay(): {
@@ -215,6 +215,12 @@ describe('TapflowClient', () => {
 
       expect(result).toEqual(sessions)
       expect(msg).toMatchObject({ type: 'agents:list' })
+    })
+
+    it('waits no longer than it is told', async () => {
+      const began = Date.now()
+      await expect(client.listDevices(30)).rejects.toThrow('timed out')
+      expect(Date.now() - began).toBeLessThan(2_000)
     })
 
     it('returns empty array when sessions is missing', async () => {
@@ -1026,6 +1032,215 @@ describe('TapflowClient', () => {
     })
   })
 
+  describe('setNetwork', () => {
+    const sets = () => relay.sentMessages().filter((m) => m['type'] === 'network:set' || m['type'] === 'session:leave').map((m) => (m['payload'] as { offline: boolean } | undefined)?.offline ?? m['type'])
+    const answerTo = async (type: string, rest: Record<string, unknown>) => {
+      const { requestId } = await waitForMessage(relay, 'network:set')
+      relay.send({ type, sessionId: 'sess-1', requestId, ...rest })
+    }
+
+    it('answers what the device says, remembers it, and brings the device online as it leaves', async () => {
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: false, reason: 'awaiting-app' } })
+      expect(await going).toEqual({ offline: true, available: false, reason: 'awaiting-app' })
+      expect(client.isOffline('sess-1')).toBe(true)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, false, 'session:leave']))
+      expect(client.isOffline('sess-1')).toBeUndefined()
+    })
+
+    it('does not take an unconfirmed online for one, and sends it again as it leaves', async () => {
+      const answers = [{ offline: true, available: true }, { offline: false, available: false, reason: 'state-unconfirmed' }]
+      for (const [i, payload] of answers.entries()) {
+        const going = client.setNetwork('sess-1', i === 0)
+        await vi.waitFor(() => expect(sets()).toHaveLength(i + 1))
+        const { requestId } = relay.sentMessages().filter((m) => m['type'] === 'network:set')[i]!
+        relay.send({ type: 'network:state', sessionId: 'sess-1', requestId, payload })
+        await going
+      }
+      expect(client.isOffline('sess-1')).toBeUndefined()
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, false, false, 'session:leave']))
+    })
+
+    it('keeps an offline to undo when an earlier online is answered after it was sent', async () => {
+      const both = [client.setNetwork('sess-1', false), client.setNetwork('sess-1', true)]
+      await vi.waitFor(() => expect(sets()).toEqual([false, true]))
+      relay.sentMessages().filter((m) => m['type'] === 'network:set').forEach((m) => {
+        relay.send({ type: 'network:state', sessionId: 'sess-1', requestId: m['requestId'], payload: { offline: (m['payload'] as { offline: boolean }).offline, available: true } })
+      })
+      await Promise.all(both)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([false, true, false, 'session:leave']))
+    })
+
+    it('is the environment\'s failure when it was refused', async () => {
+      const going = client.setNetwork('sess-1', true).catch((e: unknown) => e)
+      await answerTo('network:error', { message: 'No booted device' })
+      const e = await going
+      expect(e).toBeInstanceOf(EnvironmentStepError)
+      expect((e as Error).message).toContain('No booted device')
+    })
+
+    it('has nothing to undo when the relay says the agent does not take the switch', async () => {
+      const going = client.setNetwork('sess-1', true).catch((e: unknown) => e)
+      await answerTo('network:error', { message: 'cannot switch', reason: 'unsupported' })
+      const e = await going
+      expect(e).toBeInstanceOf(NetworkUnsupportedError)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, 'session:leave']))
+    })
+
+    it('still undoes an offline the device took before one the relay refused', async () => {
+      const first = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      await first
+      const second = client.setNetwork('sess-1', true).catch((e: unknown) => e)
+      await vi.waitFor(() => expect(sets()).toEqual([true, true]))
+      const sent = relay.sentMessages().filter((m) => m['type'] === 'network:set')[1]!
+      relay.send({ type: 'network:error', sessionId: 'sess-1', requestId: sent['requestId'], message: 'cannot switch', reason: 'unsupported' })
+      expect(await second).toBeInstanceOf(NetworkUnsupportedError)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, true, false, 'session:leave']))
+    })
+
+    it('hears what it did not ask for: where a device is, and each time one came back by itself', async () => {
+      relay.send({ type: 'network:state', sessionId: 'sess-1', payload: { offline: true, available: true } })
+      await settle(relay, client)
+      expect(client.isOffline('sess-1')).toBe(true)
+      relay.send({ type: 'network:state', sessionId: 'sess-1', payload: { offline: false, available: false, reason: 'enforcement-lost' } })
+      await settle(relay, client)
+      expect([client.isOffline('sess-1'), client.networkLost('sess-1')]).toEqual([false, 1])
+      // Not this client's doing, so a leave changes nothing.
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual(['session:leave']))
+    })
+
+    it('brings a device it took offline back before it closes, waiting for the answer', async () => {
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      await going
+      let closed = false
+      const closing = client.close(1_500).then(() => { closed = true })
+      await vi.waitFor(() => expect(sets()).toEqual([true, false]))
+      expect(closed).toBe(false)
+      const { requestId } = relay.sentMessages().filter((m) => m['type'] === 'network:set')[1]!
+      relay.send({ type: 'network:state', sessionId: 'sess-1', requestId, payload: { offline: false, available: true } })
+      await closing
+      expect(client.tookItOffline('sess-1')).toBe(false)
+    })
+
+    it('closes without the answer once it has waited, and at once with nothing to bring back', async () => {
+      const at = Date.now()
+      await client.close(5_000)
+      expect(Date.now() - at).toBeLessThan(1_000)
+      expect(sets()).toEqual([])
+      const other = new TapflowClient(`ws://localhost:${relay.port}`, 'tflw_pat_test')
+      await other.connect()
+      void other.setNetwork('sess-1', true).catch(() => {})
+      await other.close(50)
+      await vi.waitFor(() => expect(sets()).toEqual([true, false]))
+    })
+
+    it('waits, as it joins, to hear where a running device is', async () => {
+      const heard: unknown[] = []
+      client.onNetworkState((id, s) => heard.push([id, s.offline]))
+      const joined = (capabilities: string[], streaming = true) => echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities, streaming })
+      joined(['network-control'])
+      setTimeout(() => relay.send({ type: 'network:state', sessionId: 'sess-1', payload: { offline: true, available: true } }), 100)
+      await client.connectDevice('sess-1')
+      expect([client.isOffline('sess-1'), heard]).toEqual([true, [['sess-1', true]]])
+    })
+
+    it('takes nothing offline once it is closing', async () => {
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      await going
+      const closing = client.close(200)
+      await expect(client.setNetwork('sess-1', true)).rejects.toThrow('stopping')
+      await closing
+      await vi.waitFor(() => expect(sets()).toEqual([true, false]))
+    })
+
+    it('still puts a device found offline back there while it is closing', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-2', capabilities: ['network-control'], streaming: true })
+      setTimeout(() => relay.send({ type: 'network:state', sessionId: 'sess-2', payload: { offline: true, available: true } }), 100)
+      await client.connectDevice('sess-2')
+      // Another device's restore is what `close` waits for.
+      void client.setNetwork('sess-1', true).catch(() => {})
+      const closing = client.close(200)
+      void client.setNetwork('sess-2', true).catch(() => {})
+      await closing
+      await vi.waitFor(() => expect(relay.sentMessages().filter((m) => m['type'] === 'network:set').map((m) => [m['sessionId'], (m['payload'] as { offline: boolean }).offline]))
+        .toEqual([['sess-1', true], ['sess-1', false], ['sess-2', true]]))
+    })
+
+    it('leaves a switch its own answer while a join waits to hear where the device is', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
+      const joining = client.connectDevice('sess-1')
+      await new Promise((r) => setTimeout(r, 150))
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      const answered = await Promise.race([going, new Promise((r) => setTimeout(() => r('no answer'), 500))])
+      expect(answered).toEqual({ offline: true, available: true })
+      await joining
+    })
+
+    it('fails a join whose session was left while it waited', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
+      const joining = client.connectDevice('sess-1').catch((e: unknown) => e)
+      await new Promise((r) => setTimeout(r, 150))
+      client.disconnectDevice('sess-1')
+      expect(await joining).toBeInstanceOf(SessionLeftError)
+    })
+
+    it('joins a device that does not say where it is, after a second', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
+      const at = Date.now()
+      await expect(client.connectDevice('sess-1')).resolves.toMatchObject({ streaming: true })
+      expect(Date.now() - at).toBeGreaterThan(900)
+      expect(client.isOffline('sess-1')).toBeUndefined()
+    })
+
+    it('leaves a device it found offline so, and owes one a boot or the agent brought online in between', async () => {
+      for (const [rebooted, own] of [[false, false], [true, false], [false, true]]) {
+        const c = new TapflowClient(`ws://localhost:${relay.port}`, 'tflw_pat_test'), id = `found-${rebooted}-${own}`
+        await c.connect()
+        const mine = () => relay.sentMessages().filter((m) => m['sessionId'] === id && m['type'] === 'network:set').map((m) => (m['payload'] as { offline: boolean }).offline)
+        const says = (offline: boolean, requestId?: unknown) => relay.send({ type: 'network:state', sessionId: id, ...(requestId ? { requestId } : {}), payload: { offline, available: true } })
+        const joining = setInterval(() => { relay.send({ type: 'session:joined', sessionId: id, capabilities: ['network-control'], streaming: true }) }, 10)
+        setTimeout(() => says(true), 60)
+        await c.connectDevice(id)
+        clearInterval(joining)
+        if (rebooted) { says(false); await vi.waitFor(() => expect(c.isOffline(id)).toBe(false)) }
+        for (const to of [false, true]) {
+          const n = mine().length
+          const going = c.setNetwork(id, to)
+          await vi.waitFor(() => expect(mine()).toHaveLength(n + 1))
+          says(to, relay.sentMessages().filter((m) => m['sessionId'] === id && m['type'] === 'network:set').at(-1)!['requestId'])
+          await going
+          if (own && !to) c.forgetFoundOffline(id)
+        }
+        await c.close(50)
+        await new Promise((r) => setTimeout(r, 30))
+        expect(mine(), id).toEqual(rebooted || own ? [false, true, false] : [false, true])
+      }
+    })
+
+    it('joins at once when the agent has no switch or the device is not running', async () => {
+      for (const [capabilities, streaming] of [[[], true], [['network-control'], false]] as const) {
+        const c = new TapflowClient(`ws://localhost:${relay.port}`, 'tflw_pat_test')
+        await c.connect()
+        const timer = setInterval(() => relay.send({ type: 'session:joined', sessionId: 'sess-9', capabilities, streaming }), 10)
+        const at = Date.now()
+        await c.connectDevice('sess-9')
+        clearInterval(timer)
+        expect(Date.now() - at).toBeLessThan(800)
+        c.disconnect()
+      }
+    })
+  })
+
   describe('setOrientation / setPosture', () => {
     const chrome = (bodyRotation: number) => ({ type: 'session:chrome', sessionId: 'sess-1', payload: { buttons: [], streamType: 'h264', bodyRotation } })
 
@@ -1323,6 +1538,21 @@ describe('TapflowClient', () => {
       echoReply(relay, 'app:launch', { type: 'app:launch-error', sessionId: 'sess-1', message: 'agent too old', reason: 'agent-outdated' })
       const err = await client.launchApp('sess-1', 42, { arguments: { flag: true } }).catch((e: unknown) => e)
       expect((err as Error).message).toMatch(/agent too old/)
+      expect(isEnvironmentStepFailure(err)).toBe(true)
+    })
+
+    it('fails a restart the relay strips or the agent does not name', async () => {
+      echoReply(relay, 'agents:list', { type: 'agents:listed', sessions: [], features: ['launch-options'] })
+      await expect(client.launchApp('sess-1', 42, { restart: true })).rejects.toThrow(/relay is too old to restart/)
+    })
+
+    it('sends a restart, and fails one the agent does not name', async () => {
+      echoReply(relay, 'agents:list', { type: 'agents:listed', sessions: [], features: ['launch-options', 'launch-restart'] })
+      echoReply(relay, 'app:launch', { type: 'app:launch-done', sessionId: 'sess-1', applied: { arguments: [], env: [] } })
+      const sent = waitForMessage(relay, 'app:launch')
+      const err = await client.launchApp('sess-1', 42, { restart: true }).catch((e: unknown) => e)
+      expect(await sent).toMatchObject({ restart: true })
+      expect((err as Error).message).toMatch(/did not say it restarted/)
       expect(isEnvironmentStepFailure(err)).toBe(true)
     })
 

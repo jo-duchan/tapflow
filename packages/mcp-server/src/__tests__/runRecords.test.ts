@@ -69,6 +69,13 @@ describe('TapflowClient run records', () => {
     expect(runs.map((r) => r.flows)).toEqual([{ passed: 1, failed: 0, skipped: 2, total: 3 }, { passed: 2, failed: 0, skipped: 0, total: 2 }])
   })
 
+  it('counts the flaky flows of a run, and says nothing of them when there are none', async () => {
+    stubRelay(() => Response.json({ items: [{ ...summary, flowsPassed: 2, flowsFailed: 0, flowsFlaky: 1 }, { ...summary, flowsPassed: 2, flowsFailed: 0, flowsFlaky: 0 }], nextCursor: null, prevCursor: null }))
+    const { runs } = await new TapflowClient(RELAY, TOKEN).listRuns({})
+    expect(runs[0]!.flows).toMatchObject({ passed: 2, flaky: 1 })
+    expect(runs[1]!.flows).not.toHaveProperty('flaky')
+  })
+
   it('sends no filter it was not given, and caps the limit at 50', async () => {
     const calls = stubRelay(() => Response.json({ items: [], nextCursor: null, prevCursor: null }))
     await new TapflowClient(RELAY, TOKEN).listRuns({ limit: 500 })
@@ -133,6 +140,17 @@ describe('get_run / list_runs tools', () => {
     expect(text(res)).toContain('Screenshot of flow-1 (flow 1), where it failed')
   })
 
+  // #1212: what an agent fixes a flake from is the attempt that failed, which the record of a flaky flow holds.
+  it('gives a flaky flow\'s steps, retries and screenshot, after the failed ones', async () => {
+    const retries = [{ status: 'passed', durationMs: 5 }]
+    const calls = runWith([{ ...failedFlow(0), status: 'passed', flaky: true, retries }, failedFlow(1)])
+    const res = await tools(new TapflowClient(RELAY, TOKEN)).get('get_run')!({ runId: 'run-1' })
+    const body = JSON.parse(res.content[0]!.text!) as { flows: Array<Record<string, unknown>> }
+    expect(body.flows[0]).toMatchObject({ status: 'passed', flaky: true, retries, failureMessage: 'tap "Pay 0": no element' })
+    expect(body.flows[0]!.steps).toHaveLength(2)
+    expect(calls.filter((c) => c.url.pathname.endsWith('/screenshot')).map((c) => c.url.pathname.split('/').at(-2))).toEqual(['1', '0'])
+  })
+
   it('says a failed flow\'s screenshot is gone instead of failing the call', async () => {
     runWith([failedFlow(0)], () => Response.json({ error: 'No screenshot' }, { status: 404 }))
     const res = await tools(new TapflowClient(RELAY, TOKEN)).get('get_run')!({ runId: 'run-1' })
@@ -146,7 +164,7 @@ describe('get_run / list_runs tools', () => {
     const res = await tools(new TapflowClient(RELAY, TOKEN)).get('get_run')!({ runId: 'run-1' })
     expect(images(res)).toHaveLength(4)
     expect(calls.filter((c) => c.url.pathname.endsWith('/screenshot'))).toHaveLength(4)
-    expect(text(res)).toContain('2 more failed flows have a screenshot')
+    expect(text(res)).toContain('2 more failed or flaky flows have a screenshot')
   })
 
   it('counts a passed flow\'s steps instead of listing them, and lists a failed flow\'s', async () => {

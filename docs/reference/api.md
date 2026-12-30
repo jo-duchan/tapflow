@@ -1259,6 +1259,7 @@ Body (JSON):
   failureMessage  string   optional  (cut to 4000 characters) For a skipped flow, why it was skipped, in words
   deviceId, deviceName, platform  string  optional
   screenshotMissed  boolean  optional  true when the runner tried to take a screenshot and got none
+  retries         array    optional  The attempts after a first one that failed, at most 10: [{ status, durationMs, failureKind?, failureMessage? }]. status is then how the last attempt ended, and every other field is the first attempt's. An entry whose status is not "passed" or "failed" is dropped
 
 Each step (JSON):
   status       string   required  "passed" | "failed" | "skipped"
@@ -1271,6 +1272,7 @@ Each step (JSON):
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
   suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: ", "turnOn: " or "turnOff: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
   anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
+  load         object   optional  Kept only on a failed step: { screenReads, slowestReadMs?, hostCpuPercent? }. slowestReadMs is a non-negative integer, kept only when screenReads is above 0. hostCpuPercent is 0 to 100. A value that does not fit is dropped, and the whole object when neither of the two is left
 ```
 
 **Response `200`**
@@ -1278,6 +1280,8 @@ Each step (JSON):
 ```json
 { "ok": true }
 ```
+
+A flow reported as `passed` with `retries` is flaky, and the response adds `"flaky": true`. A relay that predates retries leaves it out and keeps the flow as an ordinary pass.
 
 `skipped` is a flow the runner did not run: `app-mismatch` when the flow's `appId` differs from the build's bundle ID, `tag-filter` when the tag options left it out. A `skipReason` on a flow that is not skipped gets `400`. A flow already reported as `passed` or `failed` cannot be reported as skipped (`409`).
 
@@ -1357,6 +1361,7 @@ Query:
       "flowsTotal": 2,
       "flowsPassed": 1,
       "flowsFailed": 1,
+      "flowsFlaky": 0,
       "flowsSkipped": 0,
       "createdAt": "2026-12-06 09:30:00",
       "finishedAt": "2026-12-06 09:31:05"
@@ -1371,6 +1376,8 @@ A `build`, `before` or `after` that is not a non-negative integer gets `400`. An
 
 `nextCursor` is `null` when there are no older runs, and `prevCursor` when there are no newer ones. `finishedBy`, `failureKind`, `errorMessage`, `exitCode` and `finishedAt` are `null` until the run finishes. `failureKind` and `errorMessage` can stay `null` after it. `ci` is `null` for a local run, and its fields are `null` when the runner did not send them. `serviceTier`, `deviceReset`, `build` and `createdBy` can be `null`. In `build`, `appName`, `versionName`, `buildNumber` and `platform` can be `null`.
 
+`flowsFlaky` is how many of `flowsPassed` passed only on a retry.
+
 `finishedBy: "relay"` means the relay closed the run because its runner was gone before it sent `finish` ([`POST /api/v1/runs`](#post-api-v1-runs) says when). Such a run has `status: "aborted"`, `failureKind: "holder-lost"` and `errorMessage: "The flow runner disconnected before the run finished"`. The [Flow Runs](/automation/runs#statuses) page shows `aborted` as **Cancelled**, and a `failed` run whose `failureKind` is `environment` as **Environment problem**.
 
 ### `GET /api/v1/runs/:id`
@@ -1379,12 +1386,13 @@ One run with each flow's result.
 
 **Auth:** cookie or PAT (`view`)
 
-The response has the list item's fields except `flowsPassed`, `flowsFailed` and `flowsSkipped`, plus:
+The response has the list item's fields except `flowsPassed`, `flowsFailed`, `flowsFlaky` and `flowsSkipped`, plus:
 
 - `deviceReset`: what the run asked for and what the runner reported about resetting its device. It is `null` for a run from a runner that predates resets. `requested` says whether the run asked. Once the boot is reported, `booted: true` is added, with `cold` and `report` when the runner sent them. When the runner names its sessions, `devices` holds `sessionId`, `deviceId`, `deviceName`, `cold` and `report` for each device. With several devices, the fields beside `devices` are the first device's. List items carry this field too.
 - `flows`: in the planned order. Every flow carries `idx`, `name`, `file`, `status` and `video`.
   - A reported flow carries `status` (`passed` or `failed`), `steps`, `device`, `durationMs`, `failureKind`, `failureMessage`, `hasScreenshot` and `screenshotNote`. `device` is `{ id, name, platform }`, or `null` when the runner sent no `deviceId`.
   - `screenshotNote` is the reason a flow has no screenshot: `too-large`, `not-image` or `storage-full` when the relay refused the upload, `not-taken` when the runner tried to take one and got none. It is `null` when the flow has a screenshot or no reason is known.
+  - A flow that was run again carries `retries`, and `flaky: true` when it passed on one. Its other fields except `status` are the first attempt's.
   - A skipped flow carries `status: "skipped"`, `skipReason` and a `failureMessage` that says why.
   - `video` is `{ ended, endReason, evicted, notRecorded, bytes }`, or `null` when the flow has none. `notRecorded` says why the runner could not keep one (`jpeg`, `no-keyframe`).
   - A flow not reported yet is `running` (in progress now) or `pending` on a run in progress, and `not-run` on a finished one. A `running` flow whose start the runner reported carries `device` (`id`, `name`, `sessionId`). On a run from a runner that does not report starts, the first flow not reported yet is shown as `running`.
@@ -1409,7 +1417,7 @@ Each flow's video, uploaded by the runner as the flow runs. The runner opens a v
 
 Writes follow the same rules as the [run endpoints](#runs), with two differences. Video writes for any flow are still taken for 120 seconds after the runner's `finish`, so the end of the last flow's video can arrive. Once the relay closes a run (`finishedBy: "relay"`), its videos count as ended (`runner-lost`), and chunks get `409`.
 
-The relay removes videos in two cases. Both apply only to videos that have ended, on runs that have finished:
+The relay removes videos in two cases. Both apply only to videos that have ended, on runs that have finished. A flaky flow's video shows the attempt that failed, so it counts as a failed flow's, not a passed one's:
 
 - A passed flow's video is removed once it is older than the retention window (default 3 days).
 - When storage is full, the relay removes videos to make room: passed flows' videos first, oldest first, then the others, oldest first. Storage is full when the videos would pass the storage cap (default 20480 MB, that is 20 GB), or when the relay host's free disk space would drop below 1 GB or 10% of the disk, whichever is larger.

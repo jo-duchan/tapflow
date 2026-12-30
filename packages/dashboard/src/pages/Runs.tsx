@@ -273,6 +273,8 @@ function RunRow({ run }: { run: RunListItem }) {
           skipped two of three would read as one that lost them. */}
       <TableCell>
         <TechLabel>{run.flowsPassed}/{run.flowsTotal}</TechLabel>
+        {/* Passed, but only on a retry: the green status alone would hide it. */}
+        {(run.flowsFlaky ?? 0) > 0 && <span className="ml-1 text-xs text-warning-foreground">({run.flowsFlaky} flaky)</span>}
         {run.flowsSkipped > 0 && <span className="ml-1 text-xs text-muted-foreground">({run.flowsSkipped} skipped)</span>}
         {/* A parallel run: its time is not one device's, so say how many shared it. */}
         {(run.deviceReset?.devices?.length ?? 0) > 1 && (

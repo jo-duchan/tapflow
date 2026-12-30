@@ -211,8 +211,9 @@ run_flow    → replay the fixed flow on a device to check it
 - The recorded path is the one passed to `tapflow flow run`, relative to the directory the command ran in. For a CI run, that is the job's working directory, so the AI agent looks for the path from the same directory in its own checkout, which may be a subdirectory such as `apps/mobile`.
 - Run records are only read. The AI agent replays the flow itself with `run_flow`, and nothing re-runs the CI job.
 - `run_flow` does not take secrets, so a fixed flow that types a secret cannot be checked this way. Check it with `tapflow flow run` and `--secret` instead.
-- `get_run` returns screenshots of up to 4 failed flows, 4 MB in all, with the record. A passed flow's last screen and the videos are not included. Open the run's page at the result's `url` to see them.
+- `get_run` returns screenshots of up to 4 failed or [flaky](/automation/flows#retries) flows, failed ones first, 4 MB in all, with the record. A flaky flow's steps and screenshot are from the attempt that failed. A passed flow's last screen and the videos are not included. Open the run's page at the result's `url` to see them.
 - A `failureKind` of `environment` means the run failed outside the app and the flow's steps: the device, the tapflow agent or the relay, or how the run was set up, such as a secret that was not passed. Fix that instead of the flow.
+- A failed step's `load` says how busy the machine running the device was: `hostCpuPercent`, `screenReads` and `slowestReadMs`. When the CPU use is high, replay the flow before changing it. When it is low and a read was slow, the app itself may have stopped responding. `run_flow` returns `load` too.
 
 The result's `url` is built from the `TAPFLOW_RELAY_URL` the MCP server connected with. Unlike the watch link, it does not use the relay's public address, so a server that connected by a name inside a container network (such as `ws://relay:4000`) gets a link a browser cannot open.
 
@@ -248,6 +249,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |
 | `press_button` | Press a hardware button (home, lock, etc.) |
+| `set_network` | Take the device offline (`offline: true`) or bring it back online, as [network control](/testing/network-control) does in the browser. The device stays that way until it is changed again, reset or booted. If the AI agent took it offline, it goes back online when the agent calls `disconnect_device` or the MCP server is told to stop. If a reset or a boot brings the device online, the next tool result mentions it. If the device was already offline when the AI agent connected, the result of `connect_device` says so, and the device is left offline at the end unless the agent switched it online in between. To cut off a request partway, the AI agent puts the tap and [`setNetwork`](/automation/flows#going-offline) in one `run_flow` |
 
 ### Apps {#tools-apps}
 
@@ -261,11 +263,11 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `run_flow` | Replay a YAML flow deterministically (no further model calls). Also how an AI agent pinches, turns or folds the device: a [`pinch`](/automation/flows#pinch), [`setOrientation` or `setPosture`](/automation/flows#orientation-and-posture) step |
+| `run_flow` | Replay a YAML flow deterministically (no further model calls). Also how an AI agent pinches, turns or folds the device, or takes it offline right after a tap: a [`pinch`](/automation/flows#pinch), [`setOrientation`, `setPosture`](/automation/flows#orientation-and-posture) or [`setNetwork`](/automation/flows#going-offline) step. When the flow ends, the network is put back as it was before the flow; if that fails, the result's `networkNotRestored` says why, and the device may not be as it was |
 | `list_captured_steps` | The open capture's numbered steps, whether each is saved with a selector or screen coordinates, and the elements each step offers as expectations ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `capture_flow` | Build a flow from the steps and expectations the AI agent chooses, reset the device the same way as `tapflow flow run`, and replay the flow. Returns the YAML only if the replay passes. With a tapflow agent too old for the full reset, the result's `resetNote` says what was reset instead ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `list_runs` | List the run records `tapflow flow run` left on the relay, newest first, 10 at a time by default (filter by status, build, flow name, CI or local) |
-| `get_run` | Read one run record: each failed flow's steps (a passed flow's step count), failure message and file path, and screenshots of up to 4 failed flows |
+| `get_run` | Read one run record: each failed or flaky flow's steps (a passed flow's step count), failure message and file path, and screenshots of up to 4 of them |
 | `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. With `topic: "flows"`, how to capture, edit and replay a flow, and the steps a flow can use. With `topic: "migration"`, how to move tests written for another tool into flows |
 
 ## Related {#related}

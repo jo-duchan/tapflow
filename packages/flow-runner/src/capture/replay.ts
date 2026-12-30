@@ -19,9 +19,8 @@ export type ReplayOutcome = 'replayed' | 'refused-before' | 'not-replayed'
  * the request's and not the recording's — an install installs fresh even when the viewer had asked to keep the app,
  * as a dashboard coming back to a device does, because a flow starts from a clean app.
  *
- * Not replayed: an input the device refused (it changed nothing), a network switch and a cut (a flow cannot say them,
- * and taking the device offline in the middle of the dialog would leave it unable to read the screen), the keyboard
- * toggle. A turn is replayed as recorded and may be relative (`direction`), so the host first puts the device in
+ * Not replayed: an input the device refused (it changed nothing), a cut (a flow cannot say it), the keyboard toggle. A
+ * network switch is the host's to make, through `FlowNetwork`, which also puts the network back. A turn is replayed as recorded and may be relative (`direction`), so the host first puts the device in
  * `rangeStartOrientation` — from another orientation every point after the turn would land somewhere else.
  */
 /**
@@ -79,8 +78,8 @@ export async function replayStep(channel: ReplayChannel, sessionId: string, raw:
     case 'type': await untilAborted(channel.typeText(sessionId, raw.text), signal); return 'replayed'
     case 'launch': {
       const msg = raw.messages[0]!.msg
-      const options = msg.type === 'app:launch' && (msg.arguments || msg.env)
-        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}) }
+      const options = msg.type === 'app:launch' && (msg.arguments || msg.env || msg.restart)
+        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}), ...(msg.restart ? { restart: msg.restart } : {}) }
         : undefined
       await channel.launchApp(sessionId, raw.buildId, options)
       return 'replayed'

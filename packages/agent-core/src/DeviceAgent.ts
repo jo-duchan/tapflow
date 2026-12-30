@@ -14,7 +14,7 @@ export interface DeviceAgent {
    * neither, and answers an empty tree while the app is still starting, makes a flow send its next step to nothing.
    *
    * With `options` carrying anything, the app is started fresh even when it is running, since a running process has
-   * already read its arguments. An option the platform cannot apply is refused, never dropped (#1047).
+   * already read its arguments, and `restart` asks for just that. An option the platform cannot apply is refused, never dropped (#1047).
    */
   launchApp(bundleId: string, options?: LaunchOptions): Promise<void>
   screenshot(): Promise<Buffer>

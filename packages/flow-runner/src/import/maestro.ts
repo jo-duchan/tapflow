@@ -1,9 +1,10 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 import { LineCounter, isMap, isPair, isScalar, isSeq, parseAllDocuments, visit, type Document, type Node, type YAMLMap } from 'yaml'
-import { launchOptionsProblem } from '@tapflowio/protocol/launch'
+import { compactLaunchOptions, launchOptionsProblem, type LaunchOptions } from '@tapflowio/protocol/launch'
 import type { Flow, Selector, Step } from '../schema.js'
 import { stepValue } from '../capture/yaml.js'
+import { beforeStart } from '../startState.js'
 import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport } from './report.js'
 
 /**
@@ -83,7 +84,8 @@ type Vars = Record<string, Var>
 
 /** An item before its step is written in the flow file's form. */
 type Collected =
-  | { kind: 'step'; step: Step; detail?: string; origin: ImportOrigin; text: string }
+  /** `keepsData`: a launch the source says keeps the app's data or process, so no clear is added before it. */
+  | { kind: 'step'; step: Step; detail?: string; origin: ImportOrigin; text: string; keepsData?: boolean }
   | Exclude<ImportItem, { kind: 'step' }>
 
 interface Context {
@@ -169,7 +171,7 @@ const ASSERTIONS: ReadonlySet<string> = new Set([
 const CONVERTIBLE: ReadonlySet<string> = new Set([
   'launchApp', 'clearState', 'tapOn', 'longPressOn', 'assertVisible', 'assertNotVisible', 'extendedWaitUntil',
   'scrollUntilVisible', 'waitForAnimationToEnd', 'eraseText', 'pressKey', 'back', 'openLink', 'scroll', 'swipe',
-  'setOrientation', 'inputText',
+  'setOrientation', 'setAirplaneMode', 'inputText',
 ])
 const SCRIPTS: ReadonlySet<string> = new Set(['evalScript', 'runScript', 'assertTrue'])
 
@@ -196,8 +198,11 @@ const WAIT_OPTIONS: ReadonlySet<string> = new Set(['retryTapIfNoChange', 'waitTo
 
 const TEXT_DETAIL = 'Maestro\'s text also matches hint text and ignores case; tapflow matches the label exactly, so an element found by its hint or in another case fails on replay'
 const TEXT_AS_WRITTEN_DETAIL = 'Maestro reads this text as a pattern or as the text itself; tapflow matches it as written, so an element only the pattern finds fails on replay'
+// Maestro's does nothing on iOS and passes, and outlives the flow that sets it.
+const AIRPLANE_DETAIL = 'on iOS this really takes the device offline, where Maestro\'s does nothing; and the network is put back when the flow ends, so a later file does not start offline'
 const LABEL_DETAIL = 'a step description; tapflow names a step by what it acts on'
 const LAUNCH_PERMISSIONS_DETAIL = 'Maestro\'s launchApp allows every permission unless told otherwise; tapflow grants none, so a permission prompt the app shows fails the step after it'
+const ADDED_CLEAR_DETAIL = 'not in the source: added so the flow starts from cleared app data; remove it if the flow builds on what another flow left'
 const SCROLL_UNTIL_DETAIL = 'tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view'
 
 export function convertMaestroFlow(file: string, options: MaestroImportOptions = {}): MaestroImport {
@@ -275,11 +280,14 @@ function finish(ctx: Context, header: { appId?: string; name?: string; tags?: st
       : i))
   }
   const complete = !items.some((i) => i.kind === 'gap')
+  let clearState: ImportReport['clearState']
+  if (complete) ({ items, clearState } = startClean(items, header.appId !== undefined, file))
   const steps = items.flatMap((i) => (i.kind === 'step' ? [i.step] : []))
   const report: ImportReport = {
     version: 1,
     source: { format: 'maestro', files: ctx.files },
     complete,
+    ...(clearState !== undefined ? { clearState } : {}),
     assertions: {
       source: ctx.sourceAssertions,
       converted: steps.filter((s) => s.type === 'assertVisible' || s.type === 'assertNotVisible').length,
@@ -297,6 +305,41 @@ function finish(ctx: Context, header: { appId?: string; name?: string; tags?: st
       ...(header.tags !== undefined ? { tags: header.tags.map((t) => t.trim()) } : {}),
       steps,
     },
+  }
+}
+
+/**
+ * A complete flow, started from cleared app data as every captured flow is (#1125), so it neither passes on what the flow
+ * before it left nor depends on the order. Maestro runs flows in no fixed order by default and asks for the same, but
+ * does not clear unless told to. Not added where the source keeps the app's data or process on purpose, or where the
+ * flow starts on an app something else opened: clearing would stop the app it goes on to touch.
+ */
+function startClean(items: Collected[], hasAppId: boolean, file: string): { items: Collected[]; clearState: ImportReport['clearState'] } {
+  const steps = items.filter((i) => i.kind === 'step')
+  const start = steps.find((i) => !beforeStart(i.step))
+  // Of the first launch, not the first step: a deep link can come before the launch that says to keep the data. Where the
+  // source clears the data ahead of that launch, it keeps nothing an earlier flow left.
+  const first = steps.find((i) => i.step.type === 'launchApp' || (i.step.type === 'clearState' && i.step.appId === undefined))
+  const keepsData = first?.keepsData
+  const clearState = start?.step.type === 'clearState' ? 'source'
+    : hasAppId && !keepsData && (start?.step.type === 'launchApp' || start?.step.type === 'openUrl') ? 'added'
+      : 'none'
+  const out: Collected[] = clearState === 'added'
+    ? [{ kind: 'step', step: { type: 'clearState' }, detail: ADDED_CLEAR_DETAIL, origin: { file }, text: '' }, ...items]
+    : items
+  // A clear-state stops the app, so the launch it leads to has nothing to restart. The added one is the reader's to
+  // remove, and the launch after it then still has to restart the app as Maestro's does (CodeRabbit on #1590).
+  let after = false
+  return {
+    clearState,
+    items: out.map((i, at) => {
+      if (i.kind !== 'step') return i
+      const bare = after && i.step.type === 'launchApp' && i.step.options?.restart === true
+      if (!beforeStart(i.step)) after = i.step.type === 'clearState' && !(clearState === 'added' && at === 0)
+      if (!bare || i.step.type !== 'launchApp') return i
+      const options = compactLaunchOptions({ ...i.step.options, restart: undefined })
+      return { ...i, step: options ? { type: 'launchApp', options } : { type: 'launchApp' } }
+    }),
   }
 }
 
@@ -846,6 +889,8 @@ function repeat(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx: 
 
 function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: Context): void {
   if (SCRIPTS.has(name)) throw new Gap('script', `tapflow runs no JavaScript, so "${name}" cannot be converted`)
+  // Which way it goes depends on where the device was, which is not in the file.
+  if (name === 'toggleAirplaneMode') throw new Gap('no-step', 'tapflow\'s setNetwork names offline or online, and "toggleAirplaneMode" does not say which it leads to')
   if (!CONVERTIBLE.has(name)) throw new Gap('no-step', `tapflow has no step for Maestro's "${name}"`)
   // Typed text is read before substitution, so `${NAME}` becomes a secret rather than the value it holds.
   if (name === 'inputText') return inputText(rawArg, at, vars, ctx)
@@ -855,6 +900,10 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
       const permissions = isRecord(arg) && arg.permissions !== undefined
       for (const s of launch(arg, at, ctx)) {
         step(ctx, at, s, s.type === 'launchApp' && !permissions ? LAUNCH_PERMISSIONS_DETAIL : undefined)
+      }
+      const launched = at.out.at(-1)
+      if (launched?.kind === 'step' && isRecord(arg)) {
+        launched.keepsData = flag(arg.stopApp, 'stopApp') === false || flag(arg.clearState, 'clearState') === false
       }
       return
     }
@@ -988,6 +1037,19 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
       step(ctx, at, { type: 'setOrientation', orientation: 'portrait' })
       return
     }
+    case 'setAirplaneMode': {
+      let mode: unknown = arg
+      if (isRecord(arg)) {
+        const { value, label, optional, ...rest } = arg
+        rejectOptional(optional, at, name)
+        rejectKeys(rest, name)
+        if (label !== undefined) removed(at, name, LABEL_DETAIL)
+        mode = value
+      }
+      if (mode !== 'enabled' && mode !== 'disabled') throw new Gap('unsupported-option', `"setAirplaneMode" must be enabled or disabled, not ${String(mode)}`)
+      step(ctx, at, { type: 'setNetwork', network: mode === 'enabled' ? 'offline' : 'online' }, AIRPLANE_DETAIL)
+      return
+    }
     default:
       throw new Gap('no-step', `tapflow has no step for Maestro's "${name}"`)
   }
@@ -1036,12 +1098,15 @@ function inputText(rawArg: unknown, at: At, vars: Vars, ctx: Context): void {
     : undefined)
 }
 
+const RESTART: Step = { type: 'launchApp', options: { restart: true } }
+
 function launch(arg: unknown, at: At, ctx: Context): Step[] {
-  if (arg === undefined || arg === null) return [{ type: 'launchApp' }]
+  // Maestro stops a running app before it launches it unless told not to.
+  if (arg === undefined || arg === null) return [RESTART]
   if (typeof arg === 'string') {
     if (ctx.appId === undefined) throw new Gap('unsupported-option', `"launchApp" names ${arg}, and with no "appId" in the config section nothing says it is the build under test, which tapflow launches`)
     if (arg !== ctx.appId) throw new Gap('unsupported-option', `"launchApp" ${arg} is another app; tapflow launches the build under test`)
-    return [{ type: 'launchApp' }]
+    return [RESTART]
   }
   if (!isRecord(arg)) throw new Gap('unreadable', '"launchApp" takes an app id, options, or nothing')
   const { appId, clearState, clearKeychain, stopApp, permissions, arguments: args, label, optional, ...rest } = arg
@@ -1050,8 +1115,10 @@ function launch(arg: unknown, at: At, ctx: Context): Step[] {
   if (appId !== undefined && ctx.appId === undefined) throw new Gap('unsupported-option', `"launchApp" names ${String(appId)}, and with no "appId" in the config section nothing says it is the build under test, which tapflow launches`)
   if (appId !== undefined && appId !== ctx.appId) throw new Gap('unsupported-option', `"launchApp" ${String(appId)} is another app; tapflow launches the build under test`)
   if (flag(clearKeychain, 'clearKeychain')) throw new Gap('unsupported-option', 'tapflow has no "launchApp" clearKeychain')
-  if (flag(stopApp, 'stopApp') === false) throw new Gap('unsupported-option', 'tapflow\'s launchApp always relaunches, so "stopApp: false" cannot be converted')
-  if (flag(stopApp, 'stopApp') === true) removed(at, 'launchApp', '"stopApp: true" is the default; tapflow\'s launchApp always relaunches')
+  const keepsRunning = flag(stopApp, 'stopApp') === false
+  if (keepsRunning && isRecord(args) && Object.keys(args).length > 0) {
+    throw new Gap('unsupported-option', 'tapflow restarts the app to pass it "arguments", so "stopApp: false" beside them cannot be converted')
+  }
   defaultOff(clearKeychain, 'clearKeychain', at, 'launchApp')
   defaultOff(clearState, 'clearState', at, 'launchApp')
   if (permissions !== undefined) throw new Gap('unsupported-option', 'tapflow has no "launchApp" permissions')
@@ -1065,10 +1132,9 @@ function launch(arg: unknown, at: At, ctx: Context): Step[] {
     if (!isRecord(args)) throw new Gap('unreadable', '"launchApp" arguments must be a mapping')
     const problem = launchOptionsProblem({ arguments: args })
     if (problem) throw new Gap('unsupported-option', `"launchApp" ${problem}`)
-    steps.push({ type: 'launchApp', options: { arguments: args as Record<string, string | number | boolean | string[]> } })
-  } else {
-    steps.push({ type: 'launchApp' })
   }
+  const options = compactLaunchOptions({ ...(isRecord(args) ? { arguments: args as LaunchOptions['arguments'] } : {}), ...(keepsRunning ? {} : { restart: true }) })
+  steps.push(options ? { type: 'launchApp', options } : { type: 'launchApp' })
   return steps
 }
 

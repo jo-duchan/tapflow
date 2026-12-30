@@ -206,6 +206,11 @@ steps:
       expect(flow.steps[0]).toEqual({ type: 'launchApp', options: { arguments: { FIRDebugEnabled: true, port: '8080', AppleLanguages: ['en'] }, env: { API_HOST: 's.example.com' } } })
     })
 
+    it('carries restart, alone or beside arguments', () => {
+      expect(parseFlow('steps:\n  - launchApp: { restart: true }\n', 'x.yaml').steps[0]).toEqual({ type: 'launchApp', options: { restart: true } })
+      expect(parseFlow('steps:\n  - launchApp: { restart: true, arguments: { a: 1 } }\n', 'x.yaml').steps[0]).toEqual({ type: 'launchApp', options: { arguments: { a: 1 }, restart: true } })
+    })
+
     it('reads an empty mapping or a null value as the bare step', () => {
       expect(parseFlow('steps:\n  - launchApp:\n', 'x.yaml').steps[0]).toEqual({ type: 'launchApp' })
       expect(parseFlow('steps:\n  - launchApp: { arguments: {} }\n', 'x.yaml').steps[0]).toEqual({ type: 'launchApp' })
@@ -216,7 +221,9 @@ steps:
       ['a dashed key', 'launchApp: { arguments: { -FIRDebugEnabled: true } }', /without the leading "-"/],
       ['a reserved env name', 'launchApp: { env: { DYLD_INSERT_LIBRARIES: x } }', /reserved/],
       ['an unknown key', 'launchApp: { args: { a: 1 } }', /unknown launchApp keys: args/],
-      ['a string', 'launchApp: now', /takes \{ arguments, env \}/],
+      ['a string', 'launchApp: now', /takes \{ arguments, env, restart \}/],
+      // Next to arguments, which restart the app anyway, `false` would say what does not happen.
+      ['restart: false', 'launchApp: { restart: false }', /restart takes only true/],
     ])('refuses %s when the flow loads', (_, step, message) => {
       expect(() => parseFlow(`steps:\n  - ${step}\n`, 'x.yaml')).toThrow(message)
     })
@@ -225,6 +232,7 @@ steps:
       const schema = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8'))
       const step = schema.definitions.step.oneOf.find((s: { properties?: Record<string, unknown> }) => s.properties?.launchApp)
       const opts = step.properties.launchApp.oneOf[1].properties
+      expect(opts.restart.const).toBe(true)
       const argKey = new RegExp(opts.arguments.propertyNames.pattern)
       const envName = new RegExp(opts.env.propertyNames.pattern)
       for (const key of ['FIRDebugEnabled', 'com.apple.CoreData.SQLDebug', 'a-b']) {

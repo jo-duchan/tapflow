@@ -8,9 +8,9 @@ import { getBuild, queryKeys } from '@/lib/queries'
 import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import { DashboardSessionChannel } from '@/lib/flowCapture/channel'
 import { copy } from '@/lib/flowCapture/copy'
-import { editedCapture, exportedFlow, flowOf, secretRename } from '@/lib/flowCapture/flow'
+import { editedCapture, exportedFlow, flowOf, numberOffers, secretRename } from '@/lib/flowCapture/flow'
 import { canGoTo, initialState, reachedStep, matchEnded, reduce, stepIndex, withAsked, type CaptureState } from '@/lib/flowCapture/machine'
-import { DialogRun, keyboardOf, loadSnapshot, matchRange, PauseLease, stepsOf, verifyFlow } from '@/lib/flowCapture/runner'
+import { DialogRun, endReplay, keyboardOf, loadSnapshot, matchRange, networkOf, PauseLease, stepsOf, verifyFlow } from '@/lib/flowCapture/runner'
 import { compareWithRecording, recordedAlike, tapDidNothing } from '@/lib/flowCapture/screenCompare'
 import { Remembered } from '@/lib/flowCapture/remembered'
 import type { CaptureTap } from '@/lib/flowCapture/tap'
@@ -37,8 +37,7 @@ function openSession(tap: CaptureTap): DialogSession {
 /** Stop the run, give the relay back its recording if this session asked for the pause, and free what it made. */
 function endSession({ channel, lease, run }: DialogSession): void {
   run.abort()
-  void lease.stop()
-  channel.close()
+  endReplay(channel.sessionId, channel, lease)
   run.release()
 }
 
@@ -167,6 +166,8 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
 
   // The keyboard language the range was recorded in, which both replays start from (#1135).
   const keyboard = keyboardOf(snapshot, state.steps, state.range)
+  // Where the person had the device's network as they opened the dialog: every replay leaves it there.
+  const network = networkOf(snapshot)
 
   // Match's end: to Edit, unless some taps the app did not respond to wait for the person's review there (P2c).
   const finishMatch = (matched: CapturedStep[]) => dispatch(matchEnded(state.steps, matched, state.putBack))
@@ -187,6 +188,7 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
       onTouch,
       putBack: new Set(Object.keys(from.putBack).map(Number)),
       onReset: (report) => dispatch({ type: 'device-reset', report }),
+      onNetworkLeft: (why) => dispatch({ type: 'network-left', why }),
       onStep: (step, screenshot, inserted) => {
         if (screenshot) run.keep(screenshot)
         dispatch({ type: 'step-matched', step, ...(screenshot ? { screenshot } : {}), ...(inserted ? { inserted } : {}) })
@@ -210,7 +212,7 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
         dispatch({ type: 'diverged', index, ...divergence, recordedUrl: step ? thumbnailUrl(tap.sessionId, snapshot, step) : null })
         return run.decide(signal)
       },
-    }, keyboard)
+    }, keyboard, network)
       // A run a later one replaced answers into nothing: its failure would be shown on the new one, its end would end it.
       .then((matched) => { if (run.isCurrent(signal)) dispatch(matchEnded(from.steps, matched, from.putBack)) })
       .catch((e: unknown) => { if (run.isCurrent(signal)) dispatch({ type: 'match-failed', error: signal.aborted ? copy.matchStopped : (e as Error).message }) })
@@ -249,17 +251,19 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
     const edited = editedCapture(state)
     const opened = session.current
     if (!flow || !edited || !opened) return
-    const { channel, lease } = opened
+    const { channel, lease, run } = opened
+    // A Match stopped just before may still be putting the network back: its failure is not this run's.
+    const signal = run.begin()
     dispatch({ type: 'verify-started' })
     setTouch(null)
     setBusy(true)
     verifyFlow(
       tap, channel, lease, flow, edited.secrets, (mark) => dispatch({ type: 'verify-step', mark, at: Date.now() }), keyboard, onTouch,
-      (report) => dispatch({ type: 'device-reset', report }),
+      (report) => dispatch({ type: 'device-reset', report }), { after: network, captured: edited.steps, onNetworkLeft: (why) => dispatch({ type: 'network-left', why }) },
     )
-      .then((result) => dispatch({ type: 'verify-finished', result }))
-      .catch((e: unknown) => dispatch({ type: 'match-failed', error: (e as Error).message }))
-      .finally(() => setBusy(false))
+      .then((result) => { if (run.isCurrent(signal)) dispatch({ type: 'verify-finished', result }) })
+      .catch((e: unknown) => { if (run.isCurrent(signal)) dispatch({ type: 'match-failed', error: (e as Error).message }) })
+      .finally(() => { if (run.isCurrent(signal)) setBusy(false) })
   }
 
   // A rename is refused, with the reason, rather than written: a name that is not one, or one another secret has with
@@ -304,7 +308,8 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
           />
         )}
         {state.phase === 'verifying' && (
-          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} written={verifiedChecks(state, bundleId)} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
+          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} written={verifiedChecks(state, bundleId)} offers={numberOffers(state, bundleId)}
+            onKeepNumber={(o) => dispatch({ type: 'keep-number', index: o.index, anchor: o.anchor })} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
         )}
         {state.phase === 'export' && flow && <ExportScreen flow={exportedFlow(state, bundleId) ?? flow} bundleId={bundleId} onDone={close} doneRef={fallback} />}
       </div>

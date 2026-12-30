@@ -16,5 +16,12 @@ registerTools(server, client)
 const transport = new StdioServerTransport()
 await server.connect(transport)
 
-process.on('SIGINT', () => { client.disconnect(); process.exit(0) })
-process.on('SIGTERM', () => { client.disconnect(); process.exit(0) })
+// A second signal does not wait.
+let closing = false
+const end = () => {
+  if (closing) process.exit(0)
+  closing = true
+  void client.close().finally(() => process.exit(0))
+}
+process.on('SIGINT', end)
+process.on('SIGTERM', end)

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Sample Compose">
         <!-- adjustResize: the keyboard shrinks the window instead of covering the tab bar, as most apps do. -->
         <!-- configChanges: a turn or a fold re-lays the screen in place instead of recreating the activity, which

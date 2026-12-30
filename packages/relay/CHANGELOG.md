@@ -1,5 +1,28 @@
 # @tapflowio/relay
 
+## 0.39.0
+
+### Minor Changes
+
+- d2fad91: Flow Capture in the dashboard records going offline and back online as `setNetwork` steps, and Match and Verify switch the device as the person did. The device is left as it was when a replay ends or is stopped. The relay now answers a network switch for an agent that does not support it, so a flow fails at once instead of waiting for an answer.
+- b84aee7: A failed flow step says how busy the machine running the device was: its CPU use, how many times the step read the screen and the slowest read. `tapflow flow run`, the Flow Runs page and the MCP results show it, and it never changes a flow's result.
+- 96c1e88: `tapflow flow run --retries <n>` runs a flow that failed on the app again, up to 3 times, and reports one that then passes as flaky; `--fail-on-flaky` exits 1 for it. The JUnit report, run records, a run's page and `get_run` say which flows were flaky. `tapflow migrate --ignore-running-devices net-filter` no longer reads the subcommand as the option's value.
+- 5f14d0a: Flow Runs counts the flows that passed only on a retry, and a run's page lists every attempt of a flow that was run again. A failed flow's steps show their time beside their name. `tapflow flow run --retries` does not warn about how a flow starts when only device steps such as `setNetwork`, or another app's `clearState`, come before its `clearState`.
+- d39f170: `launchApp: { restart: true }` stops a running app and starts it again, keeping its data. `tapflow flow import --from maestro` writes it for a Maestro `launchApp` without `stopApp: false`, and puts a `clearState` at the start of a fully converted flow that opens the app first, unless the source clears the data itself or its first `launchApp` says `clearState: false` or `stopApp: false`.
+- 0ee5e95: Flow Capture's Verify offers to keep a check whose number differed from Match, and keeps one already set to ignore its numbers when the number grew too long to be a check. The engine takes `judgeByShape` with `observeEffects` and answers with `StepResult.byShape`.
+
+### Patch Changes
+
+- 2a8ece1: A flow can take the device offline and bring it back with `setNetwork: offline | online`. The network is put back when the flow ends, passed or failed, and a cancelled run asks for it too. iOS needs the network extension on the Mac that runs the device.
+- 932c6c6: A multipart upload whose parts are malformed no longer stops the relay: each upload route answers the parser's first error only (GHSA-839c-jg69-wj42).
+- f6b90c0: The relay's Docker image ships `node-forge` 1.6.0. The relay does not use the code its advisories are about, so this only clears reports from image scanners; fresh npm installs already resolve it.
+- 5f0ea47: `tapflow flow run --summary <path>` adds a Markdown table of the results to a file, and `--dashboard-url <url>` links the run's page in CI too, in the log, the summary and the `runUrl` of `--result`. In CI, a refused token or a failed connection no longer prints the relay's host. Signing in to the dashboard from a link opens the page the link was to.
+- Updated dependencies [4ad13ba]
+- Updated dependencies [d2fad91]
+- Updated dependencies [d39f170]
+  - @tapflowio/agent-core@0.39.0
+  - @tapflowio/protocol@0.39.0
+
 ## 0.38.1
 
 ### Patch Changes

@@ -15,6 +15,7 @@ import { cmdStart } from './commands/start.js'
 import { cmdRelayStart } from './commands/relay-start.js'
 import { cmdAgentStart } from './commands/agent-start.js'
 import { cmdTokenSet, cmdTokenStatus } from './commands/token.js'
+import { cmdBuildLatest, cmdBuildUpload, type BuildOptions } from './commands/build.js'
 import { cmdReset } from './commands/reset.js'
 import { cmdStatus } from './commands/status.js'
 import { cmdLogs } from './commands/logs.js'
@@ -29,7 +30,11 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   junit: '--junit', artifacts: '--artifacts', timeout: '--timeout', serviceTier: '--service-tier', keep: '--keep',
   admissionTimeout: '--admission-timeout', record: '--no-record', reset: '--no-reset', includeTags: '--include-tags',
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
+  retries: '--retries', failOnFlaky: '--fail-on-flaky', result: '--result', summary: '--summary',
+  dashboardUrl: '--dashboard-url',
 }
+/** What `build latest` takes and `build upload` does not: the file says both. */
+export const LATEST_ONLY_OPTIONS: Record<string, string> = { platform: '--platform', app: '--app' }
 export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
   from: '--from', out: '--out', env: '--env', overwrite: '--overwrite', agent: '--agent', agentTimeout: '--agent-timeout',
   limit: '--limit', yes: '--yes',
@@ -155,6 +160,35 @@ export function createCli(): CAC {
     .action((opts: { relay?: string; lines?: number }) => cmdLogs(opts))
 
   cli
+    .command('build <subcommand> [...files]', 'Put a build on the relay or find one there, and print its id (subcommand: upload | latest)')
+    .option('--relay <url>', 'Relay URL (default: ws://localhost:4000)')
+    .option('--token <token>', 'PAT with the builds:write scope (or TAPFLOW_TOKEN env, or ~/.config/tapflow/credentials.json)')
+    .option('--label <text>', 'upload: a note on the build, such as its branch. latest: only builds with exactly this label')
+    .option('--status <status>', 'upload: the review status it starts with. latest: only builds with this status (Backlog, In Progress, Done or Rejected)')
+    .option('--platform <platform>', 'latest only: ios or android')
+    .option('--app <id>', 'latest only: the bundle ID or package name of the app')
+    .action(async (subcommand: string, files: string[], parsed: object) => {
+      if (subcommand !== 'upload' && subcommand !== 'latest') {
+        console.error(`unknown build subcommand: ${subcommand} (expected: upload | latest)`)
+        process.exit(2)
+      }
+      if (subcommand === 'upload') {
+        const latestOnly = misplaced(parsed, LATEST_ONLY_OPTIONS)
+        if (latestOnly.length > 0) {
+          console.error(`${latestOnly.join(', ')} ${latestOnly.length === 1 ? 'applies' : 'apply'} to \`build latest\` only`)
+          process.exit(2)
+        }
+      }
+      // As typed: cac reads `--label 007` as 7 and `--label ""` as 0, and a branch can be called either.
+      const opts: BuildOptions = {}
+      for (const key of ['relay', 'token', 'label', 'status', 'platform', 'app'] as const) {
+        const value = rawOption(process.argv, `--${key}`)
+        if (value !== undefined) opts[key] = value
+      }
+      process.exitCode = await (subcommand === 'upload' ? cmdBuildUpload(files, opts) : cmdBuildLatest(files, opts))
+    })
+
+  cli
     .command('flow <subcommand> [...files]', 'Deterministic flow commands (subcommand: run | import)')
     .option('--relay <url>', 'Relay URL (default: ws://localhost:4000)')
     .option('--token <token>', 'PAT for a remote relay (or TAPFLOW_TOKEN env, or ~/.config/tapflow/credentials.json)')
@@ -163,6 +197,9 @@ export function createCli(): CAC {
     .option('--build <id>', 'Build under test — installed before the run, launched by the launchApp step')
     .option('--no-install', 'Skip installing --build before the run')
     .option('--junit <path>', 'Write a JUnit XML report')
+    .option('--result <path>', 'Write what the run came to as JSON: its exit code, run id and flow counts')
+    .option('--summary <path>', 'Append a Markdown table of the results, such as to $GITHUB_STEP_SUMMARY')
+    .option('--dashboard-url <url>', "The dashboard's address for the link to the run's page, which is then printed in CI too")
     .option('--artifacts <dir>', 'Failure screenshot directory (default: .tapflow/artifacts)')
     .option('--timeout <seconds>', 'Default per-selector wait (default: 10)')
     .option('--service-tier <tier>', 'Services the device boots with: stock, lean or slim (iOS 18.5+; default: the agent\'s setting)')
@@ -175,6 +212,8 @@ export function createCli(): CAC {
     .option('--parallel <n>', 'Share the flows across up to n devices the relay chooses and boots (1-16)')
     .option('--platform <platform>', 'ios or android: the platform of a --parallel run without --build')
     .option('--secret <name>', 'An environment variable an inputText { secret: NAME } step may type; repeat for each')
+    .option('--retries <n>', 'Run a flow that failed on the app again, up to n times (0-3); one that then passes is reported as flaky')
+    .option('--fail-on-flaky', 'Exit 1 when a flow passed only on a retry (needs --retries)')
     .option('--from <format>', 'import only: the format of the flows to convert (maestro)')
     .option('--out <dir>', 'import only: where converted flows are written (default: .tapflow/flows)')
     .option('--env <KEY=VALUE>', 'import only: a value for ${KEY} in the source flows (repeatable)')
@@ -185,7 +224,7 @@ export function createCli(): CAC {
     .option('--yes', 'import only: run the agent without asking first')
     .action(async (subcommand: string, files: string[], opts: Omit<FlowRunOptions, 'includeTags' | 'excludeTags' | 'secret'> & FlowImportOptions & {
       build?: string | number; timeout?: string | number; admissionTimeout?: string | number; includeTags?: TagsArg; excludeTags?: TagsArg
-      parallel?: string | number; secret?: TagsArg
+      parallel?: string | number; secret?: TagsArg; retries?: string | number
     }) => {
       // cac offers every option to every subcommand, so one that belongs to the other is refused rather than
       // ignored: an option that silently does nothing reads as one that worked.
@@ -216,9 +255,15 @@ export function createCli(): CAC {
         timeout: opts.timeout !== undefined ? Number(opts.timeout) : undefined,
         admissionTimeout: opts.admissionTimeout !== undefined ? Number(opts.admissionTimeout) : undefined,
         parallel: opts.parallel !== undefined ? Number(opts.parallel) : undefined,
+        // cac reads `--retries ""` as 0: an unset variable in CI would turn retries off with nothing said.
+        retries: opts.retries === undefined ? undefined : rawOption(process.argv, '--retries') === '' ? NaN : Number(opts.retries),
         includeTags: tagsArg(opts.includeTags),
         excludeTags: tagsArg(opts.excludeTags),
         secret: secretArg(opts.secret),
+        // As typed: cac reads `--result ""` as 0, which is a file descriptor.
+        ...(opts.result !== undefined ? { result: rawOption(process.argv, '--result') ?? String(opts.result) } : {}),
+        ...(opts.summary !== undefined ? { summary: rawOption(process.argv, '--summary') ?? String(opts.summary) } : {}),
+        ...(opts.dashboardUrl !== undefined ? { dashboardUrl: rawOption(process.argv, '--dashboard-url') ?? String(opts.dashboardUrl) } : {}),
       })
     })
 
@@ -271,6 +316,15 @@ export function createCli(): CAC {
           },
     ),
   )
+  // cac hands the parser a boolean option's camelCase name only, so `--fail-on-flaky a.yaml` read `a.yaml` as its value
+  // and the flow went unrun with nothing said. The name as typed is added; `name` and the parsed key stay as they were. Not to a
+  // negated one, which cac already registers dashed and would then refuse as unknown.
+  for (const command of cli.commands) {
+    for (const option of command.options) {
+      const typed = /^--([a-z]+(?:-[a-z]+)+)$/.exec(option.rawName)?.[1]
+      if (option.isBoolean && !option.negated && typed && !option.names.includes(typed)) option.names.push(typed)
+    }
+  }
   cli.version(version)
   return cli
 }

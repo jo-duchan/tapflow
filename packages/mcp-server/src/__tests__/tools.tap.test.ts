@@ -30,8 +30,13 @@ function client(reach: (target: UIElement) => ReachResult, tree: UIElement[] = [
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
+    releasedError: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
+    isOffline: vi.fn((_s: string): boolean | undefined => undefined),
+    networkLost: vi.fn((_s: string) => 0),
+    tookItOffline: vi.fn((_s: string) => false),
+    setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
   } as unknown as TapflowClient
@@ -61,6 +66,14 @@ describe('tap — after another tool call', () => {
 })
 
 describe('tap — an element', () => {
+  it('tells how busy the machine was when it found nothing', async () => {
+    const c = client((t) => ({ state: 'reachable', point: [0.5, 0.9], atCentre: true, frame: t.frame }))
+    ;(c as unknown as { listDevices: unknown }).listDevices = async () => [{ resources: { cpuPercent: 91 }, devices: [{ sessionId: 's1' }] }]
+    let now = 0
+    const res = await tapTool(c, { engineClock: { now: () => now, sleep: async (ms: number) => { now += ms } } })({ sessionId: 's1', element: { id: 'nowhere' } })
+    expect(JSON.parse(text(res))).toMatchObject({ tapped: false, load: { hostCpuPercent: 91 } })
+  })
+
   it('taps where the device reaches it, not its frame centre', async () => {
     const c = client((t) => ({ state: 'reachable', point: [0.1, 0.885], atCentre: false, frame: t.frame }))
     const res = await tapTool(c)({ sessionId: 's1', element: { id: 'list.row.13' } })

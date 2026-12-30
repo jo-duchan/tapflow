@@ -68,6 +68,9 @@ export interface Session {
   /** From the agent's register, like `deviceOsVersion`; the viewer reads it off `agents:listed`. */
   deviceFormFactor?: FormFactor
   chromeData?: ChromePayload
+  /** Whether the device was last reported off the network, for a capture that starts later. Not for a viewer: one that
+   *  re-joins has the agent asked again, since the state can change without the relay seeing it. */
+  networkOffline?: boolean
   /** Cached like `chromeData`, and replayed to a re-joining viewer for the same reason. */
   postures?: PosturesPayload
   deviceInfo?: DeviceDetails
@@ -652,6 +655,7 @@ export class SessionManager {
     // `device:boot` would clear them a moment later via `device:booting`, but an MCP-attached
     // session never boots on its own and would keep them for as long as it lives.
     session.chromeData = undefined
+    session.networkOffline = undefined
     session.postures = undefined
     session.deviceInfo = undefined
 
@@ -743,6 +747,7 @@ export class SessionManager {
     const session = this.sessions.get(sessionId)
     if (!session) return
     session.chromeData = undefined
+    session.networkOffline = undefined
     session.postures = undefined
     session.deviceInfo = undefined
     session.deviceStatus = 'shutdown'

@@ -17,7 +17,9 @@ On iOS, this needs a network extension the operator installs once on the Mac ([S
 3. Make the app send a new request to a server, for example by opening a screen or pulling to refresh, and check how it behaves offline.
 4. Press **Bring device online** to restore the network.
 
-When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until a flow is replayed on it.
+When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until `tapflow flow run` resets it before a run.
+
+To repeat the check automatically, turn the steps you took into a flow with [Flow Capture](/testing/flow-capture#switching-the-network), or write the [`setNetwork`](/automation/flows#going-offline) step yourself. An AI agent switches the network with the MCP server's [`set_network`](/ai-agents/mcp-server#tools-input) tool.
 
 ## What is cut, and what is not {#what-is-cut-and-what-is-not}
 
@@ -28,7 +30,7 @@ Connections that were already open when you pressed the button are handled diffe
 - **iOS**: tapflow closes them only inside the app it launched. Other apps, such as the simulator's Safari, keep the connections they already have and can go on using them.
 - **Android**: the emulator is switched to airplane mode, which cuts them for the whole device.
 
-So check offline behaviour with a request made after you pressed the button. A request that was already in flight may still finish, which makes it look as though the device is still online.
+So check offline behaviour with a request made after you pressed the button. A short request that was already in flight can finish before it is cut, and on iOS a request from a WebView or another app is not cut at all, which makes it look as though the device is still online.
 
 ## Localhost is not cut {#localhost-is-not-cut}
 
@@ -46,9 +48,9 @@ On iOS, an app in the simulator can still reach a dev server on the Mac's loopba
 ## Limits {#limits}
 
 ::: warning A WebView is not told it is offline on iOS
-On iOS, screens inside a WebView are not told the device is offline, so a banner that waits for that notice does not appear. Connections the WebView already had open are not cut either, because tapflow cuts open connections only inside the app it launched, and a WebView's network runs in separate processes. Connections the WebView opens after that fail like any other.
+On iOS, screens inside a WebView are not told the device is offline, so a banner in them that waits for that notice does not appear. Connections the WebView already had open are not cut either, because tapflow cuts open connections only inside the app it launched, and a WebView's network runs in separate processes. A new request can use one of them and succeed, even though a new connection fails.
 
-Check those screens by making a **new request** fail, not by looking for a banner.
+To check a WebView screen, close the app, take the device offline, and then open the app with **Launch app**. The WebView then has no open connection to use, and its requests fail, except those to the Mac itself ([Localhost is not cut](#localhost-is-not-cut)).
 :::
 
 ::: tip Error codes can differ from a real device

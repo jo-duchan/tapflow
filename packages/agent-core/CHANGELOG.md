@@ -1,5 +1,18 @@
 # @tapflowio/agent-core
 
+## 0.39.0
+
+### Minor Changes
+
+- d39f170: `launchApp: { restart: true }` stops a running app and starts it again, keeping its data. `tapflow flow import --from maestro` writes it for a Maestro `launchApp` without `stopApp: false`, and puts a `clearState` at the start of a fully converted flow that opens the app first, unless the source clears the data itself or its first `launchApp` says `clearState: false` or `stopApp: false`.
+
+### Patch Changes
+
+- 4ad13ba: The iOS and Android agents refuse a boot or a shutdown that names a device other than its session's, as the relay has since 0.38.0. This is a second check behind the relay's (GHSA-5vwh-v5pm-gjc2), and it also covers an agent connected to an older relay.
+- Updated dependencies [d2fad91]
+- Updated dependencies [d39f170]
+  - @tapflowio/protocol@0.39.0
+
 ## 0.38.1
 
 ### Patch Changes

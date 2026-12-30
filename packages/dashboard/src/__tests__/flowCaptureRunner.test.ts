@@ -920,6 +920,21 @@ describe('verifyFlow', () => {
     expect(ran.options).toMatchObject({ observeEffects: true })
   })
 
+  // #1460: what Match saw appear with a number in it, by the very step the flow holds.
+  it('has it look for Match\'s numbered checks with any number', async () => {
+    const tapPlus = { type: 'tapOn', selector: { text: '+' } } as never
+    const cart = { text: 'Cart 5', role: 'text' }
+    const captured = [
+      { raw: {}, step: tapPlus, observed: { appear: [cart, { text: 'Added', role: 'text' }, { id: 'row.2' }] } },
+      { raw: {}, step: { type: 'tapOn', selector: { text: 'Like' } }, observed: { appear: [{ text: 'Liked' }], gone: [{ text: 'Row 3' }] } },
+      { raw: {}, step: null, observed: { appear: [cart] } },
+    ] as never
+    const lease = new PauseLease(tap)
+    await verifyFlow(tap, channel, lease, { name: 'f', steps: [tapPlus] }, {}, () => {}, undefined, undefined, undefined, { captured })
+    await lease.stop()
+    expect([...(ran.options as { judgeByShape: Map<unknown, unknown> }).judgeByShape]).toEqual([[tapPlus, [cart]]])
+  })
+
   it('says where the flow touches, for drawing on the device', async () => {
     const onTouch = vi.fn()
     const lease = new PauseLease(tap)

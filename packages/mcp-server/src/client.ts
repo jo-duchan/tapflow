@@ -1,20 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  AgentResources,
+  NetworkStatePayload,
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, NetworkUnsupportedError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, isBackOnline, isNetworkState, NETWORK_ANSWER_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
 // package's public name for it.
 export type { DeviceSummary as DeviceInfo }
 import { WebSocket } from 'ws'
+import { hasLaunchValues } from '@tapflowio/protocol/launch'
 import { chromeOrientation, interfaceTurnOf, type InterfaceTurn } from '@tapflowio/protocol/screen'
 
 export interface AgentSession {
   agentName?: string
   platform?: string
+  resources?: AgentResources
   devices: DeviceSummary[]
 }
 
@@ -52,8 +56,9 @@ export interface RunInfo {
   build: string | null
   buildId: number | null
   ci: { branch: string | null; commit: string | null; jobUrl: string | null } | null
-  /** `skipped` is the flows the run chose not to replay (another app's, or filtered out by tag). */
-  flows: { passed: number; failed: number; skipped: number; total: number }
+  /** `skipped` is the flows the run chose not to replay (another app's, or filtered out by tag). `flaky` counts those of
+   *  `passed` that failed first and passed on a retry; absent when none did. */
+  flows: { passed: number; flaky?: number; failed: number; skipped: number; total: number }
   createdAt: string
   finishedAt: string | null
   /** The run's dashboard page, for the person the agent works for. */
@@ -73,6 +78,10 @@ export interface RunFlowInfo {
   hasScreenshot?: boolean
   /** Why a flow has no screenshot: `too-large`, `not-image`, `storage-full` (the relay refused it) or `not-taken`. */
   screenshotNote?: string | null
+  /** It failed, then passed when run again. Its steps, message and screenshot are the failed attempt's. */
+  flaky?: true
+  /** The attempts after the first one failed. */
+  retries?: unknown[]
 }
 
 export interface RunDetailInfo extends Omit<RunInfo, 'flows'> {
@@ -103,6 +112,7 @@ interface RawRun {
   flowsTotal: number
   flowsPassed?: number
   flowsFailed?: number
+  flowsFlaky?: number
   flowsSkipped?: number
   createdAt: string
   finishedAt: string | null
@@ -115,6 +125,11 @@ export type { UIElement } from '@tapflowio/protocol'
 
 type RelayMsg = Record<string, unknown>
 const UI_ROLES = new Set(['button', 'text', 'input', 'image', 'checkbox', 'switch', 'slider', 'list', 'cell', 'tab', 'other'])
+/** An error body worth quoting: a short text, not a proxy's page. */
+const shortText = (text: string): string | undefined => {
+  const line = text.trim()
+  return line && line.length <= 200 && !line.startsWith('<') ? line : undefined
+}
 const PERMANENT_QUERY_STATUSES = new Set([400, 401, 403, 404, 409])
 const MAX_TIMER_MS = 2_147_483_647
 // Same cap as a flow's `durationMs`: a hold or a pinch keeps a pointer down for its whole length, and nothing lifts one
@@ -426,6 +441,11 @@ export function reasonAdvice(reason: string | undefined): string {
 }
 
 
+/** How long a join waits to hear where the device's network is. An agent reads it in well under a second. */
+const JOINED_NETWORK_MS = 1_000
+/** How long the end of the process waits for devices to come back online. */
+const CLOSE_WAIT_MS = 1_500
+
 export class TapflowClient {
   private ws: WebSocket | null = null
   private lastClose: { code: number; reason: string } | null = null
@@ -680,6 +700,16 @@ export class TapflowClient {
   /** The latest chrome the relay sent for each session — the device's buttons, which `run_flow` checks a
    *  `pressButton` against before replaying. Same lifetime as `lifecycle`. */
   private readonly chromes = new Map<string, ChromePayload>()
+  /** The latest network state heard for each session, asked for or not. `run_flow` puts the network back to it. */
+  private readonly networkListeners = new Set<(sessionId: string, state: NetworkStatePayload) => void>()
+  private readonly networks = new Map<string, NetworkStatePayload>()
+  /** How many times each session's device was reported back online by itself. */
+  private readonly networkLosses = new Map<string, number>()
+  /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what a leave undoes. */
+  private readonly tookOffline = new Map<string, string>()
+  /** Sessions whose device was offline as this client joined: left so, whatever a flow switched and put back in between. */
+  private readonly foundOffline = new Set<string>()
+  private closing = false
   /** The latest postures the relay sent for each session — what `run_flow`'s `setPosture` picks an id from. */
   private readonly postures = new Map<string, PosturesPayload>()
 
@@ -778,6 +808,15 @@ export class TapflowClient {
     }
     if (msg['type'] === 'device:postures' && typeof msg['sessionId'] === 'string' && isPostures(msg['payload'])) {
       this.postures.set(msg['sessionId'], msg['payload'])
+    }
+    if (msg['type'] === 'network:state' && typeof msg['sessionId'] === 'string' && isNetworkState(msg['payload'])) {
+      this.networks.set(msg['sessionId'], msg['payload'])
+      // Online by a reset, a boot or the device: what is taken offline from here on is this client's.
+      if (msg['requestId'] === undefined && isBackOnline(msg['payload'])) this.foundOffline.delete(msg['sessionId'])
+      for (const l of this.networkListeners) l(msg['sessionId'], msg['payload'])
+      if (msg['payload'].available === false && msg['payload'].reason === 'enforcement-lost') {
+        this.networkLosses.set(msg['sessionId'], this.networkLost(msg['sessionId']) + 1)
+      }
     }
     // Read before the waiter loop, and read whether or not anything is waiting — the same rule the ack
     // ledger below is written to, for the same reason. `terminated` settles every waiter for its session;
@@ -898,6 +937,12 @@ export class TapflowClient {
     return () => { this.sendListeners.delete(listener) }
   }
 
+  /** Told of each `network:state`, asked for or not: where a session's device is. */
+  onNetworkState(listener: (sessionId: string, state: NetworkStatePayload) => void): () => void {
+    this.networkListeners.add(listener)
+    return () => { this.networkListeners.delete(listener) }
+  }
+
   /** Told of each `capture:observation` the relay passes on: what the agent saw of a touch this client sent. */
   onObservation(listener: (msg: CaptureObservation) => void): () => void {
     this.observationListeners.add(listener)
@@ -985,15 +1030,16 @@ export class TapflowClient {
     return Array.isArray(features) ? features.filter((f): f is string => typeof f === 'string') : []
   }
 
-  async listDevices(): Promise<AgentSession[]> {
+  async listDevices(timeoutMs = 5_000): Promise<AgentSession[]> {
     this.send({ type: 'agents:list' })
-    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000)
+    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', timeoutMs)
     return (msg['sessions'] as AgentSession[]) ?? []
   }
 
   /** @returns where a person can watch this session in the dashboard — see `watchUrlFor`. */
   /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
   async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
+    const heard = this.networks.get(sessionId)
     // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
@@ -1038,6 +1084,14 @@ export class TapflowClient {
       throw new Error(ended ? `${detail} — the relay ended this session (${ended})` : detail)
     }
     const streaming = msg['streaming']
+    // The relay asks a running device where its network is as someone joins, and the answer comes on its own. Waited for so
+    // the join can say the device is offline; one that does not come (Android could not read it) says nothing.
+    const capabilities = msg['capabilities']
+    if (streaming === true && Array.isArray(capabilities) && capabilities.includes('network-control') && this.networks.get(sessionId) === heard) {
+      await this.waitFor((m) => m['type'] === 'network:state' && m['sessionId'] === sessionId && m['requestId'] === undefined, JOINED_NETWORK_MS, sessionId)
+        .catch((e: unknown) => { if (!(e instanceof RequestTimeoutError)) throw e })
+    }
+    if (this.isOffline(sessionId) && !this.tookOffline.has(sessionId)) this.foundOffline.add(sessionId)
     return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']), ...(typeof streaming === 'boolean' ? { streaming } : {}) }
   }
 
@@ -1079,6 +1133,13 @@ export class TapflowClient {
       this.send({ type: 'input:touch:end', sessionId, requestId: randomUUID(), payload: touch })
       this.openTouches.delete(sessionId)
     }
+    // A leave keeps the device up as it is, and `connect_device` does not boot a device that is up: left offline, it
+    // would stay so for whoever takes it next.
+    if (this.tookOffline.delete(sessionId)) {
+      this.send({ type: 'network:set', sessionId, requestId: randomUUID(), payload: { offline: false } })
+    }
+    this.networks.delete(sessionId)
+    this.foundOffline.delete(sessionId)
     this.send({ type: 'session:leave', sessionId })
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
@@ -1091,7 +1152,7 @@ export class TapflowClient {
   /** Whether this client holds the session now: joined, not left, not ended by the relay, and on a socket still open.
    *  Neither `held` nor a termination is cleared until the next reconnect or join, so both are asked about directly. */
   holds(sessionId: string): boolean {
-    return this.held.has(sessionId) && this.lifecycle.get(sessionId)?.terminated === undefined
+    return this.held.has(sessionId) && !this.lifecycle.get(sessionId)?.terminated
       && this.ws?.readyState === WebSocket.OPEN
   }
 
@@ -1599,6 +1660,94 @@ export class TapflowClient {
     }
   }
 
+  /** Take the device offline or bring it back. Same rules as flow-runner's `SessionChannel.setNetwork`. */
+  async setNetwork(sessionId: string, offline: boolean): Promise<NetworkStatePayload> {
+    // A tool still running as the process ends would leave the device offline behind the restore `close` just sent.
+    // One found offline is owed none, and a flow putting it back there leaves it as it was.
+    if (offline && this.closing && !this.foundOffline.has(sessionId)) throw new EnvironmentStepError(this.failed(sessionId, 'network offline: the MCP server is stopping').message)
+    const requestId = randomUUID()
+    const what = `network ${offline ? 'offline' : 'online'}`
+    const reply = this.waitFor(
+      (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
+      NETWORK_ANSWER_MS, sessionId,
+    )
+    const owed = this.tookOffline.get(sessionId)
+    if (offline && !this.foundOffline.has(sessionId)) this.tookOffline.set(sessionId, requestId)
+    const undoes = this.tookOffline.get(sessionId)
+    try {
+      this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
+    } catch (e) {
+      reply.catch(() => {})
+      throw e
+    }
+    let msg: RelayMsg
+    try {
+      msg = await this.answered(sessionId, reply)
+    } catch (e) {
+      if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `${what}: the device did not answer within ${NETWORK_ANSWER_MS / 1000}s`).message)
+      throw e
+    }
+    if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
+      // This one changed nothing; an earlier one the device took is still to undo.
+      if (this.tookOffline.get(sessionId) === requestId) {
+        if (owed === undefined) this.tookOffline.delete(sessionId)
+        else this.tookOffline.set(sessionId, owed)
+      }
+      throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
+    }
+    if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
+      throw new EnvironmentStepError(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`).message)
+    }
+    // Not an offline sent after this one: its answer is still to come.
+    if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
+    return msg['payload']
+  }
+
+  /** The agent brought the device online itself: what it takes offline after that is its own to undo. Not in `setNetwork`,
+   *  which a flow's own switches go through too. */
+  forgetFoundOffline(sessionId: string): void {
+    this.foundOffline.delete(sessionId)
+  }
+
+  /** Whether this client has the device offline, and so owes it online when it leaves. */
+  tookItOffline(sessionId: string): boolean {
+    return this.tookOffline.has(sessionId)
+  }
+
+  /**
+   * Leave as the process ends: bring online every device this client took offline, then close. A dropped socket leaves a
+   * device as it is, and the next `connect_device` does not boot one that is up. Bounded, since the MCP client kills a
+   * server that is slow to go (the TypeScript SDK 2 s after its SIGTERM).
+   */
+  async close(waitMs = CLOSE_WAIT_MS): Promise<void> {
+    this.closing = true
+    const owed = [...this.tookOffline.keys()].map((id) => this.setNetwork(id, false).catch(() => undefined))
+    if (owed.length) {
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([Promise.all(owed), new Promise((r) => { timer = setTimeout(r, waitMs) })])
+      clearTimeout(timer)
+    }
+    this.disconnect()
+  }
+
+  /** How many times this session's device was reported back online by itself (`enforcement-lost`). */
+  networkLost(sessionId: string): number {
+    return this.networkLosses.get(sessionId) ?? 0
+  }
+
+  /** What the device last said of its network. */
+  networkState(sessionId: string): NetworkStatePayload | undefined {
+    return this.networks.get(sessionId)
+  }
+
+  /** Whether the device was last heard to be offline: `undefined` when it never said, or could not confirm being
+   *  online. An offline it could not confirm still counts: somebody asked for it, and a flow should leave it so. */
+  isOffline(sessionId: string): boolean | undefined {
+    const said = this.networks.get(sessionId)
+    if (said === undefined) return undefined
+    return isBackOnline(said) ? false : said.offline === true ? true : undefined
+  }
+
   /** The session's chrome, or the next to arrive within `timeoutMs`; `null` when none did. */
   async chrome(sessionId: string, timeoutMs: number): Promise<ChromePayload | null> {
     const known = this.chromes.get(sessionId)
@@ -1662,8 +1811,14 @@ export class TapflowClient {
 
   async launchApp(sessionId: string, buildId: number, options?: LaunchOptions): Promise<LaunchApplied | undefined> {
     // An older relay's validator strips both fields and still answers done. Same check as flow-runner's client.
-    if (options && !(await this.relayFeatures()).includes('launch-options')) {
-      throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+    if (options) {
+      const features = await this.relayFeatures()
+      if (hasLaunchValues(options) && !features.includes('launch-options')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+      }
+      if (options.restart && !features.includes('launch-restart')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to restart the app — update the relay'))
+      }
     }
     const requestId = randomUUID()
     this.send({ type: 'app:launch', sessionId, requestId, buildId, ...options })
@@ -1679,10 +1834,14 @@ export class TapflowClient {
       throw msg['reason'] === 'agent-outdated' ? markEnvironmentFailure(err) : err
     }
     // The agent names the keys it applied; an agent that predates them launched without them.
-    if (options && msg['applied'] === undefined) {
+    if (hasLaunchValues(options) && msg['applied'] === undefined) {
       throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent launched the app without the launch arguments — update tapflow on that Mac'))
     }
     const applied = msg['applied']
+    // Its own answer, since the app coming forward as it was is what a launch without it does.
+    if (options?.restart && (applied as Partial<LaunchApplied> | null | undefined)?.restart !== true) {
+      throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent did not say it restarted the app — update tapflow on that Mac'))
+    }
     if (applied === undefined) return undefined
     // Read off an agent's reply, which nothing on the way validates; a malformed one would throw later, after the
     // app is up, and be counted as the app failing.
@@ -1692,122 +1851,142 @@ export class TapflowClient {
     return applied
   }
 
-  async screenshot(sessionId: string, format: 'png' | 'jpeg' = 'png', signal?: AbortSignal): Promise<Buffer> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const url = new URL(`/api/v1/sessions/${sessionId}/screenshot`, httpBase)
-    if (format === 'jpeg') url.searchParams.set('format', 'jpeg')
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
-    } catch (e) {
-      if (signal?.aborted) throw e
-      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
-      const causeDetail = cause ? formatError(cause) : undefined
-      // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
-      // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
-      const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
-      const detail = hasCauseDetail ? causeDetail : formatError(e)
-      const closeDetail = this.closeDetail()
-      const session = this.lifecycle.get(sessionId)
-      const held = this.held.has(sessionId)
-      // The relay releases the session on close, even if the client cannot reconnect yet.
-      let rejoin: string | undefined
-      if (!session?.terminated) {
-        rejoin = this.releasedByReconnect(sessionId)
-        if (rejoin === undefined && this.lastClose && held) {
-          rejoin = 'the relay released this session when its connection closed; call connect_device again'
-        }
-      }
-      // Leaving a session keeps its lifecycle entry, including any old boot or away advice.
-      if (rejoin || session?.terminated || (held && session?.needsReboot)) {
-        throw new EnvironmentStepError(this.failed(sessionId, `Screenshot request failed: ${detail}${closeDetail}`, rejoin).message, { cause: e })
-      }
-      const message = `Screenshot request failed: ${detail}${closeDetail}`
-      throw new TransientQueryError(held ? this.failed(sessionId, message).message : message, { cause: e })
+  /**
+   * What a failed read of the screen (screenshot, UI tree, reach, focused field) means, by one rule (#1250): a
+   * `TransientQueryError` when asking again can help, an `EnvironmentStepError` when it cannot. **What this client knows
+   * about the session comes before the HTTP status**, which is the same before and after the thing that settles it.
+   *
+   * 1. The relay ended the session: ids are not reused.
+   * 2. The relay's connection closed, and the session went with it. `run_flow` does not reconnect, so waiting out the
+   *    step would end in "no element matched" and blame the app.
+   * 3. A session held here needs a boot, which nothing in a flow does.
+   * 4. Otherwise `permanent` decides. An agent that is only away is transient here, for a caller that polls; `run_flow`
+   *    ends its step on the away note instead (`toEnvironmentError`), since an agent that comes back needs a boot anyway.
+   *
+   * 3 and the away note count only while the session is held: leaving one keeps its lifecycle entry, advice included.
+   */
+  private readFailure(sessionId: string, message: string, permanent: boolean, cause?: unknown): Error {
+    const s = this.lifecycle.get(sessionId)
+    const held = this.held.has(sessionId)
+    const options = cause === undefined ? undefined : { cause }
+    let note: string | undefined
+    let ended = true
+    if (s?.terminated) {
+      note = this.sessionNote(sessionId)
+    } else if (this.releasedNote(sessionId) !== undefined) {
+      note = this.releasedNote(sessionId)
+    } else {
+      note = held ? this.sessionNote(sessionId) : undefined
+      ended = held && s?.needsReboot === true
+      // `sessionNote` names only what is current, and waiting for the agent is not all this session needs.
+      if (ended && s?.away) note = `${note}; once it is back, this session needs boot_device again`
     }
-    if (!res.ok) {
-      // Read text first — res.json() consumes the body, so a later res.text()
-      // fallback can never run after a failed JSON parse.
-      const text = await res.text().catch(() => '')
-      let message = text || `Screenshot failed: ${res.status}`
-      try {
-        const body = JSON.parse(text) as { error?: string }
-        if (body.error) message = body.error
-      } catch { /* keep the raw text */ }
-      // "Unauthorized" names neither the relay nor the fix.
-      if (res.status === 401) message = tokenRefusal(this.tokens)
-      throw this.failed(sessionId, message)
-    }
-    return Buffer.from(await res.arrayBuffer())
+    const text = `${message}${this.closeDetail()}`
+    if (ended || permanent) return new EnvironmentStepError(note ? `${text} — ${note}` : text, options)
+    return new TransientQueryError(note ? `${text} — ${note}` : text, options)
+  }
+
+  /** Why the relay let go of a session this client held: its connection closed, whether or not another one is open by now. */
+  private releasedNote(sessionId: string): string | undefined {
+    return this.releasedByReconnect(sessionId)
+      ?? (this.held.has(sessionId) && this.lastClose ? 'the relay released this session when its connection closed; call connect_device again' : undefined)
   }
 
   /**
-   * Where touches meant for `targets` land, as the device's agent judges them (#1125), for `run_flow`'s taps. Failures
-   * are classed as a tree read's are, so a blip is retried until the step's deadline rather than taken as a tap nobody
-   * checked; a relay that predates the route (404) answers every target `unknown`, and the flow taps the centre unchecked.
+   * The error a flow's step ends with when the relay let go of its session, though the screen was read: reads go over
+   * HTTP, which can outlive the socket, and the screen may by then be one another client is driving.
+   */
+  releasedError(sessionId: string): EnvironmentStepError | undefined {
+    const note = this.releasedNote(sessionId)
+    return note === undefined ? undefined : new EnvironmentStepError(this.failed(sessionId, `the relay connection was lost${this.closeDetail()}`, note).message)
+  }
+
+  /** The words of a request that got no answer: node's own reason when `fetch` carries one, since its own is only `fetch failed`. */
+  private fetchDetail(e: unknown): string {
+    const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
+    const causeDetail = cause ? formatError(cause) : undefined
+    // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
+    // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
+    const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
+    return hasCauseDetail ? causeDetail : formatError(e)
+  }
+
+  /**
+   * GET or POST one of the session's screen reads and return its whole body. A request that failed, and an answer cut
+   * off while it arrived, throw as `readFailure` says. An error status throws too, unless `predates` recognises an older
+   * relay's answer in it, which returns null; `predates` gets the body's `error`, and only once the body arrived whole.
+   */
+  private async readScreen(
+    sessionId: string, url: URL, what: string, init: Parameters<typeof fetchWithToken>[2], predates?: (status: number, error: unknown) => boolean,
+  ): Promise<Buffer | null> {
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, url.toString(), init)
+    } catch (e) {
+      throw this.readFailure(sessionId, `${what} failed: ${this.fetchDetail(e)}`, false, e)
+    }
+    let body: Buffer
+    try {
+      body = Buffer.from(await res.arrayBuffer())
+    } catch (e) {
+      // A refusal is one without its body. A 404 is not where an older relay lacks the route: which of the two is missing is
+      // in the body.
+      const refused = !res.ok && PERMANENT_QUERY_STATUSES.has(res.status) && (res.status !== 404 || predates === undefined)
+      const detail = refused ? (res.status === 401 ? tokenRefusal(this.tokens) : String(res.status)) : this.fetchDetail(e)
+      throw this.readFailure(sessionId, `${what} failed: ${detail}`, refused, e)
+    }
+    if (res.ok) return body
+    const text = body.toString('utf8')
+    let error: unknown
+    try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+    if (predates?.(res.status, error)) return null
+    // "Unauthorized" names neither the relay nor the fix.
+    const detail = res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' && error ? error : shortText(text) ?? String(res.status)
+    throw this.readFailure(sessionId, `${what} failed: ${detail}`, PERMANENT_QUERY_STATUSES.has(res.status))
+  }
+
+  private sessionUrl(sessionId: string, route: string): URL {
+    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
+    return new URL(`/api/v1/sessions/${sessionId}/${route}`, httpBase)
+  }
+
+  async screenshot(sessionId: string, format: 'png' | 'jpeg' = 'png', signal?: AbortSignal): Promise<Buffer> {
+    const url = this.sessionUrl(sessionId, 'screenshot')
+    if (format === 'jpeg') url.searchParams.set('format', 'jpeg')
+    try {
+      return (await this.readScreen(sessionId, url, 'Screenshot request', signal ? { signal } : {}))!
+    } catch (e) {
+      if (signal?.aborted && e instanceof Error && e.cause !== undefined) throw e.cause
+      throw e
+    }
+  }
+
+  /**
+   * Where touches meant for `targets` land, as the device's agent judges them (#1125), for `run_flow`'s taps. A blip is
+   * retried until the step's deadline rather than taken as a tap nobody checked; a relay that predates the route (404)
+   * answers every target `unknown`, and the flow taps the centre unchecked.
    */
   async reach(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/reach`, httpBase).toString(), reachRequest(targets, signal))
-    } catch (e) {
-      const message = `reach query failed: ${(e as Error).message}`
-      if (ended()) throw new EnvironmentStepError(`reach query failed: ${this.failed(sessionId, message).message}`)
-      throw new TransientQueryError(message, { cause: e })
-    }
-    if (!res.ok) {
-      const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
-      // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
-      if (res.status === 404 && error !== 'Session not found') return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
-      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `reach query failed: ${res.status}`)
-      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`reach query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    return readReachResults(await res.json().catch(() => null), targets.length)
+    // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
+    const body = await this.readScreen(sessionId, this.sessionUrl(sessionId, 'reach'), 'reach query', reachRequest(targets, signal),
+      (status, error) => status === 404 && error !== 'Session not found')
+    if (body === null) return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
+    let answer: unknown = null
+    try { answer = JSON.parse(body.toString('utf8')) } catch { /* read as an unreadable answer */ }
+    return readReachResults(answer, targets.length)
   }
 
   /**
-   * The focused field, for `run_flow`'s `assertField` (#1486). Failures are classed as `reach`'s are; a relay that
-   * predates the route answers `relay-predates` — its 404 is not `Session not found`, or, older still, it answers the
-   * dashboard's page, which is not JSON.
+   * The focused field, for `run_flow`'s `assertField` (#1486). A relay that predates the route answers `relay-predates`:
+   * its 404 is not `Session not found`, or, older still, it answers the dashboard's page, which is not JSON.
    */
   async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
-    } catch (e) {
-      const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
-      if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    // The body is read before the status is judged: a 200 or a 404 cut off (the read's deadline, a dropped connection) is
-    // a fetch that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole. Any other
-    // status keeps its meaning without the body (a 403 stays a refusal).
-    let text = ''
-    try {
-      text = await res.text()
-    } catch (e) {
-      if (res.ok || res.status === 404) {
-        const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
-        if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-        throw new TransientQueryError(cause.message, { cause })
-      }
-    }
-    if (!res.ok) {
-      let error: unknown
-      try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
-      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
-      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
-      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    let body: unknown
-    try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
-    return readFieldBody(body)
+    const body = await this.readScreen(sessionId, this.sessionUrl(sessionId, 'field'), 'field query', signal ? { signal } : {},
+      (status, error) => status === 404 && error !== 'Session not found')
+    if (body === null) return { field: null, reason: 'relay-predates' }
+    let answer: unknown
+    try { answer = JSON.parse(body.toString('utf8')) } catch { return { field: null, reason: 'relay-predates' } }
+    return readFieldBody(answer)
   }
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {
@@ -1816,46 +1995,15 @@ export class TapflowClient {
 
   /** The tree with the app's interface turn beside it, when the agent sent one (`UiTreeResponse.interfaceTurn`). */
   async queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn; aspect?: number }> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const url = new URL(`/api/v1/sessions/${sessionId}/ui-tree`, httpBase)
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
-    } catch (e) {
-      const session = this.lifecycle.get(sessionId)
-      if (session?.terminated || session?.needsReboot) {
-        const cause = this.failed(sessionId, `UI tree query failed: ${(e as Error).message}`)
-        throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
-      }
-      throw new TransientQueryError(`UI tree query failed: ${(e as Error).message}`, { cause: e })
-    }
-    if (!res.ok) {
-      // Read text first — res.json() consumes the body, so a later res.text()
-      // fallback can never run after a failed JSON parse.
-      const text = await res.text().catch(() => '')
-      let message = text || `UI tree query failed: ${res.status}`
-      try {
-        const body = JSON.parse(text) as { error?: string }
-        if (body.error) message = body.error
-      } catch { /* keep the raw text */ }
-      if (res.status === 401) message = tokenRefusal(this.tokens)
-      const cause = this.failed(sessionId, message)
-      const session = this.lifecycle.get(sessionId)
-      if (session?.terminated || session?.needsReboot || PERMANENT_QUERY_STATUSES.has(res.status)) {
-        throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
-      }
-      throw new TransientQueryError(cause.message, { cause })
-    }
+    const answer = (await this.readScreen(sessionId, this.sessionUrl(sessionId, 'ui-tree'), 'UI tree query', signal ? { signal } : {}))!
     let body: unknown
     try {
-      body = await res.json()
+      body = JSON.parse(answer.toString('utf8'))
     } catch (e) {
-      const cause = this.failed(sessionId, `UI tree query returned invalid JSON: ${(e as Error).message}`)
-      throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
+      throw this.readFailure(sessionId, `UI tree query failed: the relay returned invalid JSON: ${(e as Error).message}`, true, e)
     }
     if (typeof body !== 'object' || body === null || Array.isArray(body) || !('elements' in body) || !Array.isArray(body.elements) || !body.elements.every(isUIElement)) {
-      const cause = this.failed(sessionId, 'UI tree query returned an invalid response shape')
-      throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
+      throw this.readFailure(sessionId, 'UI tree query failed: the relay returned an invalid response shape', true)
     }
     const interfaceTurn = interfaceTurnOf((body as { interfaceTurn?: unknown }).interfaceTurn)
     // The screen's height ÷ width the tree was read on (#1210), for Flow Capture's scroll rule.
@@ -1904,7 +2052,7 @@ export class TapflowClient {
     // The cursor goes back out: without it an agent can reach only the newest page of what matches.
     const runs = (body.items ?? []).map((r) => ({
       ...this.runHead(r),
-      flows: { passed: r.flowsPassed ?? 0, failed: r.flowsFailed ?? 0, skipped: r.flowsSkipped ?? 0, total: r.flowsTotal },
+      flows: { passed: r.flowsPassed ?? 0, ...(r.flowsFlaky ? { flaky: r.flowsFlaky } : {}), failed: r.flowsFailed ?? 0, skipped: r.flowsSkipped ?? 0, total: r.flowsTotal },
       createdAt: r.createdAt,
       finishedAt: r.finishedAt,
     }))
@@ -1936,6 +2084,8 @@ export class TapflowClient {
           ...('device' in f ? { device: device ? { name: device.name ?? null, platform: device.platform ?? null } : null } : {}),
           ...('steps' in f ? { steps: f['steps'] as unknown[] } : {}),
           ...('hasScreenshot' in f ? { hasScreenshot: f['hasScreenshot'] as boolean } : {}),
+          ...(f['flaky'] === true ? { flaky: true as const } : {}),
+          ...('retries' in f ? { retries: f['retries'] as unknown[] } : {}),
           ...('screenshotNote' in f ? { screenshotNote: f['screenshotNote'] as string | null } : {}),
         }
       }),

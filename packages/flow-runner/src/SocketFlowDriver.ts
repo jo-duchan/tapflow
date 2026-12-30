@@ -1,4 +1,4 @@
-import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult, ReachTarget } from '@tapflowio/protocol'
+import type { ChromePayload, LaunchApplied, LaunchOptions, NetworkStatePayload, ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { FlowDriver, PinchFingers } from './engine.js'
@@ -44,6 +44,9 @@ export type SessionDevice = Pick<SessionChannel,
   reach?(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]>
   /** The focused field (#1486). Optional, so a device written before it still runs a flow without `assertField`. */
   readField?(sessionId: string, signal?: AbortSignal): Promise<FieldRead>
+  /** The network switch (#1552). Optional, so a device written before it still runs a flow without `setNetwork`. */
+  setNetwork?(sessionId: string, offline: boolean): Promise<NetworkStatePayload>
+  networkLost?(sessionId: string): number
 }
 import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure } from './errors.js'
 
@@ -254,6 +257,16 @@ export class SocketFlowDriver implements FlowDriver {
 
   setPosture(posture: 'folded' | 'unfolded', timeoutMs: number): Promise<void> {
     return this.guard(() => this.client.setPosture(this.sessionId, posture, timeoutMs))
+  }
+
+  setNetwork(offline: boolean): Promise<NetworkStatePayload> {
+    const ask = this.client.setNetwork?.bind(this.client)
+    if (!ask) return Promise.reject(new EnvironmentStepError('this channel cannot switch the device\'s network'))
+    return this.guard(() => ask(this.sessionId, offline))
+  }
+
+  networkLost(): number {
+    return this.client.networkLost?.(this.sessionId) ?? 0
   }
 
   chrome(timeoutMs: number): Promise<ChromePayload | null> {

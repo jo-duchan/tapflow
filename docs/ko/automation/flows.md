@@ -44,7 +44,7 @@ steps:
 | 단계 | 형태 | 동작 |
 |------|------|------|
 | `clearState` | 키워드 또는 `clearState: <bundleId>` | 앱 데이터를 초기화합니다. 키워드 형태는 최상위 `appId`를 씁니다. |
-| `launchApp` | 키워드 또는 `launchApp: { arguments, env }` | 테스트 대상 빌드를 실행한 다음 앱 화면이 자리 잡을 때까지 기다립니다. UI 트리 요소의 역할·라벨·id가 1초 동안 그대로이면 화면이 뜬 것으로 보므로 스플래시를 첫 화면으로 착각하지 않습니다. 게임처럼 UI 트리 요소가 없는 화면도 1초 뒤에 넘어갑니다. 라벨이 계속 바뀌는 화면은 처음 읽힌 뒤 3초가 지나면 넘어가고 화면을 전혀 읽지 못하면 셀렉터 기본 대기 시간이 지나야 넘어갑니다. 이 대기 때문에 단계가 실패하지는 않습니다. 1초 넘게 그대로 있는 스플래시는 첫 화면으로 잘못 볼 수 있습니다. 실행 인자를 넘기는 방법은 [실행 인자](#launch-arguments)에 있습니다. |
+| `launchApp` | 키워드 또는 `launchApp: { restart, arguments, env }` | 테스트 대상 빌드를 실행한 다음 앱 화면이 자리 잡을 때까지 기다립니다. UI 트리 요소의 역할·라벨·id가 1초 동안 그대로이면 화면이 뜬 것으로 보므로 스플래시를 첫 화면으로 착각하지 않습니다. 게임처럼 UI 트리 요소가 없는 화면도 1초 뒤에 넘어갑니다. 라벨이 계속 바뀌는 화면은 처음 읽힌 뒤 3초가 지나면 넘어가고 화면을 전혀 읽지 못하면 셀렉터 기본 대기 시간이 지나야 넘어갑니다. 이 대기 때문에 단계가 실패하지는 않습니다. 1초 넘게 그대로 있는 스플래시는 첫 화면으로 잘못 볼 수 있습니다. 앱이 이미 실행 중이면 마지막 화면을 앞으로 가져오기만 합니다. `restart: true`를 지정하거나 실행 인자를 넘기면 다시 시작합니다([상태 초기화](#상태-초기화)). 실행 인자를 넘기는 방법은 [실행 인자](#launch-arguments)에 있습니다. |
 | `tapOn` | 셀렉터 또는 `[x, y]` | 매칭된 요소에서 기기가 탭이 닿는다고 답한 지점을 탭합니다([탭이 닿는 곳](#where-a-touch-lands)). 좌표를 주면 그 지점을 탭합니다. [좌표 탭](#tapping-a-point)을 참고하세요. 행 끝의 스위치처럼 요소 안의 한 지점을 탭하려면 `at`을 더합니다([요소 안 탭](#tapping-inside-an-element)). 옆에 `expect`를 두면 탭한 뒤 화면이 그렇게 바뀌는지 확인합니다([터치 뒤 화면 확인](#expected-effects)). |
 | `turnOn` / `turnOff` | 셀렉터 | 스위치나 체크박스를 켜진 상태 또는 꺼진 상태로 만듭니다. 이미 그 상태이면 누르지 않습니다. 눌러도 바뀌지 않으면 실패합니다. `tapOn`처럼 `expect`도 둘 수 있습니다. [스위치와 체크박스](#switches-and-checkboxes)를 참고하세요. |
 | `inputText` | 문자열, `{ text, replace: true }` 또는 `{ secret: NAME }` | 포커스된 입력 필드에 텍스트를 입력합니다. `replace: true`이면 필드에 있던 내용 뒤에 덧붙이지 않고 그 내용을 바꿉니다. Android에서는 Android 13 이상이 필요하고 그보다 낮은 기기에서는 그 단계가 실패합니다. iOS에서는 네이티브 텍스트 필드에 앱 안에서 텍스트를 넣습니다. 붙여넣을 때처럼 앱의 입력 규칙이 적용되므로, 필드가 받는 글자 수를 넘는 경우처럼 필드가 거부한 텍스트는 아무것도 입력되지 않은 채 그 단계가 실패합니다. 웹 뷰 안의 필드처럼 그 밖의 필드에는 붙여넣기로 입력합니다. 홈 화면에서 연 앱처럼 tapflow가 시작하지 않은 앱의 필드도 붙여넣기로 입력될 수 있습니다. 이를 피하려면 플로우를 `clearState` 다음 `launchApp`으로 시작하세요. `launchApp`만으로는 이미 실행 중인 앱을 다시 시작하지 않습니다([상태 초기화](#상태-초기화)). 필드가 붙여넣기를 받지 않으면 숫자로만 된 텍스트는 키 하나씩 입력합니다. 텍스트에 숫자가 아닌 글자가 있거나 `replace: true`이면 그 단계는 실패합니다. 비밀번호처럼 플로우 파일에 적으면 안 되는 값은 [시크릿](#secrets)을 참고하세요. |
@@ -61,6 +61,7 @@ steps:
 | `pinch` | `{ on, scale, durationMs? }` | 요소나 지점의 중심을 두고 두 손가락으로 핀치합니다. [핀치](#pinch)를 보세요. |
 | `setOrientation` | `portrait` 또는 `landscape` | 기기를 세로나 가로로 돌립니다. [화면 방향과 접힘 상태](#orientation-and-posture)를 보세요. |
 | `setPosture` | `folded` 또는 `unfolded` | 폴더블 기기를 접거나 펼칩니다. [화면 방향과 접힘 상태](#orientation-and-posture)를 보세요. |
+| `setNetwork` | `offline` 또는 `online` | 기기를 오프라인이나 온라인으로 전환합니다. [오프라인 동작 확인](#going-offline)을 보세요. |
 
 고정된 `sleep` 단계는 없습니다. 대기는 언제나 조건 기반입니다. 화면 전환을 기다리려면 `assertVisible`에 `timeout`을 주면 됩니다.
 
@@ -359,13 +360,50 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 
 기기가 할 수 없는 단계는 환경 실패로 끝납니다. `setPosture`는 접히지 않는 기기에서 이렇게 끝납니다. `setOrientation`은 어느 방향으로 들려 있는지 알리지 않는 기기에서 이렇게 끝나는데 패널이 여러 개인 iOS 기기와 gRPC 없이 scrcpy로 스트리밍하는 Android 기기가 여기에 해당합니다. `--parallel`에서는 이 실패로 워커가 기기를 떠나지 않습니다. 다른 플로우는 그 기기에서 문제없이 돌기 때문입니다.
 
+### 오프라인 동작 확인 {#going-offline}
+
+`setNetwork`로 기기를 오프라인(`offline`)으로 전환하고 다시 온라인(`online`)으로 복구할 수 있습니다. 오프라인 배너, 요청 실패, 재시도를 플로우에서 확인할 때 사용하세요.
+
+```yaml
+- tapOn: "업로드"
+- setNetwork: offline
+- assertVisible: "업로드 실패"
+- setNetwork: online
+- tapOn: "다시 시도"
+- assertVisible: { text: "업로드 완료", timeout: 20 }
+```
+
+이 단계는 기기가 바뀌었다고 알릴 때까지 기다립니다. 앱이 보내던 요청은 1초 안팎에 실패하므로 작은 파일은 끊기기 전에 업로드가 끝날 수 있습니다. 끊는 시점에도 업로드가 진행 중일 만큼 큰 파일을 사용하세요.
+
+연결이 없을 때 앱이 어떻게 시작되는지 확인하려면 먼저 오프라인으로 전환한 뒤 앱을 초기화하고 실행하세요. `clearState`는 앱을 종료하는 역할도 합니다. 이 단계가 없으면 `launchApp`은 실행 중인 앱을 앞으로 가져오기만 합니다([상태 초기화](#상태-초기화)).
+
+```yaml
+- setNetwork: offline
+- clearState
+- launchApp
+- assertVisible: "연결 없음"
+```
+
+iOS의 WebView 화면도 이 방법으로 확인하세요. 이미 열려 있는 WebView는 기존 연결을 유지하므로 오프라인에서도 요청이 성공할 수 있습니다([네트워크 제어의 제한 사항](/ko/testing/network-control#limits)).
+
+**`tapflow flow run`은 플로우가 끝나면 기기를 다시 온라인으로 전환합니다.** 플로우가 통과하든 실패하든 마찬가지여서 다음 플로우가 오프라인에서 시작하지 않습니다. 온라인으로 전환하지 못해도 그 플로우의 결과는 바뀌지 않지만 그 기기에서는 플로우를 더 실행하지 않습니다. 실행할 기기가 없어 남은 플로우는 실행되지 않은 것으로 집계됩니다. 이때 실행은 종료 코드 2로 끝나고 앱에서 실패한 플로우가 있으면 1로 끝납니다. 실행을 취소하면 tapflow는 기기에 온라인 전환을 요청하고 응답을 기다리지 않은 채 종료합니다. MCP 서버의 `run_flow`는 네트워크를 플로우 실행 전 상태로 되돌립니다.
+
+iOS에서 `setNetwork: offline`을 사용하려면 두 가지가 필요합니다.
+
+- CI용 Mac을 포함해 플로우를 실행하는 모든 Mac에 [네트워크 확장](/ko/operate/network-extension)을 설치해야 합니다.
+- 플로우가 이 단계보다 앞에서, 또는 바로 뒤에서 `launchApp`으로 앱을 실행해야 합니다. 사이에는 `clearState`, `setOrientation`, `setPosture`만 올 수 있습니다. tapflow는 자신이 실행한 앱만 오프라인으로 전환할 수 있습니다.
+
+둘 중 하나가 없거나, 플랫폼과 관계없이 기기가 전환을 확인해 주지 않으면 이 단계는 환경 실패로 끝납니다. iOS에서는 오프라인이던 기기가 스스로 온라인으로 돌아온 경우에도 플로우가 환경 실패로 끝납니다. 그동안 확인한 결과를 믿을 수 없기 때문입니다.
+
 ### 상태 초기화
 
 `clearState`는 앱 데이터를 초기화해 매 실행이 같은 시작 상태에서 출발하도록 합니다. Android에서는 `pm clear`, iOS에서는 앱 데이터 컨테이너를 비우는 방식으로 동작하며 설치된 앱 바이너리는 그대로 유지되므로 `clearState` 다음에 `launchApp`을 이어 쓸 수 있습니다.
 
 `tapflow flow run`은 `--no-reset`을 넘기지 않으면 첫 플로우를 시작하기 전에 기기를 한 번 초기화해 이전 실행이 앱에 남긴 상태를 지웁니다. 두 번째 플로우부터는 플로우 사이에 초기화하지 않습니다. iOS에서는 시뮬레이터에 있는 모든 앱의 키체인과 개인정보 보호 권한도 초기화합니다. 초기화에 실패하거나 에이전트 또는 릴레이가 초기화하기에 너무 오래된 버전이면 이를 알리고 실행을 계속합니다. 플랫폼별로 초기화하는 항목과 빌드를 포함하는 시점은 [`tapflow flow run`](/ko/reference/cli#tapflow-flow-run)에 있습니다. 플로우 안에서 단계 사이에 앱을 초기화할 때는 여전히 `clearState`를 씁니다.
 
-`launchApp`은 앱이 이미 실행 중이면 앱을 새로 시작하지 않고 마지막 화면을 그대로 앞으로 가져옵니다. 단, [실행 인자](#launch-arguments)를 넘기는 `launchApp`은 예외입니다. 앞선 실행이나 수동 테스트가 남긴 화면에서 플로우가 시작될 수 있으므로 앱의 첫 화면에서 시작해야 하는 플로우는 `launchApp` 앞에 `clearState`를 둡니다. `clearState`는 데이터를 지우기 전에 앱을 종료합니다.
+`launchApp`은 앱이 이미 실행 중이면 앱을 새로 시작하지 않고 마지막 화면을 그대로 앞으로 가져옵니다. 이때 앞선 실행이나 수동 테스트가 남긴 화면에서 플로우가 시작될 수 있으므로 앱의 첫 화면에서 시작해야 하는 플로우는 `launchApp` 앞에 `clearState`를 둡니다. `clearState`는 데이터를 지우기 전에 앱을 종료합니다.
+
+재시작해도 로그인이 유지되는지 확인할 때처럼 플로우 중간에 데이터를 남긴 채 앱을 다시 시작하려면 `launchApp: { restart: true }`를 사용하세요. [실행 인자](#launch-arguments)를 넘길 때도 앱을 종료한 뒤 새로 시작합니다. `restart`를 쓰려면 이 옵션을 지원하는 릴레이와 에이전트가 필요합니다. 이전 버전에서는 이 단계가 환경 실패로 끝납니다.
 
 ```yaml
 # 최상위 appId를 사용
@@ -373,6 +411,9 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 
 # 다른 번들을 명시
 - clearState: com.other.app
+
+# 데이터를 남긴 채 앱을 다시 시작
+- launchApp: { restart: true }
 ```
 
 ### 실행 인자 {#launch-arguments}
@@ -410,7 +451,7 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다([CI에서 빌드 올리기](/ko/operate/ci-distribution) 참고). `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
+`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다. [`tapflow build upload`](/ko/reference/cli#tapflow-build-upload)는 빌드를 업로드하고 ID를 출력합니다. 이미 올라온 빌드를 쓰려면 [`tapflow build latest`](/ko/reference/cli#tapflow-build-latest)로 가장 최근 빌드의 ID를 확인하세요. 빌드 업로드부터 플로우 실행까지 하는 CI 잡은 [CI에서 플로우 실행](/ko/automation/ci)을 참고하세요. `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42
@@ -435,7 +476,7 @@ tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 
 
 ### 실행 기록 {#run-records}
 
-기록을 쓸 수 있는 토큰으로 실행하면 러너가 실행 결과를 릴레이에 기록합니다. 플로우별 성공·실패·건너뜀과 건너뛴 이유, 단계, 각 플로우가 실패하거나 끝난 화면의 스크린샷, 실행한 기기와 그 기기에서 초기화한 항목, `--build`로 준 빌드가 남고 CI에서는 제공자와 브랜치, 커밋, CI 실행 링크도 함께 남습니다. 릴레이가 기록을 만들었으면 실행이 끝날 때 `recorded as run` 줄에 실행 ID를 출력하고 CI가 아니면 그 실행의 대시보드 링크도 함께 출력합니다. 기록은 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에서 봅니다.
+기록을 쓸 수 있는 토큰으로 실행하면 러너가 실행 결과를 릴레이에 기록합니다. 플로우별 성공·실패·건너뜀과 건너뛴 이유, 단계, 각 플로우가 실패하거나 끝난 화면의 스크린샷, 실행한 기기와 그 기기에서 초기화한 항목, `--build`로 준 빌드가 남고 CI에서는 제공자와 브랜치, 커밋, CI 실행 링크도 함께 남습니다. 릴레이가 기록을 만들었으면 실행이 끝날 때 `recorded as run` 줄에 실행 ID를 출력하고 CI가 아니거나 [`--dashboard-url`](/ko/automation/ci#run-link)을 지정했으면 그 실행의 대시보드 링크도 함께 출력합니다. 기록은 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에서 봅니다.
 
 - 기록은 실행 결과와 종료 코드를 바꾸지 않습니다. 릴레이가 응답하지 않거나 기록을 거부하면 경고를 한 줄 출력하고 그 실행의 나머지는 기록하지 않습니다. 스크린샷을 릴레이가 받지 못하면(예: 5MB 초과) 따로 경고하고 나머지는 계속 기록합니다. 실행이 끝난 뒤 기록을 마저 보내는 데 최대 10초를 기다립니다. 통과한 플로우의 끝난 화면을 캡처하느라 다음 플로우를 시작하기 전에 스크린샷 한 장만큼, 최대 5초가 걸립니다.
 - 기록하는 동안 러너는 플로우마다 영상도 함께 보냅니다. 러너가 이미 받고 있는 기기 화면 스트림을 잘라서 보내므로 플로우 실행이 영상 전송을 기다리지 않습니다. iOS에서는 에이전트에 H.264 스트림을 요청하고 에이전트가 JPEG로 보내도록 설정되어 있으면(`TAPFLOW_IOS_CODEC=jpeg`) 영상을 남기지 않습니다. 영상을 보내지 못하면 경고를 한 줄 출력하고 기록은 그대로 이어집니다. 실행이 끝나면 기록을 먼저 보내고 10초 가운데 남은 시간 안에서 영상을 마저 보냅니다.
@@ -451,9 +492,9 @@ CI가 실행 결과를 구분할 수 있도록 종료 코드를 정해 두었습
 
 | 코드 | 의미 |
 |------|------|
-| `0` | 최소 한 플로우가 실행되었고 실행된 플로우가 모두 통과 |
-| `1` | 하나 이상의 제품 실패. 제품과 환경 실패가 섞인 실행도 포함 |
-| `2` | 실행 전 환경·설정 오류, 모든 실패 플로우가 환경 문제인 경우, 또는 제품 실패 없이 `--parallel`에서 아무 기기도 실행하지 못한 플로우가 남은 경우 |
+| `0` | 최소 한 플로우가 실행되었고 실행된 플로우가 모두 통과. [재시도](#retries)에서 통과한 플로우도 포함 |
+| `1` | 하나 이상의 제품 실패. 제품과 환경 실패가 섞인 실행도 포함. `--fail-on-flaky`를 지정했다면 다른 실패와 관계없이 재시도에서만 통과한 플로우가 있는 실행도 포함 |
+| `2` | 실행 전 환경·설정 오류, 모든 실패 플로우가 환경 문제인 경우, 또는 제품 실패 없이 아무 기기도 실행하지 못한 플로우가 남은 경우 |
 | `130` | `SIGINT`로 취소됨(Ctrl+C, GitHub Actions 잡 취소) |
 | `143` | `SIGTERM`으로 취소됨(`kill`의 기본 신호) |
 
@@ -461,7 +502,36 @@ CI가 실행 결과를 구분할 수 있도록 종료 코드를 정해 두었습
 
 플로우를 실행하는 중에 취소된 실행은 세션 연결을 해제하고 기록이 있으면 취소됐다고 남긴 뒤 종료합니다. 신호를 한 번 더 보내면 기다리지 않고 바로 종료합니다.
 
+### 단계가 실패했을 때 {#failed-steps}
+
 실패한 플로우는 실패 시점의 스크린샷을 `.tapflow/artifacts/`에 남깁니다. 경로는 `--artifacts`로 바꿀 수 있습니다. `--junit`을 주면 각 플로우가 하나의 `testcase`로 기록되고 건너뛴 플로우는 `<skipped>`가 붙은 `testcase`가 됩니다.
+
+실패한 단계의 메시지 아래에는 그때 기기를 실행하는 컴퓨터가 얼마나 바빴는지 나옵니다. 예를 들면 `host CPU 96% · screen read 4 times, slowest 3.4 s`입니다. 앞부분은 그 컴퓨터의 CPU 사용률로, 에이전트가 5초마다 보고하는 값 중 마지막 값입니다. 뒷부분은 그 단계가 화면을 읽은 횟수와 가장 느렸던 읽기에 걸린 시간입니다. CPU 사용률이 높다면 컴퓨터가 바빠서 단계가 제시간에 끝나지 못했을 수 있으니, 앱의 버그를 찾기 전에 플로우를 다시 실행해 보세요. CPU 사용률은 낮은데 읽기가 느렸다면 앱이 응답하지 않았을 수 있습니다. 화면을 읽으려면 앱의 응답을 기다려야 하기 때문입니다. 이 줄은 플로우의 결과나 종료 코드를 바꾸지 않습니다. 알 수 없는 값은 빼고 보여 줍니다. [실행 기록](#run-records)에도 같은 줄이 남습니다.
+
+### 실패한 플로우 재시도 {#retries}
+
+flaky 플로우는 앱이 그대로인데도 어떤 때는 실패하고 어떤 때는 통과합니다. `--retries`를 지정하면 실패한 플로우를 다시 실행합니다. 재시도에서 통과하면 그 플로우 때문에 CI 잡이 실패하지 않고 결과에는 flaky로 표시됩니다.
+
+```sh
+tapflow flow run .tapflow/flows/*.yaml --build 42 --retries 2
+```
+
+```text
+▶ Checkout ✗
+  tapOn("Pay"): no element matched "Pay" within 10s
+  host CPU 96% · screen read 4 times, slowest 3.4 s
+  screenshot: .tapflow/artifacts/03-Checkout-failure.jpg
+  retry 1 of 2 ✓ flaky (8.2s)
+
+12/12 flows passed, 1 flaky
+```
+
+- 플로우가 실패하면 바로 같은 기기에서 지정한 횟수(최대 3번)까지 다시 실행하고 한 번 통과하면 멈춥니다. 제품 실패만 재시도합니다. 환경 실패는 기기나 릴레이 문제라서 다시 실행해도 실패할 가능성이 높으므로 재시도하지 않습니다.
+- 재시도에서 통과한 플로우는 통과로 세고 종료 코드도 `0`입니다. flaky 플로우를 찾으려는 야간 실행처럼 이런 경우에 실패로 끝내고 싶다면 `--fail-on-flaky`를 추가하세요. 종료 코드가 `1`이 됩니다.
+- 재시도하기 전에 기기를 초기화하거나 빌드를 다시 설치하지 않으므로 재시도는 실패한 시도가 남긴 상태에서 시작합니다. 시도마다 앱 데이터가 빈 상태에서 시작하도록 플로우의 첫 단계를 `clearState`로 두고 기기를 회전하는 플로우라면 `setOrientation`으로 방향도 지정하세요. iOS에서 `clearState`는 키체인 항목을 지우지 않으므로 로그인 정보를 키체인에 저장하는 앱은 재시도할 때도 로그인된 상태일 수 있습니다.
+- `clearState`로 시작하지 않는 플로우가 재시도에서 통과하면 러너가 경고를 출력합니다. 이런 플로우는 flaky로 판단하기 전에 확인하세요. 설치 후 처음 실행할 때만 실패하는 앱 문제일 수 있고 재시도는 이미 첫 실행이 아니기 때문입니다.
+- [실행 기록](#run-records)에는 원인을 살펴볼 수 있도록 첫 번째 시도의 단계, 스크린샷, 영상이 남습니다. 재시도는 결과, 걸린 시간, 실패 메시지만 남습니다. **Flow Runs**의 실행 페이지에 모든 시도가 차례로 나오고 [`GET /api/v1/runs/:id`](/ko/reference/api#get-api-v1-runs-id)와 MCP 도구 `get_run`에서도 볼 수 있습니다.
+- JUnit 리포트에서 flaky 플로우는 통과한 `testcase`이며 실패한 시도마다 `<flakyFailure>`가 붙습니다. 모든 시도가 실패하면 `<failure>` 뒤에 재시도가 `<rerunFailure>`로 이어지고 환경 문제로 실패한 재시도는 `<rerunError>`가 됩니다. Maven Surefire가 쓰는 요소와 같습니다.
 
 ## 파일 위치 규약
 
@@ -491,10 +561,11 @@ tapflow flow import --from maestro .maestro/
 
 | Maestro | 변환 결과 |
 |---------|-----------|
-| `launchApp` (`clearState: true`, `arguments` 포함) | `launchApp`. 상태를 지웠다면 그 앞에 `clearState`. Maestro는 앱을 열 때 모든 권한을 허용하지만 tapflow는 허용하지 않습니다. `flow run`이 기기를 초기화하면 앱은 실행마다 권한을 다시 요청하므로 요청 창이 뜨는 자리에 그 버튼을 누르는 `tapOn`을 넣으세요. `tapOn: { label: "Allow While Using App", exact: true }`처럼 버튼의 라벨 전체를 씁니다([셀렉터](#셀렉터)). `--no-reset`으로 실행하면 이전 실행에서 허용한 권한은 다시 요청하지 않습니다. iOS에서 가로로 그려진 앱 위의 요청 창은 셀렉터로 찾을 수 없으므로 버튼을 좌표로 누르세요([좌표 탭](#tapping-a-point)). |
+| `launchApp` (`clearState: true`, `stopApp`, `arguments` 포함) | Maestro는 실행 중인 앱을 종료한 뒤 다시 열므로 `launchApp: { restart: true }`가 됩니다. 앱을 이미 종료한 원본의 `clearState` 바로 뒤이거나 `stopApp: false`가 있으면 `restart` 없이 `launchApp`만 씁니다. `clearState: true`는 그 앞의 `clearState`가 되고 원본에 없어도 [맨 앞에 추가될 수 있습니다](#import-clear-state). `arguments`는 그대로 옮깁니다. Maestro는 앱을 열 때 모든 권한을 허용하지만 tapflow는 허용하지 않습니다. `flow run`이 기기를 초기화하면 앱은 실행마다 권한을 다시 요청하므로 요청 창이 뜨는 자리에 그 버튼을 누르는 `tapOn`을 넣으세요. `tapOn: { label: "Allow While Using App", exact: true }`처럼 버튼의 라벨 전체를 씁니다([셀렉터](#셀렉터)). iOS에서 `--no-reset`으로 실행하면 이전 실행에서 허용한 권한은 다시 요청하지 않습니다. Android에서는 `clearState`가 허용한 권한도 취소합니다. iOS에서 가로로 그려진 앱 위의 요청 창은 셀렉터로 찾을 수 없으므로 버튼을 좌표로 누르세요([좌표 탭](#tapping-a-point)). |
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | 같은 이름의 단계. `longPressOn`은 Maestro처럼 3000ms 동안 누릅니다. |
 | `inputText` | `inputText`. 텍스트 전체가 `${NAME}` 하나라면 `inputText: { secret: NAME }`이 되어 값이 플로우에도 보고서에도 남지 않습니다. [시크릿](#secrets)을 참고하세요. 시크릿의 이름은 값이 온 곳을 따릅니다. `--env`로 받았거나 한 번도 정하지 않은 변수는 그 이름을 쓰고, `env`에 적은 값은 그 값을 정한 이름을 씁니다. |
 | `openLink` | `openUrl` |
+| `setAirplaneMode` | `setNetwork`. `enabled`는 `offline`, `disabled`는 `online`이 됩니다. Maestro의 명령은 iOS에서 아무 일도 하지 않지만 `setNetwork`는 시뮬레이터를 오프라인으로 전환하며 [설정](#going-offline)이 필요합니다. tapflow는 플로우가 끝날 때마다 온라인으로 복구하므로 앞 플로우가 만든 오프라인 상태에 기대던 플로우에는 `setNetwork: offline`을 따로 넣어야 합니다. |
 | `back` | `pressButton: back` |
 | `visible`을 쓰는 `extendedWaitUntil` | 같은 `timeout`을 쓰는 `assertVisible` |
 | `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`(없으면 20초)이 지나면 찾기를 멈추고, 그 전이라도 목록 끝에서 세 번 밀어도 움직이지 않으면 멈춥니다. tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
@@ -518,17 +589,24 @@ tapflow flow import --from maestro .maestro/
 변환할 수 없는 명령은 보고서에 `gap`으로 남고, 파일과 줄 번호와 원본 텍스트가 함께 적힙니다. `gap`이 있는 플로우는 플로우 파일이 만들어지지 않습니다. 다음이 `gap`이 됩니다.
 
 - 설정 부분이 없거나 설정 부분에 `appId`도 `url`도 없는 플로우 파일(서브플로우 포함). Maestro는 이런 파일을 실행하지 않습니다.
-- tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
+- tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `toggleAirplaneMode`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
 - `while`을 쓰는 `repeat`, `when`을 쓰는 `runFlow`, `onFlowStart`·`onFlowComplete` 훅
 - `optional: true`. tapflow의 단계는 실행되거나 플로우를 실패시키거나 둘 중 하나입니다.
 - 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `selected`, `focused`, 그리고 `assertVisible`과 `extendedWaitUntil`의 `visible`이 아닌 곳에 쓴 `checked`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
 - `index`. Maestro는 화면 위치 순으로, tapflow는 트리 순서로 매치를 세기 때문에 같은 인덱스가 다른 요소를 누를 수 있습니다.
 - `assertNotVisible`, 그리고 `notVisible`을 쓰는 `extendedWaitUntil`. Maestro는 `text`와 `id`를 대소문자를 무시하고 비교하고 text는 hint 텍스트와도 비교하므로, 더 좁게 매칭하면 요소가 화면에 있는데도 이 검증이 통과할 수 있습니다.
-- `stopApp: false`, `clearKeychain`, `permissions`를 쓰거나 다른 앱을 여는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`
+- `clearKeychain`이나 `permissions`를 쓰거나, `stopApp: false`와 `arguments`를 함께 쓰거나, 다른 앱을 여는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`
 - JavaScript 표현식인 `${...}`, 값이 없는 변수, 값을 적지 않은 `env` 키. `${...}`가 든 `runFlow` 파일 경로도 Maestro가 채우지 않으므로 `gap`이 됩니다. 변수와 다른 텍스트가 섞인 입력 텍스트는 시크릿으로 바꿀 수 없어 `gap`이 되고, 한 플로우에서 시크릿 이름 하나가 서로 다른 두 값을 가리켜도 `gap`이 됩니다.
 - `repeat`를 펼쳤을 때 10,000단계를 넘는 플로우
 
 `waitForAnimationToEnd`, `retryTapIfNoChange`, `scrollUntilVisible`의 `speed`처럼 Maestro가 기다리거나 다시 시도하는 방식만 바꾸는 옵션은 빼고 `removed`로 적습니다. tapflow는 셀렉터가 맞을 때까지 화면을 다시 읽고, 탭은 요소가 멈출 때까지 기다립니다. `optional: false`처럼 기본값으로 적은 옵션, 서브플로우의 `name`·`tags`, `jsEngine`, Maestro가 받아 두기만 하는 설정 키도 `removed`로 적습니다. 웹 플로우의 `url`은 `gap`이 됩니다.
+
+### 변환한 플로우의 시작 상태 {#import-clear-state}
+
+Maestro는 플로우가 직접 지우지 않으면 앱 데이터를 다음 플로우까지 그대로 둡니다. 원본이 앱을 열기 전에 데이터를 지우지 않으면 tapflow가 변환한 플로우의 맨 앞에 `clearState`를 추가합니다. 그래서 앞선 플로우가 남긴 앱 데이터에 결과가 좌우되지 않습니다. 보고서에는 이 단계를 추가했다고 표시하고 출력에는 추가한 플로우의 수를 보여 줍니다. iOS에서 `clearState`는 키체인 항목을 지우지 않으므로 로그인 정보를 키체인에 저장하는 앱은 로그인된 상태로 시작할 수 있습니다.
+
+- 다른 플로우에서 한 로그인처럼 앞선 플로우의 상태를 이어 쓰는 플로우는 변환되더라도 실행하면 실패할 수 있습니다. 로그인 단계를 그 플로우 안에 넣으세요. 아니면 추가된 `clearState`를 지우고 로그인하는 플로우 다음에 오도록 한 번의 `flow run`에 함께 넘기세요. 이때 `launchApp`의 `restart: true`는 그대로 두세요. 그래야 Maestro에서처럼 앱이 다시 시작됩니다.
+- 원본의 첫 `launchApp`에 `clearState: false`나 `stopApp: false`가 있는 플로우, 앱을 실행하기 전에 앱을 조작하는 플로우, 앱을 열지 않는 플로우에는 추가하지 않습니다. 이런 플로우는 앞선 플로우가 남긴 상태에 따라 결과가 달라질 수 있어 출력에 목록으로 표시합니다.
 
 ### 가져오기 보고서 {#import-report}
 
@@ -556,6 +634,7 @@ tapflow flow import --from maestro .maestro/
 | 필드 | 의미 |
 |------|------|
 | `complete` | `gap`이 하나도 없으면 `true`. 이때만 플로우 파일을 씁니다. |
+| `clearState` | 완전히 변환된 플로우의 맨 앞에 있는 `clearState`의 출처. 원본이 앱을 열기 전에 데이터를 지웠으면 `source`, 변환하면서 추가했으면 `added`, 없으면 `none`. `gap`이 있는 보고서에는 없습니다. |
 | `assertions` | `source`는 원본이 실행하는 검증 명령 수입니다(`gap` 안에 든 것 포함). 플로우가 실행되는 대로 셉니다. 서브플로우는 부를 때마다, `repeat`는 반복할 때마다, 조건부 본문은 한 번 셉니다. `converted`는 변환이 쓴 검증 단계 수입니다. 조건부 본문은 `gap`이라 그 안의 검증은 `source`에만 들어가고 `converted`에는 들어가지 않습니다. 두 수의 차이가 빠진 검증입니다. |
 | `items[].kind` | `step`(플로우 파일 형태로 적은 변환 단계), `removed`, `gap` |
 | `items[].reason` | `gap`이면 `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable`, `unreadable` 중 하나. 뺀 명령이면 `implicit` |

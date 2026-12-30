@@ -173,6 +173,35 @@ function anchorSides(v: unknown): AnchorSides | null {
   return { ...(appear ? { appear } : {}), ...(gone ? { gone } : {}) }
 }
 
+/** More than any runner makes; a list past it is cut. */
+const MAX_RETRIES_KEPT = 10
+
+/** The attempts after a flow's first one failed, or null when there were none. One that is not a result is dropped. */
+function flowRetries(v: unknown): { status: string; durationMs: number; failureKind?: string; failureMessage?: string }[] | null {
+  if (!Array.isArray(v)) return null
+  const kept = (v as unknown[]).slice(0, MAX_RETRIES_KEPT).flatMap((r) => {
+    if (!isObj(r) || (r.status !== 'passed' && r.status !== 'failed')) return []
+    const failureKind = r.status === 'failed' ? str(r.failureKind, 50) : null
+    const failureMessage = r.status === 'failed' ? str(r.failureMessage, MAX_MESSAGE) : null
+    return [{
+      status: r.status, durationMs: nonNegInt(r.durationMs) ?? 0,
+      ...(failureKind !== null ? { failureKind } : {}), ...(failureMessage !== null ? { failureMessage } : {}),
+    }]
+  })
+  return kept.length > 0 ? kept : null
+}
+
+/** What a failed step says of the machine's load, or null: numbers only, and nothing without a read or a CPU. */
+function stepLoad(v: unknown): { screenReads: number; slowestReadMs?: number; hostCpuPercent?: number } | null {
+  if (!isObj(v)) return null
+  const screenReads = nonNegInt(v.screenReads) ?? 0
+  const slowestReadMs = screenReads > 0 ? nonNegInt(v.slowestReadMs) : null
+  const cpu = v.hostCpuPercent
+  const hostCpuPercent = typeof cpu === 'number' && cpu >= 0 && cpu <= 100 ? cpu : null
+  if (slowestReadMs === null && hostCpuPercent === null) return null
+  return { screenReads, ...(slowestReadMs !== null ? { slowestReadMs } : {}), ...(hostCpuPercent !== null ? { hostCpuPercent } : {}) }
+}
+
 /**
  * Which anchors a step failed on (#1148), kept whole or not at all, like `suggestions`: Run detail tells a person to
  * find these lines in the flow and remove them, and from `expect` whether that would leave an empty list. A cut text,
@@ -266,6 +295,7 @@ interface FlowRow {
   screenshot_file: string | null
   screenshot_mime: string | null
   screenshot_note: string | null
+  retries_json: string | null
 }
 
 export function findRun(id: string): RunRow | undefined {
@@ -459,6 +489,7 @@ export async function handleReportFlow(
   const steps: {
     index: number; name: string; status: string; durationMs: number; message?: string; reach?: string; reachNote?: string; effect?: string
     suggestions?: ReturnType<typeof suggestions>; anchorFailure?: StoredAnchorFailure
+    load?: NonNullable<ReturnType<typeof stepLoad>>
   }[] = []
   for (const s of body.steps as unknown[]) {
     if (!isObj(s) || typeof s.status !== 'string' || !STEP_STATUSES.has(s.status)) {
@@ -471,6 +502,7 @@ export async function handleReportFlow(
     const reachNote = reach === 'unchecked' ? str(s.reachNote, MAX_STEP_MESSAGE) : null
     const effect = typeof s.effect === 'string' && STEP_EFFECTS.has(s.effect) ? s.effect : null
     const anchors = s.status === 'failed' ? anchorFailure(s.anchorFailure) : null
+    const load = s.status === 'failed' ? stepLoad(s.load) : null
     steps.push({
       index: nonNegInt(s.index) ?? steps.length,
       name: str(s.name, MAX_NAME) ?? '',
@@ -482,9 +514,11 @@ export async function handleReportFlow(
       ...(effect !== null ? { effect } : {}),
       ...(suggested.length > 0 ? { suggestions: suggested } : {}),
       ...(anchors !== null ? { anchorFailure: anchors } : {}),
+      ...(load !== null ? { load } : {}),
     })
   }
   const planned = (JSON.parse(run.flows_json) as { name: string; file: string | null }[])[idx]
+  const retries = body.status === 'skipped' ? null : flowRetries(body.retries)
 
   const db = getDb()
   // The run can go while the body arrives — its build purged, its app deleted — and the insert would then
@@ -503,17 +537,18 @@ export async function handleReportFlow(
     // An upsert that keeps the screenshot: the CLI may retry a report, and the screenshot arrives separately.
     db.prepare(`
       INSERT INTO flow_run_flows (run_seq, idx, name, file, device_id, device_name, platform, status, skip_reason,
-                                  failure_kind, failure_message, duration_ms, steps_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  failure_kind, failure_message, duration_ms, steps_json, retries_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (run_seq, idx) DO UPDATE SET
         device_id = excluded.device_id, device_name = excluded.device_name, platform = excluded.platform,
         status = excluded.status, skip_reason = excluded.skip_reason, failure_kind = excluded.failure_kind,
-        failure_message = excluded.failure_message, duration_ms = excluded.duration_ms, steps_json = excluded.steps_json
+        failure_message = excluded.failure_message, duration_ms = excluded.duration_ms, steps_json = excluded.steps_json,
+        retries_json = excluded.retries_json
     `).run(
       run.seq, idx, planned.name, planned.file,
       str(body.deviceId, MAX_NAME), str(body.deviceName, MAX_NAME), str(body.platform, 50),
       body.status, skipReason ?? null, body.status === 'skipped' ? null : str(body.failureKind, 50), str(body.failureMessage, MAX_MESSAGE),
-      durationMs, JSON.stringify(steps),
+      durationMs, JSON.stringify(steps), retries ? JSON.stringify(retries) : null,
     )
     // The runner tried to take a screenshot and got nothing (`FlowResult.screenshotMissed`): said only while none is
     // stored, and never by the upsert above, so a retried report cannot clear a refusal the upload left.
@@ -524,7 +559,8 @@ export async function handleReportFlow(
   if (refusal === 'gone') return json(res, 404, { error: 'Run not found' })
   if (refusal === 'finished') return json(res, 409, { error: 'Run already finished' })
   if (refusal === 'ran') return json(res, 409, { error: 'This flow already ran; it cannot be reported as skipped' })
-  json(res, 200, { ok: true })
+  // Said so the runner knows this relay marks it: an older one stores a plain pass.
+  json(res, 200, { ok: true, ...(retries && body.status === 'passed' ? { flaky: true } : {}) })
 }
 
 /**
@@ -823,12 +859,13 @@ export function handleListRuns(req: http.IncomingMessage, res: http.ServerRespon
     SELECT r.*,
            (SELECT COUNT(*) FROM flow_run_flows f WHERE f.run_seq = r.seq AND f.status = 'passed') AS flows_passed,
            (SELECT COUNT(*) FROM flow_run_flows f WHERE f.run_seq = r.seq AND f.status = 'failed') AS flows_failed,
+           (SELECT COUNT(*) FROM flow_run_flows f WHERE f.run_seq = r.seq AND f.status = 'passed' AND f.retries_json IS NOT NULL) AS flows_flaky,
            (SELECT COUNT(*) FROM flow_run_flows f WHERE f.run_seq = r.seq AND f.status = 'skipped') AS flows_skipped
       FROM flow_runs r
      ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''}
      ORDER BY r.seq ${order}
      LIMIT ?`
-  type Row = RunRow & { flows_passed: number; flows_failed: number; flows_skipped: number }
+  type Row = RunRow & { flows_passed: number; flows_failed: number; flows_flaky: number; flows_skipped: number }
   const db = getDb()
   const { before, after } = ids
   const page = after !== undefined
@@ -844,7 +881,7 @@ export function handleListRuns(req: http.IncomingMessage, res: http.ServerRespon
   const first = page[0]
   const last = page[page.length - 1]
   json(res, 200, {
-    items: page.map((r) => ({ ...runSummary(r), flowsPassed: r.flows_passed, flowsFailed: r.flows_failed, flowsSkipped: r.flows_skipped })),
+    items: page.map((r) => ({ ...runSummary(r), flowsPassed: r.flows_passed, flowsFailed: r.flows_failed, flowsFlaky: r.flows_flaky, flowsSkipped: r.flows_skipped })),
     nextCursor: last && exists('r.seq < ?', last.seq) ? String(last.seq) : null,
     prevCursor: first && exists('r.seq > ?', first.seq) ? String(first.seq) : null,
   })
@@ -899,6 +936,7 @@ export function handleGetRun(
       // rule in one place, which the tests can see break.
       screenshotNote: f.screenshot_note,
       video: videos.get(idx) ?? null,
+      ...(f.retries_json !== null ? { retries: JSON.parse(f.retries_json) as unknown[], ...(f.status === 'passed' ? { flaky: true } : {}) } : {}),
     }
   })
 

@@ -2,6 +2,8 @@ package dev.tapflow.sample
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -77,6 +79,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 // The Android half of the tree measurement sample: the same screens and element ids as the iOS targets.
 // Every element that can be used sets the status label to `tapped:<id>`, so the measurement script proves
@@ -304,11 +309,14 @@ private fun GesturesScreen(tapped: (String) -> Unit) {
     val configuration = LocalConfiguration.current
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
     Column(Modifier.padding(20.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Text(
-            if (landscape) "orientation:landscape" else "orientation:portrait",
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().testTag("gesture.orientation"),
-        )
+        // Beside the label, not under it: a phone in landscape has no height to spare.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (landscape) "orientation:landscape" else "orientation:portrait",
+                modifier = Modifier.weight(1f).testTag("gesture.orientation"),
+            )
+            TextButton(onClick = { fetchOnce(tapped) }, modifier = Modifier.testTag("net.fetch")) { Text("Fetch") }
+        }
         // A phone in landscape has no height left for the two stacked, so they sit side by side there. The zoom area
         // stays wide because a pinch at a point spreads its fingers across the screen, not across the element.
         if (landscape) {
@@ -320,6 +328,29 @@ private fun GesturesScreen(tapped: (String) -> Unit) {
             HoldArea(tapped, Modifier.fillMaxWidth().height(64.dp))
             ZoomArea(tapped, Modifier.fillMaxWidth().weight(1f))
         }
+    }
+}
+
+/**
+ * One request to the address Android itself checks its connection with, for what a flow's `setNetwork` changes. The
+ * connection is closed each time, so the next request opens its own.
+ */
+private fun fetchOnce(tapped: (String) -> Unit) {
+    tapped("net.sending")
+    val main = Handler(Looper.getMainLooper())
+    thread {
+        val ok = runCatching {
+            val connection = URL("https://www.google.com/generate_204").openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 8_000
+                connection.readTimeout = 8_000
+                connection.useCaches = false
+                connection.responseCode == 204
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(false)
+        main.post { tapped(if (ok) "net.ok" else "net.failed") }
     }
 }
 

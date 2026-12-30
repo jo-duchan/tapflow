@@ -1,4 +1,4 @@
-import { fetchWithToken, fixedToken, tokenRefusal, type AnchorFailure, type BootOutcome, type ServiceTier, type SkipReason, type TokenSource } from '@tapflowio/flow-runner'
+import { fetchWithToken, fixedToken, tokenRefusal, type AnchorFailure, type BootOutcome, type ServiceTier, type SkipReason, type StepLoad, type TokenSource } from '@tapflowio/flow-runner'
 import type { CiContext } from './ci.js'
 
 /**
@@ -15,9 +15,9 @@ import type { CiContext } from './ci.js'
 
 export interface RunRecorderDeps {
   fetch: typeof fetch
-  /** One line to the person running the command. At most three times per run: once if recording stops, once
-   *  the first time a flow's screenshot (the screen it failed on or ended on) cannot be sent, and once if the relay
-   *  refuses a skipped flow. */
+  /** One line to the person running the command. At most four times per run: once if recording stops, once
+   *  the first time a flow's screenshot (the screen it failed on or ended on) cannot be sent, once if the relay
+   *  refuses a skipped flow, and once if it does not know retries. */
   warn: (line: string) => void
   callTimeoutMs?: number
 }
@@ -34,10 +34,13 @@ export interface FlowReport {
     reach?: 'verified' | 'delivered' | 'unchecked'; reachNote?: string; effect?: 'confirmed' | 'failed'
     suggestions?: { yaml: string; element: { role: string; label: string; identifier?: string } }[]
     anchorFailure?: AnchorFailure
+    load?: StepLoad
   }[]
   device?: { id: string; name: string; platform?: string }
   /** The engine tried to take a screenshot and got none: the record says so on the flow's card (`not-taken`). */
   screenshotMissed?: true
+  /** The attempts after a first one that failed. Everything above but `status` is the first attempt's. */
+  retries?: { status: 'passed' | 'failed'; durationMs: number; failureKind?: 'environment' | 'product'; failureMessage?: string }[]
 }
 
 /** The device a flow or a boot happened on, named by the session that holds it, so a run on several devices can tell
@@ -71,6 +74,7 @@ export class RunRecorder {
   private finished = false
   private screenshotWarned = false
   private skippedWarned = false
+  private flakyWarned = false
   /** Aborts the call in flight when the drain gives up, so nothing keeps the process alive past the cap. */
   private readonly gaveUp = new AbortController()
   private readonly callTimeoutMs: number
@@ -125,10 +129,18 @@ export class RunRecorder {
     if (this.finished) return
     this.enqueue(true, async () => {
       const { device, ...rest } = report
-      await this.post(`/api/v1/runs/${this.id}/flows/${idx}`, JSON.stringify({
+      const res = await this.post(`/api/v1/runs/${this.id}/flows/${idx}`, JSON.stringify({
         ...rest,
         ...(device ? { deviceId: device.id, deviceName: device.name, ...(device.platform ? { platform: device.platform } : {}) } : {}),
       }), 'application/json')
+      // A relay that knows retries says so. An older one kept the failed attempt's steps and screen under a plain pass.
+      if (report.status === 'passed' && report.retries && !this.flakyWarned) {
+        const heard = await res.json().catch(() => null) as { flaky?: unknown } | null
+        if (heard?.flaky !== true && !this.gaveUp.signal.aborted) {
+          this.flakyWarned = true
+          this.deps.warn('flaky flows are recorded as passed, with the failed attempt\'s screenshot: this relay does not know retries (update it to mark them)')
+        }
+      }
       if (screenshot) {
         // Raw bytes: the relay judges the image by its first bytes, not by what this says it is.
         //

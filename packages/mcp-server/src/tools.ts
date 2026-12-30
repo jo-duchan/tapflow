@@ -6,8 +6,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction } from '@tapflowio/flow-runner'
-import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
+import { DeviceLacksError, EnvironmentStepError, HOST_CPU_TIMEOUT_MS, InputRefusedError, activityLabel, hostCpuOf, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
+import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentFlow, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
 import { FLOWS_GUIDE, MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
@@ -122,6 +122,13 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       throw toEnvironmentError(e)
     }
   }
+  /** A read a step decides by: it counts only while the session is still this client's. */
+  const read = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const value = await guard(fn)
+    const released = client.releasedError(sessionId)
+    if (released) throw released
+    return value
+  }
   // The app's interface turn from the latest tree this driver read, held by this driver — one `run_flow` call — so a
   // value from another call or from `query_ui_tree` is never applied. Every point a flow sends is turned by it, the way
   // flow-runner's `RelayDriver` does; undefined (Android, an older agent) turns nothing.
@@ -129,18 +136,19 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
   const at = (x: number, y: number) => toFramePoint(turn, [x, y])
   return {
     queryUITree: async (signal) => {
-      const read = await guard(() => client.queryUITreeWithTurn(sessionId, signal))
-      turn = read.interfaceTurn
-      return read.elements
+      const tree = await read(() => client.queryUITreeWithTurn(sessionId, signal))
+      turn = tree.interfaceTurn
+      return tree.elements
     },
     tap: async (x, y) => { const [fx, fy] = at(x, y); return guard(() => client.tap(sessionId, fx, fy)) },
     // Points come back in the app's interface, as a selector's centre is, so `tap` turns them as it turns any point.
     reach: async (targets, signal) => {
-      const results = await guard(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
+      const results = await read(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
       return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(turn, r.point) } : r))
     },
     // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.
-    readField: (signal) => guard(() => client.readField(sessionId, signal)),
+    readField: (signal) => read(() => client.readField(sessionId, signal)),
+    hostCpu: async () => hostCpuOf(await client.listDevices(HOST_CPU_TIMEOUT_MS), sessionId),
     // `holdMs` passed on, for `scroll { until }`'s drags (see `holdStill`).
     swipe: (from, to, durationMs, holdMs) => {
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
@@ -210,6 +218,8 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       }
     },
     setPosture: (posture, timeoutMs) => guard(() => client.setPosture(sessionId, posture, timeoutMs)),
+    setNetwork: (offline) => guard(() => client.setNetwork(sessionId, offline)),
+    networkLost: () => client.networkLost(sessionId),
   }
 }
 
@@ -442,6 +452,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     listening = true
     client.onSend((msg) => capture?.noteSent(msg))
     client.onObservation((msg) => capture?.noteObservation(msg))
+    client.onNetworkState((id, state) => capture?.noteNetwork(id, positionOf(state)))
   }
   /** The capture, unless it outlived its device by the hour it is kept. */
   const currentCapture = (): AgentCaptureRecorder | null => {
@@ -466,8 +477,18 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     return c && c.sessionId === sessionId && !c.verifying ? c : null
   }
 
+  /** Sessions a flow took offline and could not bring back: found offline by the next flow, which must not leave them so. */
+  const stranded = new Set<string>()
+  /** Told rather than undone: someone may have left the device offline on purpose. */
+  const offlineNote = (sessionId: string) => (client.isOffline(sessionId)
+    ? { network: { offline: true, note: 'This device was already offline. set_network with offline: false brings it back.' } } : {})
+  const networkClock: EngineClock = options.engineClock ?? { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
+  const switchTo = (sessionId: string, to: NetworkPosition) => switchNetwork((offline) => client.setNetwork(sessionId, offline), networkClock, to)
+
   // Every tool first gives a socket the relay closed its one reconnect (`reconnectIfClosed`), and a tool aimed at a
   // session the relay released because of it says so instead of failing for a reason it cannot name.
+  /** Sessions `set_network` left offline, until the agent has them online or was told they are. */
+  const heldOffline = new Set<string>()
   const register = ((name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
     server.registerTool(name, config as never, (async (...args: unknown[]) => {
       // Progress (#1496): only for a client that asked (`progressToken`, which the SDK client sends with `onprogress`).
@@ -499,7 +520,13 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
         const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
         if (note) return err(`${name} failed: ${note}`)
-        return await cb(...args)
+        const res = await cb(...args) as { content: unknown[] }
+        // Said once, by whatever tool comes next: what is seen from here on is not how the app behaves offline.
+        if (typeof sessionId === 'string' && heldOffline.has(sessionId) && client.isOffline(sessionId) === false) {
+          heldOffline.delete(sessionId)
+          return { ...res, content: [...res.content, { type: 'text', text: 'The device is online again: a reset, a boot or the device itself ended the set_network offline.' }] }
+        }
+        return res
       } finally {
         stop?.()
         if (extra) progressReporters.delete(extra as object)
@@ -561,9 +588,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     'get_run',
     {
       description:
-        'Read one recorded flow run: each failed flow\'s steps (a passed flow\'s step count, stepCount), failure message, ' +
+        'Read one recorded flow run: each failed or flaky flow\'s steps (else stepCount), failure message, ' +
         'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn, turnOn or turnOff step may ' +
-        'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
+        'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four of them come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
         'find that file in your checkout before editing it (get_testing_guide topic flows); then replay it with run_flow. Read-only.',
@@ -579,13 +606,14 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // JSON for the same reason.
         const brief = {
           ...run,
-          flows: run.flows.map(({ steps, ...f }) => (f.status === 'passed' ? { ...f, stepCount: steps?.length ?? 0 } : { ...f, ...(steps ? { steps } : {}) })),
+          flows: run.flows.map(({ steps, ...f }) => (f.status === 'passed' && !f.flaky ? { ...f, stepCount: steps?.length ?? 0 } : { ...f, ...(steps ? { steps } : {}) })),
         }
         const content: ToolResult['content'] = [{ type: 'text', text: JSON.stringify(brief) }]
-        // Only failed flows: a passed flow's last screen is evidence for a person, and would only make the answer
+        // Failed flows, then flaky ones (their screenshot is the failed attempt's): a passed flow's last screen is evidence for a person, and would only make the answer
         // larger here. Capped by count and by bytes, since each image is a screen's worth of tokens and a client may
         // refuse a whole answer over one large image.
-        const failed = run.flows.filter((f) => f.status === 'failed' && f.hasScreenshot)
+        const shown = run.flows.filter((f) => f.hasScreenshot)
+        const failed = [...shown.filter((f) => f.status === 'failed'), ...shown.filter((f) => f.flaky)]
         let bytes = 0
         let attached = 0
         let tried = 0
@@ -615,7 +643,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           attached++
         }
         const left = failed.length - tried
-        if (left > 0) content.push({ type: 'text', text: `${left} more failed flows have a screenshot; open the run's page (url) to see them.` })
+        if (left > 0) content.push({ type: 'text', text: `${left} more failed or flaky flows have a screenshot; open the run's page (url) to see them.` })
         return { content }
       } catch (e) {
         return err(`get_run failed: ${(e as Error).message}`)
@@ -744,6 +772,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // Read in the same step as the swap: another opening may have published during the awaits above, and the
             // device to disarm is the one whose recorder this call replaces now (CodeRabbit, #1490).
             const before = capture
+            const said = client.networkState(sessionId)
+            published.noteNetwork(sessionId, said && positionOf(said))
             capture = published
             publications++
             release()
@@ -757,7 +787,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             const note = observing
               ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
               : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
-            return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note, ...(resetReport ? { reset: resetReport } : {}) } }))
+            return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, ...offlineNote(sessionId), capture: { open: true, observing, note, ...(resetReport ? { reset: resetReport } : {}) } }))
           } finally {
             release()
           }
@@ -772,7 +802,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             clearTimeout(dropTimer)
             await client.observe(c.sessionId, false).catch(() => false)
           }
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: false, ended: c !== null } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, ...offlineNote(sessionId), capture: { open: false, ended: c !== null } }))
         }
         // Back on the capture's device: it is held again, so the hour after a release starts over at the next.
         if (currentCapture()?.sessionId === sessionId) {
@@ -783,7 +813,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // change there.
           if (capture!.observing) await client.observe(sessionId, true).catch(() => false)
         }
-        return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch }))
+        return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, ...offlineNote(sessionId) }))
       } catch (e) {
         return err(`connect_device failed: ${(e as Error).message}`)
       }
@@ -801,6 +831,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     async ({ sessionId }) => {
       try {
         client.disconnectDevice(sessionId)
+        heldOffline.delete(sessionId)
+        // The leave asks for online. If that fails too, the next offline heard is taken as somebody's.
+        stranded.delete(sessionId)
         const c = currentCapture()
         if (c?.sessionId === sessionId) {
           c.release()
@@ -820,7 +853,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     {
       description: 'Boot a simulator/emulator. Requires connect_device first. Waits up to 3 minutes for the device to be ready.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         deviceId: z.string().describe('Device ID from list_devices'),
       },
     },
@@ -844,7 +877,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'cold boot next time. Unlike disconnect_device (which only leaves the session, leaving the device running), ' +
         'this actually stops the device. Requires connect_device first. Waits up to 30 seconds.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         deviceId: z.string().describe('Device ID from list_devices'),
       },
     },
@@ -868,7 +901,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'turnOn / turnOff and assertVisible checked. Frames are normalized 0-1 in screenshot space. ' +
         'Prefer this over a screenshot; tap an element through tap\'s element.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
       },
     },
     async ({ sessionId }) => {
@@ -886,6 +919,12 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     },
   )
 
+  /** What a flow run to end online did to `stranded`, `run_flow`'s and a Verify's alike. */
+  const noteNetwork = (sessionId: string, result: FlowResult): void => {
+    if (result.networkNotRestored !== undefined) stranded.add(sessionId)
+    else if (result.networkRestored) stranded.delete(sessionId)
+  }
+
   function flowResponse(result: FlowResult, appCheckSkipped?: string): Record<string, unknown> {
     let screenshotPath: string | undefined
     if (result.failureScreenshot) {
@@ -900,6 +939,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
       ...(result.failureKind ? { failureKind: result.failureKind } : {}),
       ...(screenshotPath ? { failureScreenshotPath: screenshotPath } : {}),
+      ...(result.networkNotRestored !== undefined ? { networkNotRestored: result.networkNotRestored } : {}),
       // The flow ran without its appId being compared with the build's, and why.
       ...(appCheckSkipped ? { appCheckSkipped } : {}),
     }
@@ -985,12 +1025,17 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
         const leaves = client.leaveCount(sessionId)
+        // Online again since, by a flow's own step or a leave: the next offline is somebody's choice.
+        if (client.isOffline(sessionId) === false) stranded.delete(sessionId)
+        const networkAfter = client.isOffline(sessionId) && !stranded.has(sessionId) ? 'offline' : 'online'
         const result = await runFlow(parsed, driver, {
           onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
+          networkAfter,
           ...carried(sessionId),
         })
         if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
+        if (networkAfter === 'online') noteNetwork(sessionId, result)
         if (rec) {
           rec.take()
           const passed = result.steps.findIndex((s) => s.status !== 'passed')
@@ -1000,6 +1045,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           if (buildId !== undefined && launched) rec.buildId = buildId
           rec.addBlock({
             kind: 'flow', at: blockAt, steps: parsed.steps, passed: passed < 0 ? parsed.steps.length : passed,
+            ...(result.networkRestored ? { restored: result.networkRestored } : {}),
             source: { ...(flowPath !== undefined ? { path: flowPath } : {}), hash: createHash('sha256').update(yamlText).digest('hex').slice(0, 12) },
           })
         }
@@ -1020,6 +1066,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       ...(s.fragile ? { fragile: s.fragile } : {}),
       ...(s.mismatch ? { touchHit: s.mismatch } : {}),
       ...(s.noResponse ? { noResponse: true } : {}),
+      ...(s.raw.whileOffline ? { offline: true } : {}),
+      ...(s.unasked ? { unasked: true } : {}),
       ...(s.landed && s.landed.on !== 'app' ? { landed: s.landed } : {}),
       ...(s.withheld ? { withheld: true } : {}),
       ...(s.block !== undefined ? { block: s.block } : {}),
@@ -1065,6 +1113,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       return ok(JSON.stringify({ sessionId: c.sessionId, verifyAttempts: c.attempts, steps: steps.map((s, i) => listed(s, i + 1)), ...(notes.length ? { notes } : {}) }))
     },
   )
+
+  /** Watched, what going offline is there to cut off would be over before the switch. */
+  const cutShortOf = (flow: AgentFlow) => new Set(flow.cutShort.map((i) => flow.steps[i]!))
 
   register(
     'capture_flow',
@@ -1157,8 +1208,10 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           makeFlowDriver(client, sessionId, c.buildId),
           // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`), and what each
           // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
-          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, notObserved: cutShortOf(made.flow), ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
         )
+        noteNetwork(sessionId, result)
+        let networkNotRestored = result.networkNotRestored
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
           // The names are kept only once they have been replayed from a reset too: a name chosen on one screen cannot
@@ -1193,8 +1246,12 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               const second = await runFlow(
                 { name, ...(appId ? { appId } : {}), ...(replayed.viewport ? { viewport: replayed.viewport } : {}), steps: replayed.steps },
                 makeFlowDriver(client, sessionId, c.buildId),
-                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, notObserved: cutShortOf(replayed), ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
               )
+              noteNetwork(sessionId, second)
+              // An agent too old for the reset left the first replay's network as it was: only a restore clears that.
+              if (again !== undefined || second.networkRestored) networkNotRestored = second.networkNotRestored
+              else networkNotRestored = second.networkNotRestored ?? networkNotRestored
               secondSteps = second.steps
               if (second.status === 'passed') kept = replayed
               else {
@@ -1217,7 +1274,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           const yaml = kept.yaml
           end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({
-            verified: true, attempt: c.attempts, ...resetNote, notes: [...kept.notes, ...replayNotes], yaml,
+            verified: true, attempt: c.attempts, ...resetNote, ...(networkNotRestored !== undefined ? { networkNotRestored } : {}), notes: [...kept.notes, ...replayNotes], yaml,
           }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
@@ -1229,11 +1286,12 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const k = failed ? made.flow.origins[failed.index] : null
         if (k) c.failedBefore.add(k)
         return ok(JSON.stringify({
-          verified: false, attempt: c.attempts, ...resetNote,
+          verified: false, attempt: c.attempts, ...resetNote, ...(networkNotRestored !== undefined ? { networkNotRestored } : {}),
           ...(k ? { failedStep: k } : {}), ...(failed ? { flowStep: failed.index + 1, name: failed.name } : {}),
           ...(result.failureMessage ? { message: result.failureMessage } : {}),
           ...(result.failureKind ? { failureKind: result.failureKind } : {}),
           ...(failed?.suggestions ? { suggestions: failed.suggestions } : {}),
+          ...(failed?.load ? { load: failed.load } : {}),
         }))
       } catch (e) {
         return err(`capture_flow failed: ${(e as Error).message}`)
@@ -1252,7 +1310,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     {
       description: 'Capture the current screen of a device. Returns the image so you can analyze it.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         format: z.enum(['png', 'jpeg']).optional().describe(
           'Preferred image format (default: png). An older Android agent returns PNG; the response says so when it ' +
           'differs.',
@@ -1301,7 +1359,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'Tap an element query_ui_tree lists, where the device reaches it (fails naming what covers it), or, where the ' +
         'tree names nothing, a screenshot pixel with the screenshot size.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         element: z.object({
           text: z.string().optional(),
           id: z.string().optional(),
@@ -1403,6 +1461,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           tapped: false, element: done?.name, message: done?.message ?? 'not tapped',
           ...(result.failureKind ? { failureKind: result.failureKind } : {}),
           ...(done?.suggestions ? { suggestions: done.suggestions } : {}),
+          ...(done?.load ? { load: done.load } : {}),
           ...(screenshotPath ? { failureScreenshotPath: screenshotPath } : {}),
         }, null, 2))
       }
@@ -1417,7 +1476,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     {
       description: 'Swipe from one pixel coordinate to another. Use the width and height from the screenshot tool response.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         startX: z.number().describe('Start X pixel coordinate (from screenshot)'),
         startY: z.number().describe('Start Y pixel coordinate (from screenshot, 0 = top)'),
         endX: z.number().describe('End X pixel coordinate (from screenshot)'),
@@ -1466,7 +1525,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'Type text into the currently focused input field (tap the field first). ' +
         'Any text; on Android, text other than ASCII needs a focused field.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         text: z.string().describe('Text to type into the focused field'),
       },
     },
@@ -1520,7 +1579,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         '"ArrowUp"/"ArrowDown"/"ArrowLeft"/"ArrowRight", letters as "KeyA".."KeyZ", digits as "Digit0".."Digit9". ' +
         '"Return" is accepted as an alias for "Enter". Use type_text for entering text.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         key: z.string().describe('KeyboardEvent.code name (e.g. "Enter", "Backspace", "Escape")'),
       },
     },
@@ -1545,7 +1604,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'platforms. Android also has "back" and "recent_apps" (no-ops on iOS). Other names map to a device button ' +
         'only if that device exposes one.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         button: z.string().describe('Button name (e.g. "home", "lock", "back")'),
       },
     },
@@ -1562,11 +1621,46 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   )
 
   register(
+    'set_network',
+    {
+      description: 'Take the device offline (offline: true) or back online. It stays until you change it, a reset or boot, or disconnect_device. ' +
+        'To cut a request off midway, use one run_flow.',
+      inputSchema: { sessionId: z.string(), offline: z.boolean() },
+    },
+    async ({ sessionId, offline }) => {
+      // Under a Verify or a capture's reset it would change what that replays on.
+      if (verifyingOn === sessionId) return err(`set_network: a capture is being verified on ${sessionId} — wait for capture_flow to answer`)
+      if (resettingOn === sessionId) return err(`set_network: ${sessionId} is being reset for a capture — wait for that connect_device to answer`)
+      const at = Date.now()
+      const was = client.isOffline(sessionId)
+      try {
+        const { done, why } = await switchTo(sessionId, offline ? 'offline' : 'online')
+        if (!done) {
+          // Half offline is no state to test in: the device cut off while the app is told it is online.
+          const back = offline && !was && await switchTo(sessionId, 'online').then((r) => r.done, () => false)
+          return err(`set_network failed: ${why}${back ? '. The device is online' : client.isOffline(sessionId) ? '. The device may be offline' : ''}`)
+        }
+        // This is somebody's choice from here on, whatever a flow left behind.
+        stranded.delete(sessionId)
+        if (offline) heldOffline.add(sessionId)
+        else {
+          heldOffline.delete(sessionId)
+          client.forgetFoundOffline(sessionId)
+        }
+        recording(sessionId)?.add({ kind: 'network', at, offline })
+        return ok(JSON.stringify({ offline, ...(why ? { note: `The device is offline, but ${why}. Launch the app with launch_app.` } : {}) }))
+      } catch (e) {
+        return err(`set_network failed: ${(e as Error).message}${client.tookItOffline(sessionId) || client.isOffline(sessionId) ? '. The device may be offline' : ''}`)
+      }
+    },
+  )
+
+  register(
     'install_app',
     {
       description: 'Install an app on the device. Requires connect_device first. Waits up to 2 minutes.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         buildId: z.number().int().describe('Build ID from the tapflow relay builds API'),
       },
     },
@@ -1587,7 +1681,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'for the app\'s screen to be read and hold still, and returns either way. That screen can be a splash: before a ' +
         'tap or swipe by coordinates, call query_ui_tree or screenshot until the screen you expect is there.',
       inputSchema: {
-        sessionId: z.string().describe('Session ID from list_devices'),
+        sessionId: z.string(),
         buildId: z.number().int().describe('Build ID from the tapflow relay builds API'),
         arguments: z.record(z.string(), z.union([z.string(), z.number().int(), z.boolean(), z.array(z.string())])).optional()
           .describe('Restarts a running app with these. iOS: -key value. Android: intent extras. env: iOS only'),
@@ -1615,7 +1709,10 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           await waitForStableScreen((signal) => client.queryUITree(sessionId, signal).then((elements) => ({ elements })), { timeoutMs: launchScreenWaitMs })
             .catch(() => undefined)
         }
-        return ok(JSON.stringify({ launched: true, buildId, ...(applied ? { applied } : {}) }))
+        // An app started offline has to take the switch too, or it is told it is online: asked again, as a flow asks.
+        const network = (client.tookItOffline(sessionId) || heldOffline.has(sessionId)) && client.isOffline(sessionId)
+          ? await switchTo(sessionId, 'offline').catch((e: unknown) => ({ done: false, why: (e as Error).message })) : undefined
+        return ok(JSON.stringify({ launched: true, buildId, ...(applied ? { applied } : {}), ...(network?.why ? { network: { note: `The app may not be offline: ${network.why}` } } : {}) }))
       } catch (e) {
         return err(`launch_app failed: ${(e as Error).message}`)
       }
