@@ -59,7 +59,7 @@ jobs:
       # ... build MyApp.app.zip ...
 
       - name: Run flows
-        uses: jo-duchan/tapflow@v0.39.0
+        uses: jo-duchan/tapflow@v0.39.1
         with:
           relay: ${{ secrets.TAPFLOW_RELAY_URL }}
           token: ${{ secrets.TAPFLOW_TOKEN }}
@@ -148,7 +148,7 @@ jobs:
 
 ### 다른 CI 서비스 {#other-ci}
 
-액션은 CLI를 호출할 뿐이므로 다른 CI 서비스에서도 스크립트로 같은 일을 할 수 있습니다. CI 러너에 릴레이와 같은 버전의 CLI를 설치하세요(예: `npm install -g tapflow@0.39.0`). `TAPFLOW_TOKEN`과 `TAPFLOW_RELAY_URL`은 CI 서비스의 시크릿에서, `GIT_BRANCH`는 브랜치 이름이 담긴 CI 변수에서 가져와 설정하세요.
+액션은 CLI를 호출할 뿐이므로 다른 CI 서비스에서도 스크립트로 같은 일을 할 수 있습니다. CI 러너에 릴레이와 같은 버전의 CLI를 설치하세요(예: `npm install -g tapflow@0.39.1`). `TAPFLOW_TOKEN`과 `TAPFLOW_RELAY_URL`은 CI 서비스의 시크릿에서, `GIT_BRANCH`는 브랜치 이름이 담긴 CI 변수에서 가져와 설정하세요.
 
 ```bash
 set -eo pipefail

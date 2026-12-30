@@ -58,7 +58,7 @@ jobs:
       # ... build MyApp.app.zip ...
 
       - name: Run flows
-        uses: jo-duchan/tapflow@v0.39.0
+        uses: jo-duchan/tapflow@v0.39.1
         with:
           relay: ${{ secrets.TAPFLOW_RELAY_URL }}
           token: ${{ secrets.TAPFLOW_TOKEN }}
@@ -147,7 +147,7 @@ For a flow that types a [secret](/automation/flows#secrets), set the secret in t
 
 ### Other CI services {#other-ci}
 
-The action only calls the CLI, so any CI service can do the same with a script. Install the CLI on the runner in the version your relay runs, such as `npm install -g tapflow@0.39.0`. Set `TAPFLOW_TOKEN` and `TAPFLOW_RELAY_URL` from its secrets, and `GIT_BRANCH` from its variable for the branch:
+The action only calls the CLI, so any CI service can do the same with a script. Install the CLI on the runner in the version your relay runs, such as `npm install -g tapflow@0.39.1`. Set `TAPFLOW_TOKEN` and `TAPFLOW_RELAY_URL` from its secrets, and `GIT_BRANCH` from its variable for the branch:
 
 ```bash
 set -eo pipefail

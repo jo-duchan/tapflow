@@ -18,7 +18,7 @@ CI 작업에서 새 빌드마다 릴레이에 업로드하면 [App Center](/ko/t
 
 | 항목 | 설명 |
 |---|---|
-| 릴레이에 접속할 수 있는 러너 | [아래](#how-ci-reaches-the-relay)를 참고하세요. v0.39.0 이상의 `tapflow` CLI(`npm install -g tapflow`, Node.js 22.14 이상)가 필요하고 선택 사항인 댓글에는 `curl`을 사용합니다. |
+| 릴레이에 접속할 수 있는 러너 | [아래](#how-ci-reaches-the-relay)를 참고하세요. v0.39.1 이상의 `tapflow` CLI(`npm install -g tapflow`, Node.js 22.14 이상)가 필요하고 선택 사항인 댓글에는 `curl`을 사용합니다. |
 | API 유형 토큰 | Admin, Developer, QA가 **Settings → Tokens**에서 만듭니다([1단계](#_1-generate-a-token)). 소유자가 Viewer인 토큰으로는 업로드할 수 없습니다. |
 | iOS 빌드 | 시뮬레이터 빌드를 `.app.zip`(`xcodebuild -sdk iphonesimulator`로 만든 `.app` 폴더를 압축한 파일)으로 준비하거나 클라우드 시뮬레이터 빌드를 `.tar.gz` 또는 `.tgz`로 준비합니다. `.ipa`는 실제 기기용 빌드이므로 거부됩니다. |
 | Android 빌드 | `.apk`를 준비합니다. |

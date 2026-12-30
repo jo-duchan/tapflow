@@ -1,5 +1,12 @@
 # @tapflowio/flow-runner
 
+## 0.39.1
+
+### Patch Changes
+
+- @tapflowio/protocol@0.39.1
+- @tapflowio/agent-core@0.39.1
+
 ## 0.39.0
 
 ### Minor Changes

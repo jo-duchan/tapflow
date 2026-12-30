@@ -1,5 +1,13 @@
 # @tapflowio/android-agent
 
+## 0.39.1
+
+### Patch Changes
+
+- @tapflowio/protocol@0.39.1
+- @tapflowio/agent-core@0.39.1
+- @tapflowio/audiotap-helper@0.3.26
+
 ## 0.39.0
 
 ### Minor Changes
