@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import type { App } from '@/lib/types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -22,9 +23,16 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-function renderCard() {
+function renderCard(apps: App[] = APPS) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } })
-  return render(<QueryClientProvider client={client}><AppsCard apps={APPS} /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={client}><MemoryRouter><AppsCard apps={apps} /></MemoryRouter></QueryClientProvider>,
+  )
+  // The list a refetch brings back, handed over the way Default hands it: a new `apps` prop.
+  const refetched = (next: App[]) => view.rerender(
+    <QueryClientProvider client={client}><MemoryRouter><AppsCard apps={next} /></MemoryRouter></QueryClientProvider>,
+  )
+  return { ...view, refetched }
 }
 
 async function pick(user: ReturnType<typeof userEvent.setup>, appName: string, item: 'Edit' | 'Delete') {
@@ -81,5 +89,29 @@ describe('app menu', () => {
     expect(url).toBe('/api/v1/apps/1')
     expect((init as RequestInit).method).toBe('DELETE')
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Tea' })))
+  })
+
+  it.each(['Cancel', 'Escape'])('puts focus back on the app menu when Delete is dismissed with %s', async (dismiss) => {
+    const user = userEvent.setup()
+    renderCard()
+    await pick(user, 'Coffee', 'Delete')
+    const dialog = await screen.findByRole('alertdialog')
+    if (dismiss === 'Cancel') await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    else await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Coffee' })))
+  })
+
+  it('deleting the only app leaves an empty card whose App Center link takes focus', async () => {
+    const user = userEvent.setup()
+    const { refetched } = renderCard([APPS[0]!])
+    await pick(user, 'Coffee', 'Delete')
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    // The refetch that removes the last app: the menu focus went back to leaves with it.
+    refetched([])
+    expect(screen.getByText('No apps yet.')).toBeInTheDocument()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Go to App Center' })))
   })
 })

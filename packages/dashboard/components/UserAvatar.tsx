@@ -11,7 +11,9 @@ export function UserAvatar({ name, avatarUrl, size = 28 }: Props) {
   const style = { width: size, height: size, borderRadius: '50%', flexShrink: 0 } as const;
 
   if (avatarUrl) {
-    return <img src={avatarUrl} alt={name} style={{ ...style, objectFit: 'cover' }} />;
+    // Decoration, like the initial below: every call site prints the name beside the avatar, and
+    // in the sidebar the account button is already named for the person.
+    return <img src={avatarUrl} alt="" style={{ ...style, objectFit: 'cover' }} />;
   }
 
   const { bg, fg } = avatarColors(name);

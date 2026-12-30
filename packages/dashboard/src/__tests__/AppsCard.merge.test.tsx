@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import type { App } from '@/lib/types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -36,9 +37,9 @@ afterEach(() => vi.restoreAllMocks())
 
 function renderCard(apps = APPS) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } })
-  const view = render(<QueryClientProvider client={client}><AppsCard apps={apps} /></QueryClientProvider>)
+  const view = render(<QueryClientProvider client={client}><MemoryRouter><AppsCard apps={apps} /></MemoryRouter></QueryClientProvider>)
   /** What the apps refetch after a merge does to the card. */
-  const refetched = (next: App[]) => view.rerender(<QueryClientProvider client={client}><AppsCard apps={next} /></QueryClientProvider>)
+  const refetched = (next: App[]) => view.rerender(<QueryClientProvider client={client}><MemoryRouter><AppsCard apps={next} /></MemoryRouter></QueryClientProvider>)
   return { ...view, refetched }
 }
 

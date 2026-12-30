@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import type { App } from '@/lib/types'
 import { getApps, queryKeys } from '@/lib/queries'
 
@@ -64,7 +65,7 @@ function Settings() {
 
 async function renderCard() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } })
-  render(<QueryClientProvider client={client}><Settings /></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><MemoryRouter><Settings /></MemoryRouter></QueryClientProvider>)
   const mode = await screen.findByRole('button', { name: 'Arrange apps' })
   mode.focus()
   fireEvent.click(mode)

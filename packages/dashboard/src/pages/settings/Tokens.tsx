@@ -308,7 +308,7 @@ export function TokenSettings() {
                     ) : <Badge variant="outline">No expiration</Badge>}
                   </TableCell>
                   <TableCell>
-                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label="Revoke token" onClick={(e) => { revokeReturnRef.current = e.currentTarget; setRevokeTarget(t.id) }}>
+                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label={`Revoke token ${t.name}`} onClick={(e) => { revokeReturnRef.current = e.currentTarget; setRevokeTarget(t.id) }}>
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </TableCell>

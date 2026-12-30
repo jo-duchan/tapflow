@@ -300,7 +300,9 @@ export function DefaultSettings() {
       </Card>
 
       {/* Apps — Admin + Developer */}
-      {canEditApps && apps.length > 0 && <AppsCard apps={apps} />}
+      {/* Shown once the list has loaded, empty included: deleting the last app swaps in the
+          card's empty state instead of taking the whole card (and focus) away. */}
+      {canEditApps && appsQuery.data !== undefined && <AppsCard apps={apps} />}
     </div>
   )
 }

@@ -36,6 +36,11 @@ import type { TeamMember } from '@/lib/types'
 
 type Member = TeamMember
 
+/** How a member is named to assistive tech in their row's controls: name and email, or the email alone. */
+function memberLabel(m: Member): string {
+  return m.display_name?.trim() ? `${m.display_name.trim()} (${m.email})` : m.email
+}
+
 const inviteSchema = z.object({
   email: z.string().email('Enter a valid email'),
   role: z.string().min(1, 'Pick a role'),
@@ -372,9 +377,7 @@ export function TeamSettings() {
                     <Select value={m.role} onValueChange={(r) => handleRoleChange(m.id, r)}>
                       <SelectTrigger
                         className="h-7 w-28"
-                        aria-label={m.display_name?.trim()
-                          ? `Role for ${m.display_name.trim()} (${m.email})`
-                          : `Role for ${m.email}`}
+                        aria-label={`Role for ${memberLabel(m)}`}
                       ><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="Admin">Admin</SelectItem>
@@ -389,10 +392,10 @@ export function TeamSettings() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
-                      <Button variant="secondary" size="nav" onClick={(e) => { resetReturnRef.current = e.currentTarget; void handleSendReset(m) }}>
+                      <Button variant="secondary" size="nav" aria-label={`Reset pwd for ${memberLabel(m)}`} onClick={(e) => { resetReturnRef.current = e.currentTarget; void handleSendReset(m) }}>
                         Reset pwd
                       </Button>
-                      <Button variant="destructive" size="nav" onClick={(e) => { removeReturnRef.current = e.currentTarget; setPendingDeleteId(m.id) }}>
+                      <Button variant="destructive" size="nav" aria-label={`Remove ${memberLabel(m)}`} onClick={(e) => { removeReturnRef.current = e.currentTarget; setPendingDeleteId(m.id) }}>
                         Remove
                       </Button>
                     </div>

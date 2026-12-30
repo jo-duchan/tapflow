@@ -32,7 +32,7 @@ function renderTokens({ revokeStatus = 200 } = {}) {
 async function openRevoke() {
   const user = userEvent.setup()
   await screen.findByText('nightly')
-  const trigger = screen.getAllByRole('button', { name: 'Revoke token' })[1]
+  const trigger = screen.getByRole('button', { name: 'Revoke token nightly' })
   trigger.focus()
   await user.keyboard('{Enter}')
   await screen.findByRole('alertdialog')
