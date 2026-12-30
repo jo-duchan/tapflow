@@ -30,6 +30,12 @@ const quoted = windows ? tarballs.map((f) => `"${f}"`) : tarballs
 const npm = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', ...quoted], { cwd: dir, stdio: 'inherit', shell: windows })
 if (npm.status !== 0) fail(`npm install exited with ${npm.status}`)
 
+// The command npm made, which is what a person types.
+const shim = join(dir, 'node_modules', '.bin', windows ? 'tapflow.cmd' : 'tapflow')
+const version = spawnSync(windows ? `"${shim}"` : shim, ['--version'], { cwd: dir, encoding: 'utf8', shell: windows, timeout: 60_000 })
+if (version.status !== 0 || !version.stdout.startsWith('tapflow/')) fail(`tapflow --version exited with ${version.status}\n${version.stdout}${version.stderr}`)
+console.log(`✓ ${version.stdout.trim()}`)
+
 const bin = join(dir, 'node_modules', 'tapflow', 'bin', 'tapflow.js')
 const env = { ...process.env, TAPFLOW_HOME: dir, TAPFLOW_TOKEN: 'none' }
 const freePort = () => new Promise((done) => {
@@ -54,7 +60,7 @@ relay.stderr.on('data', (d) => { said += d })
 // An API answer, so the database opened too. 401: the token above is nobody's.
 let status
 for (const end = Date.now() + 30_000; Date.now() < end && relay.exitCode === null && status === undefined;) {
-  status = await fetch(`http://127.0.0.1:${port}/api/v1/builds`, { headers: { authorization: 'Bearer none' } }).then((r) => r.status, () => undefined)
+  status = await fetch(`http://127.0.0.1:${port}/api/v1/builds`, { headers: { authorization: 'Bearer none' }, signal: AbortSignal.timeout(5_000) }).then((r) => r.status, () => undefined)
   if (status === undefined) await new Promise((r) => setTimeout(r, 250))
 }
 relay.kill()
