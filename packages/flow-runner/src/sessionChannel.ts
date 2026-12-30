@@ -258,7 +258,7 @@ export abstract class SessionChannel {
     if (s.needsReboot) {
       // Deliberately not "the device reset". `_scheduleReconnect` clears the agent's `deviceStates`, so the
       // session's binding is gone — but the simulator stays booted and the app stays on screen, which the
-      // agent keeps `lastBundleIds` outside that map to preserve. Telling a runner the device reset would
+      // agent keeps `AppUnderTest` outside that map to preserve. Telling a runner the device reset would
       // point it at a reinstall it does not need.
       return 'the agent reconnected and cleared its device binding, so this session needs booting again ' +
         '(the app itself is still running)'

@@ -583,7 +583,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /** The relay takes `capture:missed`, said the same way. */
   private relayTakesMissed = false
   /** The app under test per device, as last installed or launched here: the only app whose touches are reported. Kept
-   *  across sessions, as iOS's `lastBundleIds`: a person may open the app from its icon. */
+   *  across sessions, as iOS's `AppUnderTest`: a person may open the app from its icon. */
   private readonly appPackages = new Map<string, string>()
   /** The latest launch begun per device: an older one finishing after it does not name the app under test. */
   private readonly launchSeq = new Map<string, number>()
