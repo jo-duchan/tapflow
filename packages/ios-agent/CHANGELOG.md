@@ -1,5 +1,14 @@
 # @tapflowio/ios-agent
 
+## 0.39.1
+
+### Patch Changes
+
+- bc7f0cc: `npm install -g tapflow` works on Linux and Windows. npm refused it with `EBADPLATFORM`, because the iOS agent that comes with it was marked as macOS only. The GitHub Action failed the same way on a Linux or Windows runner. The iOS agent still runs only on a Mac.
+  - @tapflowio/protocol@0.39.1
+  - @tapflowio/agent-core@0.39.1
+  - @tapflowio/audiotap-helper@0.3.26
+
 ## 0.39.0
 
 ### Minor Changes

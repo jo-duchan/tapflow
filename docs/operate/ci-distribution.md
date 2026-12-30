@@ -14,7 +14,7 @@ A CI job can upload each new build to the relay, where it appears in [App Center
 
 | What | Details |
 |---|---|
-| A runner that reaches the relay | See [below](#how-ci-reaches-the-relay). It needs the `tapflow` CLI, v0.39.0 or later (`npm install -g tapflow`, Node.js 22.14 or later), and `curl` for the optional comment. |
+| A runner that reaches the relay | See [below](#how-ci-reaches-the-relay). It needs the `tapflow` CLI, v0.39.1 or later (`npm install -g tapflow`, Node.js 22.14 or later), and `curl` for the optional comment. |
 | An API-type token | Created in **Settings → Tokens** by an Admin, Developer or QA ([step 1](#_1-generate-a-token)). A token whose owner is a Viewer cannot upload. |
 | An iOS build | A simulator build, as `.app.zip` (the `.app` folder from `xcodebuild -sdk iphonesimulator`, zipped) or a cloud simulator build's `.tar.gz` or `.tgz`. An `.ipa` is refused, because it is built for real devices. |
 | An Android build | An `.apk`. |

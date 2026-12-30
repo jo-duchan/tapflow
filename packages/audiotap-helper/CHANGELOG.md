@@ -1,5 +1,11 @@
 # @tapflowio/audiotap-helper
 
+## 0.3.26
+
+### Patch Changes
+
+- @tapflowio/agent-core@0.39.1
+
 ## 0.3.25
 
 ### Patch Changes
