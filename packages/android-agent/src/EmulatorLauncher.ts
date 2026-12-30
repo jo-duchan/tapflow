@@ -27,6 +27,24 @@ export interface EmulatorLaunchOpts {
 export type EmulatorProbe = { state: 'running'; pid: number } | { state: 'gone' } | { state: 'unknown' }
 
 /**
+ * Build the `pgrep -f` extended regex matching the qemu process for `avdName`.
+ *
+ * The pattern matches the **whole** `-avd` argument. Without the boundaries, `Pixel` matches a
+ * running `-avd Pixel_8` (verified with `pgrep -f`), which for the audio tap meant muting the
+ * wrong emulator and in `stopEmulatorProcess` would mean sending SIGTERM to it. POSIX character
+ * classes rather than `\b`, because `pgrep -f` matches with an extended regex and word boundaries
+ * are not portable there. Metacharacters in the name are escaped so an AVD like "Pixel.7" cannot
+ * alter the pattern.
+ *
+ * `emulator @Name` reaches qemu as `@Name`, with no `-avd` (measured 2026-12-11): without that form
+ * a running emulator started so read as gone, and a Full reset would wipe under it.
+ */
+function emulatorProcessPattern(avdName: string): string {
+  const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`
+}
+
+/**
  * Ask whether a qemu process is holding this AVD, keeping "no" and "cannot tell" apart.
  *
  * The qemu process embeds `-avd <name>` in its command line. `pgrep` reports "no match" by exiting
@@ -37,22 +55,13 @@ export function probeEmulator(avdName: string): EmulatorProbe {
   // `spawnSync` rather than `execFileSync`, which is the same call plus a throw: the two outcomes
   // this has to separate arrive as `status` and `error`, and turning both into one exception only
   // to reconstruct the difference from its properties loses information on the way.
-  //
-  // The pattern matches the **whole** `-avd` argument. Without the boundaries, `Pixel` matches a
-  // running `-avd Pixel_8` (verified with `pgrep -f`), which for the audio tap meant muting the
-  // wrong emulator and here would mean sending SIGTERM to it. POSIX character classes rather than
-  // `\b`, because `pgrep -f` matches with an extended regex and word boundaries are not portable
-  // there. Metacharacters in the name are escaped so an AVD like "Pixel.7" cannot alter the pattern.
   // A NUL cannot travel in an argv, so `spawnSync` **throws** on it instead of reporting through `error`,
   // and every caller reads the result rather than catching. The name comes from a device id a browser
   // sent (`device:shutdown` validates it only as a string), and a throw there answered nothing at all.
   if (avdName.includes('\0')) return { state: 'unknown' }
-  const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const r = spawnSync(
     'pgrep',
-    // `emulator @Name` reaches qemu as `@Name`, with no `-avd` (measured 2026-12-11): without that form a running
-    // emulator started so read as gone, and a Full reset would wipe under it.
-    ['-f', `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`],
+    ['-f', emulatorProcessPattern(avdName)],
     { encoding: 'utf8' },
   )
 
@@ -189,11 +198,10 @@ export class EmulatorLauncher {
 
   private async isEmulatorRunning(avdName: string): Promise<boolean> {
     if (avdName.includes('\0')) return false
-    const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     try {
       const { stdout } = await execFileAsync(
         'pgrep',
-        ['-f', `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`],
+        ['-f', emulatorProcessPattern(avdName)],
         { timeout: 2_000 },
       )
       const pid = parseInt(stdout.trim().split('\n')[0] ?? '', 10)
