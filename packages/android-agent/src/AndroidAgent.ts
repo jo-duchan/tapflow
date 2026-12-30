@@ -54,6 +54,7 @@ import {
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import { execFile } from 'child_process'
+import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { toJpeg } from './screenshotJpeg.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
@@ -557,6 +558,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
  *  lives out here: that check strips comments and matches the body exactly, having watched three earlier
  *  drafts get bypassed by a renamed socket. */
   private sendMsg(msg: AgentControlOutbound): void {
+    // Before the socket is looked at: an action whose reply cannot be sent has ended all the same.
+    if ('requestId' in msg && typeof msg.requestId === 'string') this.actions.answered(msg.requestId)
     if (this.ws?.readyState !== WebSocket.OPEN) return
     this.ws.send(JSON.stringify(msg))
   }
@@ -571,6 +574,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     ws.send(JSON.stringify(msg))
   }
   private deviceStates = new Map<string, DeviceState>()
+  private readonly actions = new ActionClock()
   /** A recorded person's touches, per device (Flow Capture P4): only for a boot the relay marked `observed` and that
    *  keeps observations (`touchObservations`), as iOS. */
   private readonly touchWatches = new Map<string, TouchWatch>()
@@ -3240,6 +3244,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   private handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; payload?: unknown }): void {
+    const acted = this.deviceStates.get(msg.sessionId)
+    if (acted) this.actions.received(acted.deviceId, msg.type, msg.requestId)
     switch (msg.type) {
       case 'device:boot': {
         const { deviceId, resetMode, secureContext, external, runReset, observed, touchObservations } = msg.payload as { deviceId: string; resetMode?: 'app-only' | 'full-erase'; secureContext?: boolean; external?: boolean; runReset?: RunResetRequest; observed?: boolean; touchObservations?: boolean }
@@ -3554,7 +3560,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const sessionId = msg.sessionId
         const payload = msg.payload as { orientation?: 'portrait' | 'landscape'; direction?: 'clockwise' | 'counterclockwise' } | undefined
         const target = payload?.orientation
-        void this.enqueueRotation(state.deviceId, async () => {
+        const turned = this.enqueueRotation(state.deviceId, async () => {
           const live = this.deviceStates.get(sessionId) ?? state
           // **Body mode (gRPC): turn the emulator's body**, a quarter at a time from where it is read to be held —
           // a `direction`, or an older viewer's target, met by either landscape since that viewer stands the picture
@@ -3606,6 +3612,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             .then((changed) => { if (changed && live.booted) this.sendChrome(live) })
             .catch((e: unknown) => { logger.warn(`rotate: could not re-read the screen: ${(e as Error).message}`) })
         })
+        this.actions.track(state.deviceId, turned)
         break
       }
       case 'input:posture': {
@@ -3629,7 +3636,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           break
         }
         state.posturing = true
-        void (async () => {
+        const folded = (async () => {
           let carry: { serial: string; before: 0 | 90 | 180 | 270 | null } | null = null
           try {
             carry = await this.beginPosture(state.deviceId, postureId)
@@ -3643,6 +3650,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         })()
           .catch((e: unknown) => logger.warn(`posture ${postureId}: ${(e as Error).message}`))
           .finally(() => { state.posturing = false })
+        this.actions.track(state.deviceId, folded)
         break
       }
       case 'input:button': {
@@ -4132,7 +4140,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           this.sendMsg({ type: 'ui:tree:error', sessionId, requestId, message: 'No booted device' })
           break
         }
-        this.adb.dumpUiHierarchy(serial)
+        const { deviceId } = state!
+        this.adb.dumpUiHierarchy(serial, undefined, { actedRecently: () => this.actions.recent(deviceId) })
           .then((xml) => this.parseTree(serial, xml))
           .then(({ elements, aspect }) => this.sendMsg({
             type: 'ui:tree:response', sessionId, requestId, elements, ...(aspect !== undefined ? { aspect } : {}),

@@ -123,6 +123,9 @@ export class AdbWrapper {
   private readonly holdWanted = new Set<string>()
   // A hold a dump let go of comes back once dumps have stopped for this long (`dumpUiHierarchy`).
   private readonly reholdTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  // The connection a tree dump left up (`dumpKept`): when to let go of it, and the screen last read on it.
+  private readonly keptTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly keptXml = new Map<string, { xml: string; still: boolean }>()
 
   constructor(
     private readonly runner: AdbRunner = defaultRunner,
@@ -911,12 +914,15 @@ export class AdbWrapper {
    *
    * `uiautomator dump` waits for a second of quiet and fails after ten on a screen that never settles (measured: a
    * running stopwatch, 2 of 2 after 11 s), so every selector step there failed. The tree dump jar reads the same
-   * classes with the wait bounded and not fatal (a running stopwatch: 2.0 s, 4 of 4; a still screen: 1.3 s against
-   * 2.05 s; same XML).
+   * tree with the wait bounded and not fatal (a running stopwatch: 2.0 s, 4 of 4; a still screen: 1.3 s against
+   * 2.05 s), and writes the same XML but for three attributes nothing reads (`Dump.java`).
    * `uiautomator dump` stays the fallback: for a device whose image lacks those classes (remembered), or when the jar
    * cannot be pushed or produced no XML. A dump with no XML is an explicit `PlatformError`, never a silent empty tree.
+   *
+   * `keep`: the caller reads again and again and can say whether the device was just acted on, so its reads may share a
+   * connection (`dumpKept`). Without it, a read connects for itself.
    */
-  async dumpUiHierarchy(serial: string, timeoutSec = 10): Promise<string> {
+  async dumpUiHierarchy(serial: string, timeoutSec = 10, keep?: { actedRecently: () => boolean }): Promise<string> {
     // Before queueing as well: a re-hold due while this dump waits its turn would be queued ahead of it.
     clearTimeout(this.reholdTimers.get(serial))
     this.reholdTimers.delete(serial)
@@ -925,7 +931,9 @@ export class AdbWrapper {
       // served ~340 ms, held ~15–300 ms on Pixel_9_tapflow Android 14), and a held connection stays held. The same XML
       // (TreeDump.answer). Anything it cannot answer goes the one-shot way below, as before.
       const started = this.now()
-      const served = await this.dumpViaServer(serial)
+      const served = keep && !this.holdWanted.has(serial)
+        ? await this.dumpKept(serial, keep.actedRecently)
+        : await this.dumpAlone(serial)
       if (served !== undefined) {
         // A one-shot dump just before this one let the hold go and set a re-hold, which this dump's queueing cleared:
         // set it again, or a recording would stay unheld and its next touch pay the hold (CodeRabbit on #1193).
@@ -943,7 +951,7 @@ export class AdbWrapper {
       // A re-hold due during a long dump would run right after it and take the connection back between two dumps.
       clearTimeout(this.reholdTimers.get(serial))
       this.reholdTimers.delete(serial)
-      if (servers?.isHeld(serial) && jar) await servers.request(serial, jar, 'release')
+      if ((servers?.isHeld(serial) || servers?.isKept(serial)) && jar) await servers.request(serial, jar, 'release')
       try {
         return await this.dumpNow(serial, timeoutSec)
       } finally {
@@ -952,11 +960,78 @@ export class AdbWrapper {
     })
   }
 
-  private async dumpViaServer(serial: string): Promise<string | undefined> {
+  /**
+   * A dump on the connection the last one left up, when that is safe, and on a new one that is left up when it is not.
+   * A new connection counts 300 ms of quiet from its start, so a poll of a still screen cost ~330 ms a read, ~5 ms on
+   * a kept one (measured, Android 9, 14 and 16). That quiet is also what keeps a read from answering mid-change, and
+   * what gives a screen time to show what follows: an error drawn after a result, which the next step checks is not
+   * there. Compose tells UiAutomation nothing, so a kept connection does neither. Hence a new one:
+   * - soon after an action (`ActionClock`): the screen it is about to replace is still up;
+   * - until two reads in a row, the second on a new connection, have answered with the same screen. Each half was
+   *   measured as a false pass: the changed screen answered from the kept read missed an error 50–250 ms after the
+   *   result 98 times of 135 (0 when read again), and trusted from its first answer, one 350–650 ms after it 35 times
+   *   of 48 (10 with every read on a new connection).
+   * So the fast answer is only ever given for a screen that has been still, and one that never is (a stopwatch) is
+   * read as if nothing were kept.
+   */
+  private async dumpKept(serial: string, actedRecently: () => boolean): Promise<string | undefined> {
+    const last = this.keptXml.get(serial)
+    let xml: string | undefined
+    if (last?.still && this.focusedServers?.isKept(serial) && !actedRecently()) {
+      xml = await this.dumpViaServer(serial, 'dump')
+      // Not answered: the one-shot dump's to try, as for any read.
+      if (xml === undefined) { this.forgetKept(serial); return undefined }
+      if (xml !== last.xml) xml = undefined
+    }
+    xml ??= await this.dumpViaServer(serial, 'dump-keep')
+    this.forgetKept(serial)
+    if (xml !== undefined && this.focusedServers?.isKept(serial)) {
+      this.keptXml.set(serial, { xml, still: xml === last?.xml })
+      // Nothing says a flow is over, or was cancelled: the reads stopping does. While it is up, a Views app sees
+      // accessibility on, and no other UiAutomation can connect.
+      const timer = setTimeout(() => { void this.releaseKept(serial, timer).catch(() => {}) }, KEPT_IDLE_MS)
+      timer.unref?.()
+      this.keptTimers.set(serial, timer)
+    }
+    return xml
+  }
+
+  /** A dump that shares nothing: a connection left up by another reader's is let go first, unless it is a recording's. */
+  private async dumpAlone(serial: string): Promise<string | undefined> {
+    const jar = this.uidumpDevicePath
+    if (this.focusedServers?.isKept(serial) && jar) await this.focusedServers.request(serial, jar, 'release')
+    return this.dumpViaServer(serial, 'dump')
+  }
+
+  private forgetKept(serial: string): void {
+    clearTimeout(this.keptTimers.get(serial))
+    this.keptTimers.delete(serial)
+    this.keptXml.delete(serial)
+  }
+
+  /** Before the rotation lock is written: a UiAutomation connection puts back the lock it found when it closes, so one
+   *  left up by a dump would undo what was written meanwhile (`UiAutomationConnection.disconnect`). */
+  private async letGoOfKept(serial: string): Promise<void> {
+    const timer = this.keptTimers.get(serial)
+    if (timer) await this.releaseKept(serial, timer).catch(() => {})
+  }
+
+  private async releaseKept(serial: string, timer: ReturnType<typeof setTimeout>): Promise<void> {
+    await this.inDumpQueue(serial, async () => {
+      // A dump that was queued ahead of this has set its own.
+      if (this.keptTimers.get(serial) !== timer) return
+      this.forgetKept(serial)
+      const jar = this.uidumpDevicePath
+      // Asked only of a server that is up: a request starts one, which nobody wants on a device that has gone.
+      if (this.focusedServers?.isKept(serial) && jar) await this.focusedServers.request(serial, jar, 'release')
+    })
+  }
+
+  private async dumpViaServer(serial: string, op: 'dump' | 'dump-keep'): Promise<string | undefined> {
     if (!this.focusedServers || this.uidumpUnsupported.has(serial)) return undefined
     const jar = await this.pushUidump(serial)
     if (!jar) return undefined
-    const outcome = await this.focusedServers.request(serial, jar, 'dump', String(UIDUMP_IDLE_MS), (UIDUMP_TIMEOUT_SEC + 1) * 1000)
+    const outcome = await this.focusedServers.request(serial, jar, op, String(UIDUMP_IDLE_MS), (UIDUMP_TIMEOUT_SEC + 1) * 1000)
     this.noteStart(serial, outcome)
     if (!outcome.sent || outcome.out === null) return undefined
     const answer = parseJsonLine(outcome.out) as { xml?: unknown; error?: unknown } | null
@@ -1039,6 +1114,10 @@ export class AdbWrapper {
    * Where touches meant for `targets` land (#1125), through the jar's `Focused reach` (`Reach.java`): the node that takes
    * a touch at a point, read from the accessibility tree's windows, drawing order and touch flags. `null` when the jar
    * cannot run here. The targets go as base64 JSON, the way `set` sends its text.
+   *
+   * A point that could not be read is asked again: a screen just coming up is in the tree before its window is in the
+   * list, and a touch sent then was lost (3 of 180, and 0 of 180 asking again; every one resolved on the first ask,
+   * 110–160 ms, measured on Android 14 and 16). Not while a person is recorded: this waits in the queue their hits use.
    */
   async reach(serial: string, targets: ReachTarget[]): Promise<ReachResult[] | null> {
     const execInput = this.runner.execInput?.bind(this.runner)
@@ -1046,9 +1125,13 @@ export class AdbWrapper {
       const jar = await this.pushUidump(serial)
       if (!jar) return null
       const body = JSON.stringify(targets)
+      const started = this.now()
       const served = await this.viaServer(serial, jar, 'reach', body)
       const read = (out: string | null | undefined) => (parseJsonLine(out ?? '') as { results?: ReachResult[] } | null)?.results ?? null
-      if (served !== undefined) return read(served)
+      if (served !== undefined) {
+        const results = read(served)
+        return results && results.length === targets.length ? this.askUnreadAgain(serial, jar, targets, results, started) : results
+      }
       if (!execInput) return null
       const out = await execInput(
         `${Buffer.from(body, 'utf8').toString('base64')}\n`, (UIDUMP_TIMEOUT_SEC + 2) * 1000,
@@ -1057,6 +1140,21 @@ export class AdbWrapper {
       ).catch(() => '')
       return read(out)
     })
+  }
+
+  private async askUnreadAgain(serial: string, jar: string, targets: ReachTarget[], results: ReachResult[], started: number): Promise<ReachResult[]> {
+    const answers = [...results]
+    for (let i = 0; i < REACH_AGAIN_MAX; i++) {
+      const unread = answers.flatMap((r, at) => (r.state === 'unknown' && r.reason === REACH_UNREAD ? [at] : []))
+      if (unread.length === 0 || this.holdWanted.has(serial) || this.now() - started >= REACH_AGAIN_WITHIN_MS) break
+      await this.sleep(REACH_AGAIN_MS)
+      const served = await this.viaServer(serial, jar, 'reach', JSON.stringify(unread.map((at) => targets[at])))
+      const again = (parseJsonLine(served ?? '') as { results?: ReachResult[] } | null)?.results
+      // Not answered: what the first ask said stands.
+      if (!again || again.length !== unread.length) break
+      unread.forEach((at, n) => { answers[at] = again[n]! })
+    }
+    return answers
   }
 
   /**
@@ -1246,6 +1344,7 @@ export class AdbWrapper {
   // ignored on newer Android (API 35+) — the display never rotates, only a rotation-suggestion appears.
   // wm user-rotation locks regardless of auto-rotate and works on API 34 through 37 alike.
   async setRotation(serial: string, rotation: 0 | 1 | 2 | 3): Promise<void> {
+    await this.letGoOfKept(serial)
     await this.runner.exec('-s', serial, 'shell', 'wm', 'user-rotation', 'lock', String(rotation))
   }
 
@@ -1265,6 +1364,7 @@ export class AdbWrapper {
 
   /** Let Android rotate with the device again (`wm user-rotation free`): what an AVD comes with. */
   async freeRotation(serial: string): Promise<void> {
+    await this.letGoOfKept(serial)
     await this.runner.exec('-s', serial, 'shell', 'wm', 'user-rotation', 'free')
   }
 
@@ -1442,6 +1542,15 @@ function requirePackageName(name: string): void {
 
 const FRAMESTATS_TIMEOUT_MS = 3_000
 const REHOLD_AFTER_MS = 3_000
+/** How long a tree dump's connection outlives the last dump on it: longer than a poll's gaps (at most 1.5 s). */
+const KEPT_IDLE_MS = 2_000
+/** What `Reach.java` answers when nothing it lists at the point leads to the element. Its window may not be listed yet, on
+ *  a screen just coming up; or it is drawn outside its parent's bounds, which no second ask changes: that costs one. */
+const REACH_UNREAD = 'no point of it could be read'
+const REACH_AGAIN_MS = 50
+const REACH_AGAIN_MAX = 2
+/** No further ask once the check has taken this long: its callers wait 2 s, and a slow device's one ask can take that. */
+const REACH_AGAIN_WITHIN_MS = 200
 
 export interface FocusedRead {
   identifier?: string

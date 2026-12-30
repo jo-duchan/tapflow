@@ -51,14 +51,22 @@ public final class Focused {
   private static Connection heldConnection;
   private static UiAutomation held;
 
+  /** The held connection is what a tree dump left up (`dump-keep`), not a recording's hold: only dumps read on it. */
+  private static boolean kept;
+
   /**
    * One request on its own UiAutomation connection, connected and released here: the one-shot run and FocusedServer
    * both answer through it (`Connection`, which can connect again in the same process from Android 16), and the
-   * connection is not kept: while one is up, the app under test sees accessibility on.
+   * connection is not kept, but for a recording's `hold` and a dump's `dump-keep`: while one is up, the app under test
+   * sees accessibility on.
    */
   static String handle(String mode, String textLine) {
     if ("hold".equals(mode)) return hold();
     if ("release".equals(mode)) { release(); return "{}"; }
+    if ("dump-keep".equals(mode)) return dumpKeep(textLine);
+    // Anything but a dump connects for itself, as with nothing kept. Asked on a kept connection, where a touch lands
+    // came back sooner and the touch reached a screen not yet taking any: 4 lost of 60, against 0 (measured, Android 16).
+    if (kept && !"dump".equals(mode)) release();
     if (held != null) {
       try {
         // A held connection keeps the node cache across requests, and nothing clears it for a screen Compose changed
@@ -134,7 +142,20 @@ public final class Focused {
    * after. While it is held, Views apps see accessibility on (m1: no frame cost; Compose ignores UiAutomation).
    */
   private static String hold() {
+    // Not a dump's leftover: its windows are off and were never settled, which the next touch's hit would pay.
+    if (kept) release();
     if (held != null) return "{\"held\":true}";
+    return hold(HOLD_TRIES);
+  }
+
+  /** Some connections never get a window to read (Android 9: 6 of 80, measured), and every touch of a recording held on
+   *  one goes unreported. Another connection mostly gets it, so it is opened again; the last is held as it is, since a
+   *  device with no app window (its screen off) has none to list. Three take ~1.6 s of the agent's 2 s when the app
+   *  answers. One too busy to is asked for its root here, and can outlast that: the server is then restarted, as it is
+   *  for a hit such an app does not answer either. */
+  private static final int HOLD_TRIES = 3;
+
+  private static String hold(int tries) {
     Connection connection = null;
     try {
       connection = Connection.open();
@@ -147,7 +168,11 @@ public final class Focused {
         return "{\"error\":\"cache cannot be cleared\"}";
       }
       // Paid here rather than by the next touch's hit: the window list fills over a few reads after connecting (Hit).
-      settleWindows(automation);
+      if (!settleWindows(automation) && tries > 1) {
+        connection.close();
+        Thread.sleep(100);
+        return hold(tries - 1);
+      }
       heldConnection = connection;
       held = automation;
       return "{\"held\":true}";
@@ -191,19 +216,21 @@ public final class Focused {
     }
   }
 
-  /** Until the window list holds an app window and has not changed for 120 ms, at most 400 ms. */
-  private static void settleWindows(UiAutomation automation) throws InterruptedException {
+  /** Until the window list holds an app window that can be read and has not changed for 120 ms, at most 400 ms. `false` when it held none. */
+  private static boolean settleWindows(UiAutomation automation) throws InterruptedException {
     long end = System.nanoTime() + 400_000_000L;
     int seen = -1;
     long since = System.nanoTime();
     while (System.nanoTime() < end) {
       java.util.List<AccessibilityWindowInfo> windows = automation.getWindows();
       boolean app = false;
-      for (AccessibilityWindowInfo w : windows) app |= w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION;
+      // Listed is not enough: a window can stay without a root to read for as long as the connection lasts (Android 9).
+      for (AccessibilityWindowInfo w : windows) app = app || (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && w.getRoot() != null);
       if (!app || windows.size() != seen) { seen = app ? windows.size() : -1; since = System.nanoTime(); }
-      else if (System.nanoTime() - since >= 120_000_000L) return;
+      else if (System.nanoTime() - since >= 120_000_000L) return true;
       Thread.sleep(10);
     }
+    return seen != -1;
   }
 
   private static void release() {
@@ -211,6 +238,31 @@ public final class Focused {
     heldConnection.close();
     heldConnection = null;
     held = null;
+    kept = false;
+  }
+
+  /**
+   * A tree dump on a new connection, exactly as `dump` with nothing held, that leaves the connection up for the dumps
+   * after it: they skip the 300 ms of quiet every new connection counts from its start. When a dump may use it is the
+   * agent's to say (`AdbWrapper.dumpUiHierarchy`). `"kept":true` when it stayed up: not when the dump failed, nor when
+   * its node cache cannot be cleared, which would answer with the screen before.
+   */
+  private static String dumpKeep(String textLine) {
+    release();
+    try {
+      heldConnection = Connection.open();
+      held = heldConnection.automation;
+      String answer = answer("dump", textLine, held);
+      if (answer.startsWith("{\"xml\"") && clearCache(held)) {
+        kept = true;
+        return "{\"kept\":true," + answer.substring(1);
+      }
+      release();
+      return answer;
+    } catch (Exception e) {
+      release();
+      return "{\"error\":" + str(String.valueOf(e instanceof InvocationTargetException ? e.getCause() : e)) + "}";
+    }
   }
 
   private static AccessibilityNodeInfo focusedField(AccessibilityNodeInfo node) {
