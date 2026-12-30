@@ -181,7 +181,7 @@ describe('EmulatorLauncher.launch', () => {
 
       const pendingB = launcher.findSerial('B', 30_000)
       const pendingA = launcher.findSerial('A', 30_000)
-      const assertA = expect(pendingA).rejects.toThrow(/AVD "A" exited \(1\): A failed/)
+      const assertA = expect(pendingA).rejects.toThrow(/AVD "A" exited \(1\): ERROR \| A failed/)
       const assertB = expect(pendingB).resolves.toBe('emulator-5556')
       await vi.runAllTimersAsync()
       await assertA
