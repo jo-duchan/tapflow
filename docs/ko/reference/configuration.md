@@ -85,6 +85,13 @@ description: "릴레이와 명령, 에이전트가 읽는 tapflow.config.json �
 | `TAPFLOW_ACME_STAGING` | — | 비어 있음 | `1`로 설정하면 Let's Encrypt 스테이징 환경에서 인증서를 발급합니다. 테스트용이며 브라우저는 발급된 인증서를 신뢰하지 않습니다. |
 | `TAPFLOW_ADMIN_EMAIL`, `TAPFLOW_ADMIN_PASSWORD` | — | 비어 있음 | Docker 이미지의 릴레이가 시작할 때 생성하는 첫 Admin 계정입니다. [Docker 컨테이너에서 첫 Admin 계정 만들기](#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요. |
 | `TAPFLOW_TUNNEL_TOKEN` | — | 비어 있음 | rathole 터널을 인증하는 공유 시크릿입니다. 값이 없으면 `rathole` 터널은 시작하지 않으며 릴레이는 경고를 남기고 터널 없이 실행합니다. |
+| `TAPFLOW_OIDC_ISSUER` | - | 비어 있음 | OIDC 제공자의 issuer URL입니다. 예: `https://accounts.google.com`. 아래 세 변수와 함께 설정하면 SSO가 켜집니다. [OIDC 싱글 사인온](#oidc-single-sign-on)을 참고하세요. |
+| `TAPFLOW_OIDC_CLIENT_ID` | - | 비어 있음 | 제공자에 등록한 클라이언트 ID입니다. |
+| `TAPFLOW_OIDC_CLIENT_SECRET` | - | 비어 있음 | 제공자에 등록한 클라이언트 시크릿입니다. 데이터 디렉터리의 `.env`나 서비스 환경에 두세요. |
+| `TAPFLOW_OIDC_REDIRECT_URI` | - | 비어 있음 | 제공자에 등록한 리디렉션 URI 그대로입니다. `/api/v1/auth/oidc/callback`으로 끝나야 합니다. |
+| `TAPFLOW_OIDC_PROVIDER_NAME` | - | `SSO` | 로그인 버튼에 표시되는 이름입니다. |
+| `TAPFLOW_OIDC_DEFAULT_ROLE` | - | `Viewer` | 새 SSO 계정이 시작하는 역할입니다. `Viewer`, `QA`, `Developer` 중 하나입니다. |
+| `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` | - | 비어 있음 | SSO 로그인을 허용할 이메일 도메인을 쉼표로 구분한 목록입니다. 예: `example.com,corp.example.com`. 비어 있으면 제공자가 확인한 모든 도메인을 허용합니다. |
 | `SMTP_HOST` | `smtp.host` | 비어 있음 | SMTP 호스트입니다. |
 | `SMTP_PORT` | `smtp.port` | `587` | SMTP 포트입니다. |
 | `SMTP_SECURE` | `smtp.secure` | `false` | `true`이면 처음부터 TLS로 연결합니다(보통 465 포트). `false`여도 서버가 STARTTLS를 제공하면 TLS로 전환합니다. 비어 있지 않은 다른 값은 `false`로 처리합니다. 빈 값이면 `smtp.secure`를 그대로 씁니다. |
@@ -139,6 +146,44 @@ Docker 이미지의 릴레이는 시작할 때 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW
 <a id="릴레이의-env에-두는-경우"></a>
 
 Compose 파일이나 릴레이 자체 `.env`에서 변수를 전달하는 방법은 [릴레이 시작](/ko/operate/docker#start-the-relay)과 [비밀번호를 릴레이의 .env에 두기](/ko/operate/docker#admin-password-env)를 참고하세요.
+
+## OIDC 싱글 사인온 {#oidc-single-sign-on}
+
+Admin은 팀이 tapflow 비밀번호 대신 OpenID Connect 제공자(Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik 등)로 로그인하게 할 수 있습니다. 비밀번호 로그인은 그대로 남고, SSO 로그인도 비밀번호 로그인과 같은 세션으로 끝납니다.
+
+먼저 `/setup`이나 `tapflow admin init`으로 첫 Admin 계정을 만드세요. SSO는 첫 계정을 만들지 않으므로, 소유자가 생기기 전에 제공자를 통해 새 설치를 차지할 수 없습니다.
+
+켜는 방법:
+
+1. 제공자에 웹 애플리케이션(confidential client)을 등록합니다.
+2. 리디렉션 URI를 정확히 등록합니다. 예: `https://tapflow.example.com/api/v1/auth/oidc/callback`. 팀이 tapflow를 여는 주소를 쓰세요. 릴레이는 요청에서 이 주소를 추측하지 않으므로, 제공자에 등록한 값과 글자 하나까지 같아야 합니다.
+3. `openid`, `email`, `profile` 스코프를 허용합니다. 제공자는 확인된 이메일 주소를 돌려줘야 합니다. ID 토큰이나 userinfo 엔드포인트에서 `email` 클레임과 true인 `email_verified`가 필요합니다.
+4. 데이터 디렉터리의 `.env`나 서비스 환경에 변수를 설정하고 릴레이를 다시 시작합니다:
+
+```bash
+TAPFLOW_OIDC_ISSUER=https://accounts.google.com
+TAPFLOW_OIDC_CLIENT_ID=your-client-id
+TAPFLOW_OIDC_CLIENT_SECRET=your-client-secret
+TAPFLOW_OIDC_REDIRECT_URI=https://tapflow.example.com/api/v1/auth/oidc/callback
+TAPFLOW_OIDC_PROVIDER_NAME=Google
+TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS=example.com
+```
+
+issuer는 제공자의 기본 URL로, 릴레이가 그 아래의 `/.well-known/openid-configuration` 문서를 읽습니다. 자주 쓰는 값은 Google의 `https://accounts.google.com`, Microsoft Entra ID의 `https://login.microsoftonline.com/<tenant-id>/v2.0`, Okta의 `https://<your-domain>.okta.com`, Keycloak의 `https://<host>/realms/<realm>`입니다. 필수 변수 네 개를 모두 설정해야 하며, 하나라도 없으면 SSO는 꺼진 상태로 남고 릴레이가 빠진 변수를 로그에 남깁니다. issuer와 리디렉션 URI는 https여야 합니다. 로컬 테스트용 제공자는 루프백에서 http도 됩니다.
+
+계정을 맞추는 방식:
+
+- 확인된 이메일이 기존 tapflow 계정과 같으면 그 계정으로 로그인합니다. 역할과 비밀번호는 바뀌지 않고, 제공자 신원이 그 계정에 연결됩니다.
+- 계정이 없으면 새로 만듭니다. 역할은 `TAPFLOW_OIDC_DEFAULT_ROLE` 값(`QA`나 `Developer`를 고르지 않으면 `Viewer`)이고 비밀번호는 없습니다. Admin은 나중에 팀 페이지에서 역할을 바꿀 수 있습니다. `Admin`은 기본값으로 허용되지 않습니다.
+- 첫 로그인 뒤에는 제공자 신원(issuer와 subject)이 로그인 기준이므로, 제공자에서 이메일을 바꿔도 같은 계정으로 들어갑니다.
+- 제공자가 확인하지 않은 이메일은 거부합니다. 확인되지 않은 주소로 계정을 맞추면, 제공자에 그 주소를 등록한 사람이 계정을 가져갈 수 있기 때문입니다.
+- `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS`를 설정하면 그 도메인만 로그인할 수 있습니다. Google처럼 누구나 확인된 주소를 가질 수 있는 공개 제공자에서는 꼭 설정하세요. 설정하지 않으면 확인된 주소라면 누구나 `Viewer` 계정을 만들 수 있습니다. 단일 Entra ID 테넌트나 비공개 Keycloak realm처럼 조직 안으로 제한된 제공자는 이미 로그인할 수 있는 사람을 제한합니다.
+
+보안 참고:
+
+- 흐름은 PKCE(S256)를 쓰는 authorization code 방식이며, state 값은 쿠키로 브라우저에 묶이고 nonce는 ID 토큰과 대조합니다. ID 토큰은 제공자가 공개한 키로 검증하고 issuer, audience, 만료를 확인합니다.
+- 클라이언트 시크릿은 `JWT_SECRET`과 같은 릴레이 시크릿입니다. `tapflow.config.json`이 아니라 `.env`나 서비스 환경에 두고, 새어 나가면 제공자에서 교체하세요.
+- 멤버를 제거하면 연결된 제공자 신원도 계정과 함께 사라집니다. 제공자에서 사람을 비활성화하면 새 SSO 로그인은 막히지만, 이미 가진 세션은 만료되거나 Admin이 멤버를 제거할 때까지 남습니다. 비밀번호 로그인과 같습니다.
 
 ## 스트리밍 조정(에이전트) {#스트리밍-튜닝-에이전트}
 

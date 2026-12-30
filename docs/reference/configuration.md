@@ -85,6 +85,13 @@ Byte sizes in these tables are binary: 1 MB is 1,048,576 bytes, and 1 GB is 1,02
 | `TAPFLOW_ACME_STAGING` | — | empty | `1` issues from the Let's Encrypt staging environment. For testing; browsers do not trust the certificate it produces. |
 | `TAPFLOW_ADMIN_EMAIL`, `TAPFLOW_ADMIN_PASSWORD` | — | empty | The first Admin account, created by the Docker image's relay as it starts. See [Create the first Admin account in a Docker container](#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email). |
 | `TAPFLOW_TUNNEL_TOKEN` | — | empty | Shared secret that authenticates the rathole tunnel. Without it, a `rathole` tunnel does not start, and the relay warns and runs without one. |
+| `TAPFLOW_OIDC_ISSUER` | - | empty | Issuer URL of the OIDC provider, for example `https://accounts.google.com`. Set it with the three variables below to turn on SSO. See [OIDC single sign-on](#oidc-single-sign-on). |
+| `TAPFLOW_OIDC_CLIENT_ID` | - | empty | Client ID registered with the provider. |
+| `TAPFLOW_OIDC_CLIENT_SECRET` | - | empty | Client secret registered with the provider. Keep it in the data directory's `.env` or the service environment. |
+| `TAPFLOW_OIDC_REDIRECT_URI` | - | empty | The exact redirect URI registered with the provider. It must end in `/api/v1/auth/oidc/callback`. |
+| `TAPFLOW_OIDC_PROVIDER_NAME` | - | `SSO` | Label on the login button: "Continue with" followed by this name. |
+| `TAPFLOW_OIDC_DEFAULT_ROLE` | - | `Viewer` | Role a new SSO account starts with: `Viewer`, `QA` or `Developer`. |
+| `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` | - | empty | Comma-separated email domains allowed to sign in with SSO, for example `example.com,corp.example.com`. Empty allows every domain the provider verifies. |
 | `SMTP_HOST` | `smtp.host` | empty | SMTP host |
 | `SMTP_PORT` | `smtp.port` | `587` | SMTP port |
 | `SMTP_SECURE` | `smtp.secure` | `false` | `true` connects with TLS from the start (usually port 465). With `false`, the connection still switches to TLS with STARTTLS when the server offers it. Any other non-empty value is `false`; an empty value leaves `smtp.secure` in effect. |
@@ -138,6 +145,44 @@ The Docker image's relay creates the first Admin account from `TAPFLOW_ADMIN_EMA
 <a id="in-the-relay-s-own-env"></a>
 
 How to pass them, in the Compose file or in the relay's own `.env`, is in [Deploy with Docker](/operate/docker#start-the-relay) and [Keep the password in the relay's own .env](/operate/docker#admin-password-env).
+
+## OIDC single sign-on {#oidc-single-sign-on}
+
+An Admin can let the team sign in with an OpenID Connect provider (Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik, and similar) instead of a tapflow password. Password sign-in stays available either way, and an SSO sign-in ends in the same session as a password sign-in.
+
+Create the first Admin account first, with `/setup` or `tapflow admin init`. SSO never creates the first account, so a new install cannot be claimed through the provider before its owner exists.
+
+To turn it on:
+
+1. Register a web application (a confidential client) with your provider.
+2. Register the redirect URI exactly, for example `https://tapflow.example.com/api/v1/auth/oidc/callback`. Use the address your team opens tapflow at. The relay never guesses this address from a request, so it has to match what the provider has, character for character.
+3. Allow the `openid`, `email` and `profile` scopes. The provider must return a verified email address: the `email` claim with `email_verified` set to true, in the ID token or from the userinfo endpoint.
+4. Set the variables, in the data directory's `.env` or the service environment, and restart the relay:
+
+```bash
+TAPFLOW_OIDC_ISSUER=https://accounts.google.com
+TAPFLOW_OIDC_CLIENT_ID=your-client-id
+TAPFLOW_OIDC_CLIENT_SECRET=your-client-secret
+TAPFLOW_OIDC_REDIRECT_URI=https://tapflow.example.com/api/v1/auth/oidc/callback
+TAPFLOW_OIDC_PROVIDER_NAME=Google
+TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS=example.com
+```
+
+The issuer is the provider's base URL, the one whose `/.well-known/openid-configuration` document the relay reads. Common values: `https://accounts.google.com` for Google, `https://login.microsoftonline.com/<tenant-id>/v2.0` for Microsoft Entra ID, `https://<your-domain>.okta.com` for Okta, and `https://<host>/realms/<realm>` for Keycloak. All four required variables must be set, or SSO stays off and the relay logs which ones are missing. Issuer and redirect URI must be https, except on loopback for a local test provider.
+
+How accounts are matched:
+
+- A person whose verified email matches an existing tapflow account signs in to that account. Its role and password do not change, and the provider identity is linked to it.
+- A person with no account gets one, with the role in `TAPFLOW_OIDC_DEFAULT_ROLE` (`Viewer` unless you choose `QA` or `Developer`) and no password. An Admin can change the role afterwards on the Team page. `Admin` is not an allowed default.
+- After the first sign-in, the provider identity (issuer and subject) is what signs the person in, so an email change at the provider keeps landing on the same account.
+- An email the provider has not verified is refused. Matching an account on an unverified address would let whoever registers that address at the provider take the account over.
+- With `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` set, only those domains may sign in. Set it when the provider is a public one such as Google, where anyone can hold a verified address: without it, any verified address can create a `Viewer` account. A provider restricted to your own organization, such as a single Entra ID tenant or a private Keycloak realm, already limits who can sign in.
+
+Security notes:
+
+- The flow is the authorization code flow with PKCE (S256), a state value bound to the browser by a cookie, and a nonce checked against the ID token. ID tokens are verified against the provider's published keys, with issuer, audience and expiry checked.
+- The client secret is a relay secret like `JWT_SECRET`: keep it in `.env` or the service environment, never in `tapflow.config.json`, and rotate it at the provider if it leaks.
+- Removing a member removes their linked provider identity with the account. Disabling a person at the provider stops new SSO sign-ins, but a session they already hold lasts until it expires or an Admin removes the member, the same as with password sign-in.
 
 ## Streaming tuning (agent)
 

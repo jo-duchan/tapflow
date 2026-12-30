@@ -9,6 +9,7 @@ import { config } from '../lib/config.js'
 import { resolveRequestClient } from '../lib/clientAddress.js'
 import { isLoopbackAddressed } from '../lib/csrf.js'
 import { createRateLimiter, type RateLimiter } from '../middleware/rateLimit.js'
+import { currentOidcConfig } from '../lib/oidc.js'
 
 // 로그인 무차별 대입 방어: IP+계정 단위로 실패를 세고 지수 백오프로 잠근다.
 const loginLimiter = createRateLimiter()
@@ -127,7 +128,14 @@ function mayInitialize(req: http.IncomingMessage, trustedProxies: string[]): boo
 // submit to a 403. It is advice to the page, not the gate: `handleInit` still refuses on its own.
 export function handleAuthStatus(req: http.IncomingMessage, res: http.ServerResponse, trustedProxies: string[] = config.local.trustedProxies): void {
   const initialized = isInitialized()
-  json(res, 200, { initialized, canInitialize: !initialized && mayInitialize(req, trustedProxies) })
+  // The login page offers the SSO button only when a provider is configured. The provider
+  // name is the Admin's own label for the button; nothing else about the config is public.
+  const oidc = currentOidcConfig()
+  json(res, 200, {
+    initialized,
+    canInitialize: !initialized && mayInitialize(req, trustedProxies),
+    oidc: { enabled: oidc !== null, providerName: oidc?.providerName ?? null },
+  })
 }
 
 export async function handleInit(req: http.IncomingMessage, res: http.ServerResponse, trustedProxies: string[] = config.local.trustedProxies): Promise<void> {

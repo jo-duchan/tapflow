@@ -58,6 +58,31 @@ describe('Login', () => {
     expect(screen.queryByText('setup page')).toBeNull()
   })
 
+  it('offers the SSO button only when the relay reports a provider', async () => {
+    fetchMock.mockResolvedValue(json({
+      initialized: true,
+      oidc: { enabled: true, providerName: 'Example SSO' },
+    }))
+    renderAt('/login', '/login', <Login />)
+    const link = await screen.findByRole('link', { name: 'Continue with Example SSO' })
+    expect(link).toHaveAttribute('href', '/api/v1/auth/oidc/login')
+    expect(screen.getByLabelText('Password')).toBeInTheDocument()
+  })
+
+  it('shows no SSO button when the relay has no provider', async () => {
+    fetchMock.mockResolvedValue(json({ initialized: true, oidc: { enabled: false, providerName: null } }))
+    renderAt('/login', '/login', <Login />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/status'))
+    await settle()
+    expect(screen.queryByRole('link', { name: /continue with/i })).toBeNull()
+  })
+
+  it('explains a failed SSO sign-in the callback sent back', async () => {
+    fetchMock.mockResolvedValue(json({ initialized: true, oidc: { enabled: true, providerName: 'SSO' } }))
+    renderAt('/login?error=oidc', '/login', <Login />)
+    expect(await screen.findByText(/SSO sign-in failed/)).toBeInTheDocument()
+  })
+
   it('stays on the form when the status check fails', async () => {
     fetchMock.mockRejectedValue(new TypeError('network down'))
     renderAt('/login', '/login', <Login />)

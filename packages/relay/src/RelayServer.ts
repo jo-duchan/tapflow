@@ -38,6 +38,7 @@ import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRu
 import { createTrailingRequester, systemTimerScheduler, type TrailingRequester } from './lib/trailingRequester.js'
 import { getDb } from './db.js'
 import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
+import { handleOidcLogin, handleOidcCallback } from './api/oidc.js'
 import { handleVerify, handleAccept } from './api/invitations.js'
 import { createLogger, hasCapability } from '@tapflowio/agent-core'
 import { acquireLoopStallWatch } from '@tapflowio/agent-core/utils'
@@ -710,6 +711,8 @@ export class RelayServer {
     this.router.post('/api/v1/auth/init', (req, res) => handleInit(req, res, this.options.trustedProxies ?? []))
     this.router.get('/api/v1/auth/me', handleMe)
     this.router.post('/api/v1/auth/login', (req, res) => handleLogin(req, res, this.options.trustedProxies ?? []))
+    this.router.get('/api/v1/auth/oidc/login', (req, res) => handleOidcLogin(req, res))
+    this.router.get('/api/v1/auth/oidc/callback', (req, res) => handleOidcCallback(req, res))
     this.router.post('/api/v1/auth/logout', handleLogout)
     this.router.post('/api/v1/auth/change-password', (req, res) => handleChangePassword(req, res, this.onAuthChanged))
     this.router.get('/api/v1/auth/reset-password/verify', handleVerifyReset)

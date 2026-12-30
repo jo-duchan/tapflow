@@ -40,7 +40,12 @@ export const queryKeys = {
  * Whether the relay has an admin yet, and whether this browser may create one (only the relay host can).
  * Throws when it cannot be asked — a failure is not "no".
  */
-export interface AuthStatus { initialized: boolean; canInitialize?: boolean }
+export interface AuthStatus {
+  initialized: boolean
+  canInitialize?: boolean
+  /** OIDC SSO, when the relay has a provider configured. Absent from a relay that predates it. */
+  oidc?: { enabled: boolean; providerName: string | null }
+}
 export async function getAuthStatus(): Promise<AuthStatus> {
   const res = await fetch('/api/v1/auth/status')
   if (!res.ok) throw new Error(`GET /api/v1/auth/status failed with ${res.status}`)

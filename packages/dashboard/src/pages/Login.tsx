@@ -22,7 +22,9 @@ type FormData = z.infer<typeof schema>
 
 export function Login() {
   const navigate = useNavigate()
-  const from = (useLocation().state as { from?: Location } | null)?.from
+  const route = useLocation()
+  const from = (route.state as { from?: Location } | null)?.from
+  const ssoFailed = new URLSearchParams(route.search).get('error') === 'oidc'
   const { resolvedTheme } = useTheme()
   const defaultLogo = resolvedTheme === 'dark' ? '/logo-dark.svg' : '/logo.svg'
 
@@ -64,7 +66,7 @@ export function Login() {
           <CardTitle className="text-2xl tracking-display-md">Welcome back</CardTitle>
           <CardDescription>Sign in to your team workspace</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-4">
           <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
             <div className="grid gap-2">
               <Label htmlFor="email">Email</Label>
@@ -99,6 +101,27 @@ export function Login() {
             </Button>
             <FormErrorCount errors={errors} submitCount={submitCount} />
           </form>
+          {ssoFailed && (
+            <FieldError
+              assertive
+              id="sso-error"
+              message="SSO sign-in failed. Please try again, or sign in with your password."
+            />
+          )}
+          {status.data?.oidc?.enabled && (
+            <>
+              <div className="flex items-center gap-3" aria-hidden="true">
+                <span className="h-px flex-1 bg-border" />
+                <span className="text-xs text-muted-foreground">or</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
+              <Button asChild variant="outline" size="lg" className="w-full">
+                <a href="/api/v1/auth/oidc/login">
+                  Continue with {status.data.oidc.providerName ?? 'SSO'}
+                </a>
+              </Button>
+            </>
+          )}
         </CardContent>
         </Card>
       </div>
