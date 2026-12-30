@@ -2191,9 +2191,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // The teardown below is a copy of that method's, and the copy is older than the network rule —
     // so a device shut down from the dashboard while offline kept its udid in the host filter for
     // the rest of the Mac's uptime, and its next boot came up with traffic dead and nothing on
-    // screen saying why. The two bodies have already diverged in another respect (this one does not
-    // stop the audio tap), which is why this is a call rather than a merge: unifying them changes
-    // audio teardown on a path nobody asked about.
+    // screen saying why. The audio stop below was missing from the copy the same way. Calls rather
+    // than a merge: a shutdown forgets more about the device than a session's cleanup does.
     this.forgetInsert(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a shut-down device:', (e as Error).message)
@@ -2201,6 +2200,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
     state.streamReader = null
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
+    // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
+    this.stopAudioCapture(state)
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
