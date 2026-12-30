@@ -13,9 +13,9 @@ export type CaptureRunnersReader = Pick<XCUITreeReader, 'recycle'>
  *
  * **It outlives a relay reconnect and a shutdown, and has no `forget`.** The runner goes on across a reconnect, so a
  * mark dropped there would leave it reading nothing after the next reinstall. After a shutdown a cold boot decides
- * afresh (`markBooted`). A replacement asked for before that finds no runner and starts none, except where the shutdown
- * cancelled a runner's launch that has not ended yet: `XCUITreeReader.recycle` still counts that one. What the agent
- * does to the device while observing (app accessibility, the touch watch) is not here: a reconnect ends it.
+ * afresh (`markBooted`), and a replacement asked for before that finds no runner and starts none
+ * (`XCUITreeReader.recycle`). What the agent does to the device while observing (app accessibility, the touch watch) is
+ * not here: a reconnect ends it.
  */
 export class CaptureRunners {
   // Devices observed now (record-time observation on, by a boot or by `capture:observe`), and those whose observation has
