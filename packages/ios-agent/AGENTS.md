@@ -128,7 +128,7 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
 - **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
   does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
   it armed and prepared at this boot and the pid its launch returned wrote `started.<pid>` naming the bundle from the
-  observer's constructor (`insertHooked`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
+  observer's constructor (`InAppReader.launchedPid`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
   it when its main thread is free. The pid file, not the launch alone: a launch with no arguments only brings forward a
   process already running, and one started before the app was named (opened from the home screen) has no observer,
   so it would wait out the insert and fail where the paste worked (CodeRabbit, #1452). An app launched before the arm, or on a device shut down and booted again outside tapflow (the
@@ -689,7 +689,7 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
 ### The UI tree from inside the app (#1505)
 
 `ui:tree:request` is answered by the app observer first: `tfo_tree` (`app-observer.m`) takes the snapshot XCUITest's
-own tree comes from, `observerTree.ts` turns it into the runner's elements, and `IOSAgent.readTreeInApp` decides whether
+own tree comes from, `observerTree.ts` turns it into the runner's elements, and `InAppReader.readTree` decides whether
 to use it. The runner takes 0.2–0.7 s a read (Ice Cubes 718 ms) and, attached, slows the app (above); the observer
 answers in 4–40 ms on the samples and 84–101 ms on Ice Cubes, the first read after a launch up to 240 ms (iOS 26.5 and
 27.0). **The rule is that the two trees are identical, element for element, or the runner reads.** No client can tell
@@ -726,7 +726,7 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   adds the runner's read. Ice Cubes on a MacBook answers 2.0-2.6 s after it is asked; giving up at 1.5 s gave the first tree
   3.7 s after the launch instead of 2.4 s. A process without the file (Rosetta) has the usual 1.5 s, and one that crashed or was sent
   away meanwhile is found by a check each second.
-- **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
+- **An app that let a tree request pass in silence is not asked by a read again until it answers** (`InAppReader.treeSilent`):
   silence costs a read the observer's deadline (1.5 s, longer for the first after a launch). Meanwhile its trees are the runner's, and one request is left for
   it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
   thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
