@@ -59,8 +59,8 @@
     "acme-client": "^5.4.0",
     "busboy": "^1.6.0",
     "jsonwebtoken": "^9.0.3",
-    "nodemailer": "^10.6.7",
-    "ws": "^8.23.3",
+    "nodemailer": "^10.6.11",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
