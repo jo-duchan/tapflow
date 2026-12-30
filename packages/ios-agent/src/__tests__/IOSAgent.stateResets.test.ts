@@ -180,6 +180,7 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
       integratedPanelCounts: vi.fn(async (types: string[]) => new Map(types.map((t) => [t, 1]))),
       boot: vi.fn(async (id: string) => status(id, 'booted')),
       shutdown: vi.fn(async (id: string) => status(id, 'shutdown')),
+      erase: vi.fn(async () => undefined),
       waitUntilBooted: vi.fn(async (id: string) => ({ ...devices.find((d) => d.id === id)!, status: 'booted' })),
       launchApp: vi.fn(async () => PID),
       getAppExecutablePath: vi.fn(async () => '/sim/Example.app/Example'),
@@ -188,6 +189,7 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
       resetKeyboardLanguage: vi.fn(async () => undefined),
       setKeyboardLanguage: vi.fn(async () => true),
       hideSoftwareKeyboard: vi.fn(async () => undefined),
+      showSoftwareKeyboard: vi.fn(async () => undefined),
       setPasteboard: vi.fn(async (_id: string, text: string) => { pasteboard = text }),
       getPasteboard: vi.fn(async () => pasteboard),
       setSimulatorEnv: vi.fn(async () => undefined),
@@ -708,6 +710,60 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
     expect((await ask(A, 'app:launch', { bundleId: 'com.example.other' })).type).toBe('app:launch-done')
     await tree(A)
     expect(spy.tree).toHaveBeenLastCalledWith(A, 'com.example.other', PID)
+  })
+
+  // A simulator left with it shown comes up with it hidden (iOS 26.5, once it has ever been hidden). Remembered as
+  // shown, the first press asked for it to be hidden and nothing happened.
+  describe('the soft keyboard, shown', () => {
+    const press = async (): Promise<unknown> => {
+      const before = relay.said.length
+      relay.send({ type: 'input:keyboard:toggle', sessionId: relay.session(A) })
+      const answer = () => relay.said.slice(before).find((m) => m.type === 'keyboard:toggled')
+      await vi.waitFor(() => expect(answer()).toBeDefined(), WAIT)
+      return answer()!['payload']
+    }
+    const shown = async () => { await connect(); await boot(A); expect(await press()).toEqual({ visible: true }) }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['a shutdown and a boot', () => shutdown(A)],
+      ['a shutdown and a boot outside tapflow', async () => { await shutdown(A); status(A, 'booted') }],
+      ['a quit and a boot outside tapflow', async () => { await quitOutside(A); status(A, 'booted') }],
+      // Nothing told the agent it went down.
+      ['a shutdown the agent did not see', async () => { status(A, 'shutdown') }],
+    ])('is shown by the first press after %s', async (_, goDown) => {
+      await shown()
+      await goDown()
+      await boot(A)
+      expect(await press()).toEqual({ visible: true })
+    })
+
+    describe.each<[string, Record<string, unknown>]>([
+      ['a restart onto another service tier', { serviceTier: { name: 'slim', keep: [] } }],
+      ['a Full reset', { resetMode: 'full-erase' }],
+    ])('%s', (_, how) => {
+      it('leaves it to be shown by the first press', async () => {
+        await shown()
+        await boot(A, how)
+        expect(await press()).toEqual({ visible: true })
+      })
+
+      it('leaves it to be hidden by the next press when the shutdown failed: the device stayed up', async () => {
+        await shown()
+        vi.mocked(simctl.shutdown).mockRejectedValueOnce(new Error('device busy'))
+        expect((await ask(A, 'device:boot', { deviceId: A, ...how })).type).toBe('device:boot-error')
+        expect(await press()).toEqual({ visible: false })
+      })
+    })
+
+    it('is hidden by the next press when the device stayed up: a boot of a running device, a shutdown that failed', async () => {
+      await shown()
+      await boot(A)
+      expect(await press()).toEqual({ visible: false })
+      expect(await press()).toEqual({ visible: true })
+      vi.mocked(simctl.shutdown).mockRejectedValueOnce(new Error('device busy'))
+      expect((await shutdown(A)).type).toBe('device:shutdown-error')
+      expect(await press()).toEqual({ visible: false })
+    })
   })
 
   describe('a multi-panel device', () => {

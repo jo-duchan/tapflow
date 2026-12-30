@@ -97,3 +97,21 @@ describe('a keyboard toggle nobody answers (#517)', () => {
     expect(kbd().getAttribute('data-active')).toBe('true')
   })
 })
+
+describe('the keyboard button across a boot', () => {
+  beforeEach(() => { send.mockClear(); deliver = null })
+
+  // The agent forgets it with the device, so the button must too: kept, the first press after a
+  // restart showed the keyboard under a button that already said it was up.
+  it.each([
+    ['is off after one that brought the device up', true, 'false'],
+    ['stays on after one of a running device', false, 'true'],
+    ["stays on after the relay's replay, which does not say", undefined, 'true'],
+  ])('%s', (_, cold, active) => {
+    live()
+    fireEvent.click(kbd())
+    toggled(true)
+    act(() => { deliver!({ type: 'device:ready', sessionId: 's1', payload: { deviceId: 'dev-1', ...(cold === undefined ? {} : { cold }) } }) })
+    expect(kbd().getAttribute('data-active')).toBe(active)
+  })
+})
