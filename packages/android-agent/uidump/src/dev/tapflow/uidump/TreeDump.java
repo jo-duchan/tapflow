@@ -7,6 +7,7 @@ import android.util.Base64;
 import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.util.concurrent.TimeoutException;
 
@@ -15,8 +16,8 @@ import java.util.concurrent.TimeoutException;
  *
  * `uiautomator dump` waits for one second of quiet, up to ten, and gives up with "could not get idle state" on a
  * screen that redraws continuously (a running stopwatch, a live counter), so every selector step there failed. This
- * runs the same classes from the device's own `/system/framework/uiautomator.jar`, so the XML is the same, and only
- * changes the wait: a short quiet window, bounded, and not fatal when it runs out. Run with app_process:
+ * connects through the device's own `/system/framework/uiautomator.jar`, writes the same XML (`Dump`), and changes the
+ * wait: a short quiet window, bounded, and not fatal when it runs out. Run with app_process:
  *
  *   CLASSPATH=<this jar>:/system/framework/uiautomator.jar app_process /system/bin dev.tapflow.uidump.TreeDump <out> <idle ms>
  *
@@ -92,9 +93,11 @@ public final class TreeDump {
     Display display = (Display) displays.getMethod("getRealDisplay", int.class).invoke(global, Display.DEFAULT_DISPLAY);
     Point size = new Point();
     display.getRealSize(size);
-    Class.forName("com.android.uiautomator.core.AccessibilityNodeInfoDumper")
-        .getMethod("dumpWindowToFile", AccessibilityNodeInfo.class, File.class, int.class, int.class, int.class)
-        .invoke(null, root, out, display.getRotation(), size.x, size.y);
+    try {
+      Dump.write(root, out, display.getRotation(), size.x, size.y);
+    } catch (IOException e) {
+      throw new InvocationTargetException(e);
+    }
     return true;
   }
 

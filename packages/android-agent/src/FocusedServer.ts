@@ -7,8 +7,9 @@ const logger = createLogger('android-agent:focused-server')
 
 /** A request to the jar's `Focused`: read the field, set its text, or press its IME action; where touches land
  *  (`reach`), what a touch-down hit (`hit`); keep one UiAutomation connection for every request or let it go
- *  (`hold`, `release`); or nothing but keeping the server up (`ping`). */
-export type FocusedOp = 'read' | 'set' | 'ime' | 'reach' | 'hit' | 'hold' | 'release' | 'ping' | 'dump'
+ *  (`hold`, `release`); nothing but keeping the server up (`ping`); or the tree (`dump`), leaving the connection up for
+ *  the dumps after it (`dump-keep`). */
+export type FocusedOp = 'read' | 'set' | 'ime' | 'reach' | 'hit' | 'hold' | 'release' | 'ping' | 'dump' | 'dump-keep'
 
 /**
  * What became of a request. `not-sent`: nothing reached the device, so the one-shot `Focused` may do it instead.
@@ -40,6 +41,9 @@ interface Server {
   stopping: boolean
   /** It holds a UiAutomation connection (`hold`): nothing else on the device can connect until it is released. */
   held: boolean
+  /** A tree dump left its connection up (`dump-keep`). Like `held` for anything else that would connect, but the server
+   *  lets go of it by itself for every request that is not a dump (`Focused.handle`). */
+  kept: boolean
   /** It answered a hold with an error (its cache cannot be cleared): not asked again until it restarts. */
   holdRefused: boolean
   idle: ReturnType<typeof setTimeout> | undefined
@@ -59,8 +63,9 @@ const IDLE_STOP_MS = 50_000
  * after the person's next input, and the value was lost. Over the adb shell's pipes, not a socket: nothing else on the
  * device or the Mac can reach it, and it ends when this agent's pipe closes.
  *
- * Callers serialise requests per device (the dump queue): a device takes one UiAutomation connection at a time, and the
- * server's is per request, so a tree dump between two requests connects as it does today.
+ * Callers serialise requests per device (the dump queue): a device takes one UiAutomation connection at a time. The
+ * server's is per request, so a one-shot dump between two requests can connect, unless one is `held` or `kept`: then it
+ * is released first.
  */
 export class FocusedServers {
   private readonly servers = new Map<string, Server>()
@@ -125,6 +130,10 @@ export class FocusedServers {
     }
     // A release with no answer leaves the server restarted above, which lets go of the connection with the process.
     if (op === 'release') server.held = false
+    // The server's own rule (`Focused.handle`), followed here: a dump leaves a kept connection as it is and a ping
+    // never reaches it; everything else lets go. JSON puts the flag first, so the XML after it is not searched.
+    if (op === 'dump-keep') server.kept = out !== null && out.startsWith('{"kept":true')
+    else if (op !== 'dump' && op !== 'ping') server.kept = false
     return { sent: true, out, writtenAt }
   }
 
@@ -136,6 +145,11 @@ export class FocusedServers {
   /** Whether the device's server holds its UiAutomation connection now. A server that died or was restarted does not. */
   isHeld(serial: string): boolean {
     return this.servers.get(serial)?.held === true
+  }
+
+  /** Whether a tree dump's connection is still up on the device (`dump-keep`), and nothing else can connect. */
+  isKept(serial: string): boolean {
+    return this.servers.get(serial)?.kept === true
   }
 
   /** End the device's server and wait for it, bounded: a device gone, an agent going away, a server that hung. */
@@ -201,7 +215,7 @@ export class FocusedServers {
         resolveOne?.(line.slice(space + 1))
       }
     })
-    const server: Server = { child, nonce, ready, pending, exited, stopping: false, held: false, holdRefused: false, idle: undefined }
+    const server: Server = { child, nonce, ready, pending, exited, stopping: false, held: false, kept: false, holdRefused: false, idle: undefined }
     this.servers.set(serial, server)
     return server
   }
