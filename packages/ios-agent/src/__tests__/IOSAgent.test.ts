@@ -8701,6 +8701,31 @@ describe('IOSAgent', () => {
       agent.disconnect(); browser.close()
     })
 
+    it('a device shutdown stops the audio streamer and its poll', async () => {
+      const setSpy = vi.spyOn(globalThis, 'setInterval')
+      const clearSpy = vi.spyOn(globalThis, 'clearInterval')
+      let session: Awaited<ReturnType<typeof bootSession>> | undefined
+      try {
+        session = await bootSession()
+        const { agent, browser } = session
+        const pollAt = () => setSpy.mock.calls.findIndex(([, ms]) => ms === 1500)
+        await vi.waitFor(() => expect(pollAt()).toBeGreaterThanOrEqual(0))
+        const poll = setSpy.mock.results[pollAt()].value as unknown
+        const instance = MockAudioStreamer.mock.results[0].value as { stop: ReturnType<typeof vi.fn> }
+        expect(instance.stop).not.toHaveBeenCalled()
+        expect(clearSpy).not.toHaveBeenCalledWith(poll)
+
+        browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-off', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+        await waitForType(browser, 'device:shutdown-done')
+        expect(instance.stop).toHaveBeenCalled()
+        expect(clearSpy).toHaveBeenCalledWith(poll)
+      } finally {
+        session?.agent.disconnect(); session?.browser.close()
+        setSpy.mockRestore()
+        clearSpy.mockRestore()
+      }
+    })
+
     it('cleanup on disconnect stops the audio streamer', async () => {
       const { agent, browser } = await bootSession()
       await vi.waitFor(() => expect(MockAudioStreamer).toHaveBeenCalledTimes(1))
