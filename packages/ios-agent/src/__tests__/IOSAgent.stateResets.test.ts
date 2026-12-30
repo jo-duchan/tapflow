@@ -342,7 +342,7 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
     await relay.start()
   })
   afterEach(async () => {
-    agent.disconnect()
+    (agent as IOSAgent | undefined)?.disconnect() // a test that never connects, run alone, has none
     await relay.stop()
     fs.rmSync(leanRoot, { recursive: true, force: true })
     vi.restoreAllMocks()
