@@ -440,28 +440,96 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         kind: 'recording'; sessionId: string; recorder: Mp4Recorder; detach: () => void
         /** True until the stream-on answer lands: a rejoin or a discard in that window races it. */
         starting: boolean
+        /** True once a stop has detached and frozen this recording: a loss after that point
+         *  did not interrupt it, since its content already ends at the detach. */
+        finalizing?: boolean
+        interrupted?: boolean
         startPromise?: Promise<ToolResult>
       }
     | { kind: 'finished'; sessionId: string; finished: FinishedRecording; streamLeftOn?: boolean; interrupted?: boolean }
     | { kind: 'orphan'; sessionId: string; clearing?: Promise<boolean> }
+  type RecordingState = Extract<VideoRecording, { kind: 'recording' }>
   let videoRecording: VideoRecording | null = null
-  /** The stop or upload in flight, shared by an overlapping stop_recording rather than doubled. */
-  let pendingStop: { sessionId: string; promise: Promise<ToolResult> } | null = null
+  /**
+   * The stop or upload in flight, shared by an overlapping stop_recording of the same
+   * recording rather than doubled. It names the recording by identity, not only its session:
+   * a recording discarded under its stop and replaced on the same session is a different
+   * recording, and its stop must run its own upload, never return the discarded one's result.
+   * `state` follows the recording into its finished state, so the sharing survives that move.
+   */
+  let pendingStop: { sessionId: string; state: VideoRecording; promise?: Promise<ToolResult> } | null = null
+  /**
+   * The stream-on still in flight, by the recording that asked for it. Its slot may already be
+   * freed by a discard or an interruption, but until the enable settles and its cleanup is
+   * confirmed, the stream state is uncertain, and no new frame listener attaches: frames carry
+   * no session id, so a stream this start turns on late would be recorded as another session's.
+   */
+  let pendingStart: { state: RecordingState; promise: Promise<ToolResult> } | null = null
   /** Recordings disconnect_device discarded: the leave ends their stream ownership at the relay,
    *  so a late start or stop cleanup must not resurrect them as orphans. */
   const discardedRecordings = new WeakSet<object>()
   /**
-   * Turn a session's stream off and say whether off is confirmed. A session the relay released
-   * with a reconnect has no holder stream left to turn off, so that counts as confirmed: local
-   * finalization is never held hostage to a session that is already gone.
+   * Turn a session's stream off and say whether off is confirmed. A lost session has no holder
+   * stream left to turn off, so that counts as confirmed: local finalization is never held
+   * hostage to a session that is already gone.
    */
   const streamOffConfirmed = async (sessionId: string): Promise<boolean> => {
-    if (client.releasedByReconnect(sessionId) !== undefined) return true
+    if (client.sessionLost(sessionId)) return true
     try {
       return (await client.setSessionStream(sessionId, false)) === false
     } catch {
-      return client.releasedByReconnect(sessionId) !== undefined
+      return client.sessionLost(sessionId)
     }
+  }
+  /**
+   * A session lost without a leave, at `atMs` when the loss itself says so, or with no time
+   * when a later tool only discovers it. A recording on it ends as interrupted, frozen at the
+   * loss, or at its last retained frame when the loss time is not known, and is kept for
+   * stop_recording to upload marked interrupted, through however many upload retries that
+   * takes. Stream ownership ends with the loss, so an orphan is cleared and a finished
+   * recording holds no stream left on; a finished recording's own interrupted mark is left as
+   * it was, since a loss after it finished did not interrupt it.
+   */
+  const noteSessionLost = (sessionId: string, atMs?: number): void => {
+    const state = videoRecording
+    if (!state || state.sessionId !== sessionId) return
+    if (state.kind === 'orphan') {
+      videoRecording = null
+      return
+    }
+    if (state.kind === 'finished') {
+      state.streamLeftOn = false
+      return
+    }
+    if (state.finalizing) return
+    state.interrupted = true
+    state.detach()
+    state.recorder.freeze(atMs)
+    try {
+      const finishedState: VideoRecording = {
+        kind: 'finished', sessionId, finished: state.recorder.finish(), interrupted: true,
+      }
+      videoRecording = finishedState
+      // A stop already waiting on this recording's start now waits on its finished state, so
+      // an overlapping stop still shares that one upload rather than starting a second.
+      if (pendingStop?.state === state) pendingStop.state = finishedState
+    } catch {
+      // Nothing decodable was kept, and the loss ended the stream ownership, so no orphan.
+      videoRecording = null
+    }
+  }
+  /** The same, for a loss no event delivered: discovered by the tool that finds the session gone. */
+  const noteSessionLostIfSo = (): void => {
+    if (videoRecording && client.sessionLost(videoRecording.sessionId)) {
+      noteSessionLost(videoRecording.sessionId)
+    }
+  }
+  // Listened to from the first recording on: a server nobody records with pays nothing.
+  let listeningForLoss = false
+  const listenForLoss = (): void => {
+    if (listeningForLoss) return
+    listeningForLoss = true
+    client.onSessionLost((sessionId) => noteSessionLost(sessionId, Date.now()))
   }
   let dropTimer: NodeJS.Timeout | undefined
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
@@ -734,7 +802,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // uninterrupted with a silent gap. Frozen here, before any boot or capture await below
         // can stretch it. A stop already in flight owns its own finalization, so it is left.
         let recordingNote: Record<string, unknown> = {}
-        if (recordingAtJoin && videoRecording === recordingAtJoin && pendingStop?.sessionId !== sessionId) {
+        if (recordingAtJoin && videoRecording === recordingAtJoin && pendingStop?.state !== recordingAtJoin) {
           if (recordingAtJoin.kind === 'recording') {
             recordingAtJoin.detach()
             try {
@@ -1449,6 +1517,15 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       },
     },
     async ({ sessionId }) => {
+      listenForLoss()
+      // A stream-on from an earlier recording that was discarded or interrupted is still in
+      // flight: wait for it to settle and its cleanup to confirm, rather than attach this
+      // recording's listener while that stream state is uncertain. A start still running as
+      // the current recording is not waited on; the check below refuses it as already running.
+      while (pendingStart && pendingStart.state !== videoRecording) {
+        await pendingStart.promise.catch(() => undefined)
+      }
+      noteSessionLostIfSo()
       // Stream ownership left over from an earlier recording is confirmed off before any new
       // listener attaches: frames carry no session id, so a stream still sending would be
       // recorded as this session's.
@@ -1482,7 +1559,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       }
       const recorder = new Mp4Recorder()
       const detach = client.onFrame((frame) => recorder.frame(frame))
-      const state: Extract<VideoRecording, { kind: 'recording' }> = {
+      const state: RecordingState = {
         kind: 'recording', sessionId, recorder, detach, starting: true,
       }
       videoRecording = state
@@ -1529,8 +1606,11 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           ? err(`start_recording failed: ${(enableError as Error).message}`)
           : err('start_recording: the recording was discarded or interrupted while its stream was turning on, so it is not running')
       }
-      const promise = run()
+      const promise = run().finally(() => {
+        if (pendingStart?.promise === promise) pendingStart = null
+      })
       state.startPromise = promise
+      pendingStart = { state, promise }
       return promise
     },
   )
@@ -1545,18 +1625,24 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       },
     },
     async ({ sessionId }) => {
-      // An overlapping stop shares the one in flight, in either state, rather than uploading
-      // the same recording twice.
-      if (pendingStop) {
+      // An overlapping stop of the same recording shares the one in flight, in either state,
+      // rather than uploading it twice. A stop still in flight for a different recording, one
+      // discarded and replaced since, shares nothing: this call stops the recording that is
+      // current now, or errors about it, and never returns the other recording's result.
+      if (pendingStop?.promise && pendingStop.state === videoRecording) {
         return pendingStop.sessionId === sessionId
           ? pendingStop.promise
           : err(`stop_recording: a stop is already in flight on ${pendingStop.sessionId}, not ${sessionId}`)
       }
+      noteSessionLostIfSo()
       if (!videoRecording) return err('stop_recording: no recording is running; start_recording begins one')
       if (videoRecording.sessionId !== sessionId) {
         return err(`stop_recording: the recording is on ${videoRecording.sessionId}, not ${sessionId}`)
       }
       const initial = videoRecording
+      const pending: { sessionId: string; state: VideoRecording; promise?: Promise<ToolResult> } = {
+        sessionId, state: initial,
+      }
       const run = async (): Promise<ToolResult> => {
         let state: VideoRecording = initial
         if (state.kind === 'orphan') {
@@ -1575,7 +1661,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // cannot land after this stop has released the slot.
           await state.startPromise
           if (videoRecording !== state) {
-            if (videoRecording?.kind === 'finished' && videoRecording.sessionId === sessionId) {
+            // The finished state this recording became when its session was lost mid-start,
+            // by identity: a finished recording of another recording on this session is not it.
+            if (videoRecording?.kind === 'finished' && pending.state === videoRecording) {
               state = videoRecording
             } else {
               return err('stop_recording: the recording did not start, so there is nothing to stop; recording_status shows what is current')
@@ -1584,6 +1672,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         }
         let finishedState: Extract<VideoRecording, { kind: 'finished' }>
         if (state.kind === 'recording') {
+          state.finalizing = true
           state.detach()
           // Freeze the recording before awaiting stream cleanup: discovery and stream-off
           // waits must not stretch the MP4 past the moment the listener detached. Cleanup
@@ -1607,11 +1696,16 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               : ' The screen may not be streaming, or its encoder offers no keyframe a decoder can start from mid-stream.'
             return err(`stop_recording: ${(finishError as Error).message}.${hint}`)
           }
-          finishedState = { kind: 'finished', sessionId, finished, ...(streamLeftOn ? { streamLeftOn: true } : {}) }
+          finishedState = {
+            kind: 'finished', sessionId, finished,
+            ...(state.interrupted ? { interrupted: true } : {}),
+            ...(streamLeftOn ? { streamLeftOn: true } : {}),
+          }
           if (videoRecording !== state) {
             // Discarded while the stream was turning off: do not republish or upload it.
             return err('stop_recording: the recording was discarded while it was stopping, so it was not uploaded')
           }
+          pending.state = finishedState
           videoRecording = finishedState
         } else {
           finishedState = state
@@ -1653,7 +1747,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       const promise = run().finally(() => {
         if (pendingStop?.promise === promise) pendingStop = null
       })
-      pendingStop = { sessionId, promise }
+      pending.promise = promise
+      pendingStop = pending
       return promise
     },
   )
@@ -1668,6 +1763,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       },
     },
     async ({ sessionId }) => {
+      noteSessionLostIfSo()
       if (!videoRecording) return ok(JSON.stringify({ recording: false }))
       if (sessionId !== undefined && videoRecording.sessionId !== sessionId) {
         return ok(JSON.stringify({ recording: false, sessionId, recordingOn: videoRecording.sessionId }))

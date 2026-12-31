@@ -385,6 +385,52 @@ describe('TapflowClient', () => {
     })
   })
 
+  // Video recording (#1065): the stream toggle and the loss a recording freezes at.
+  describe('setSessionStream and session loss', () => {
+    const join = async () => {
+      const joining = client.connectDevice('sess-1')
+      await waitForMessage(relay, 'session:start')
+      relay.send({ type: 'session:joined', sessionId: 'sess-1' })
+      await joining
+    }
+
+    it('cancels the feature discovery wait on a leave, so no stream is enabled after ownership is released', async () => {
+      await join()
+      const enabling = client.setSessionStream('sess-1', true)
+      await waitForMessage(relay, 'agents:list')
+      client.disconnectDevice('sess-1')
+      await expect(enabling).rejects.toBeInstanceOf(SessionLeftError)
+      // The discovery answer arriving after the leave enables nothing.
+      relay.send({ type: 'agents:listed', sessions: [], features: ['session-stream'] })
+      await settle(relay, client)
+      expect(relay.sentMessages().some((m) => m['type'] === 'session:stream')).toBe(false)
+      expect(client.sessionLost('sess-1')).toBe(false)
+    })
+
+    it('sends no stream toggle for a session the relay ended while discovery ran, and reports the loss', async () => {
+      await join()
+      const lost = vi.fn()
+      client.onSessionLost(lost)
+      relay.send({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
+      await settle(relay, client)
+      expect(lost).toHaveBeenCalledWith('sess-1')
+      expect(client.sessionLost('sess-1')).toBe(true)
+      const enabling = client.setSessionStream('sess-1', true)
+      relay.send({ type: 'agents:listed', sessions: [], features: ['session-stream'] })
+      await expect(enabling).rejects.toThrow(/ended session sess-1/)
+      expect(relay.sentMessages().some((m) => m['type'] === 'session:stream')).toBe(false)
+    })
+
+    it('reports each held session lost when the socket closes', async () => {
+      await join()
+      const lost = vi.fn()
+      client.onSessionLost(lost)
+      relay.lastClient().close()
+      await vi.waitFor(() => expect(lost).toHaveBeenCalledWith('sess-1'))
+      expect(client.sessionLost('sess-1')).toBe(true)
+    })
+  })
+
   describe('bootDevice', () => {
     it('sends device:boot and resolves on device:ready', async () => {
       setTimeout(() => relay.send({ type: 'device:ready', sessionId: 'sess-1' }), 10)

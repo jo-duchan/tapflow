@@ -205,6 +205,38 @@ describe('Mp4Recorder', () => {
     expect(recorder.finish()).toMatchObject({ frames: 2, truncated: 'size-limit', durationMs: 200 })
   })
 
+  it('holds a still screen last frame until a normal finish', () => {
+    const c = clock()
+    const recorder = new Mp4Recorder({ now: c.now })
+    recorder.frame(enveloped(IDR(), true))
+    c.advance(2_000)
+    expect(recorder.finish()).toMatchObject({ frames: 1, durationMs: 2_000 })
+  })
+
+  it('freezes at the loss time, so the last frame holds until then and no longer', () => {
+    const c = clock()
+    const recorder = new Mp4Recorder({ now: c.now })
+    recorder.frame(enveloped(IDR(), true))
+    c.advance(100)
+    recorder.frame(enveloped(P(), false))
+    c.advance(1_900)
+    recorder.freeze(c.now())
+    recorder.frame(enveloped(P(4), false)) // after the freeze: not kept
+    c.advance(60_000)
+    expect(recorder.finish()).toMatchObject({ frames: 2, durationMs: 2_000 })
+  })
+
+  it('freezes at the last retained frame when no loss time is known', () => {
+    const c = clock()
+    const recorder = new Mp4Recorder({ now: c.now })
+    recorder.frame(enveloped(IDR(), true))
+    c.advance(100)
+    recorder.frame(enveloped(P(), false))
+    c.advance(60_000)
+    recorder.freeze()
+    expect(recorder.finish()).toMatchObject({ frames: 2, durationMs: 100 })
+  })
+
   it('cuts the recording where the SPS changes, rather than muxing against the first one', () => {
     const c = clock()
     const recorder = new Mp4Recorder({ now: c.now })

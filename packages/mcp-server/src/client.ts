@@ -621,6 +621,17 @@ export class TapflowClient {
       : `reconnected to the relay ${how}, and session ${sessionId} went with the old connection: the relay releases a closed connection's sessions — call connect_device again`
   }
 
+  /**
+   * Whether this session's stream ownership is over without a leave: the relay ended the
+   * session, a reconnect released it, or the socket that held it is no longer open. A session
+   * this client left, or never joined, is not lost by this measure: nothing here ended it.
+   */
+  sessionLost(sessionId: string): boolean {
+    return this.released.has(sessionId)
+      || this.lifecycle.get(sessionId)?.terminated != null
+      || (this.held.has(sessionId) && this.ws?.readyState !== WebSocket.OPEN)
+  }
+
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
       // No token needed for the socket on the relay's own loopback port; anywhere else the relay closes it (1008)
@@ -666,7 +677,12 @@ export class TapflowClient {
         // `disconnect()` lets go of the socket first, so a close this client asked for is not recorded.
         if (this.ws === ws) this.lastClose = { code, reason: reason.toString() }
         // An old socket's close can land after a reconnect opened its replacement: it must not let go of that one.
-        if (this.ws === ws) this.ws = null
+        const current = this.ws === ws
+        if (current) this.ws = null
+        // The relay releases this socket's sessions as it closes, so each held session is lost
+        // now, at the close, not whenever a later tool reconnects and finds out. A recording
+        // freezes here; told later, its last frame would hold through the whole gap.
+        if (current) for (const id of this.held) this.notifySessionLost(id)
         const detail = this.closeDetail()
         const closed = `WebSocket closed${detail}`
         const pending = this.waiters.filter((w) => w.socket === ws || w.socket === null)
@@ -862,6 +878,7 @@ export class TapflowClient {
           s.away = false
           s.terminated = reason
           this.rejectSession(lifecycleSession, reason)
+          this.notifySessionLost(lifecycleSession)
           break
         }
         case 'session:joined': {
@@ -934,6 +951,11 @@ export class TapflowClient {
   private readonly sendListeners = new Set<(msg: BrowserToRelay) => void>()
   private readonly observationListeners = new Set<(msg: CaptureObservation) => void>()
   private readonly frameListeners = new Set<(frame: Buffer) => void>()
+  private readonly sessionLostListeners = new Set<(sessionId: string) => void>()
+
+  private notifySessionLost(sessionId: string): void {
+    for (const listener of this.sessionLostListeners) listener(sessionId)
+  }
 
   /**
    * Told of every message as it leaves, after it left: how MCP Flow Capture (L6a) learns the `requestId` of a touch an
@@ -964,6 +986,17 @@ export class TapflowClient {
   }
 
   /**
+   * Told when a session is lost without a leave: the relay ended it (`session:terminated`), or
+   * the socket holding it closed and the relay released it. Told at the loss, so a recording
+   * on the session can freeze there instead of at whenever a later tool finds out. An agent
+   * away is not a loss: the relay holds the session for its return. A listener must not throw.
+   */
+  onSessionLost(listener: (sessionId: string) => void): () => void {
+    this.sessionLostListeners.add(listener)
+    return () => { this.sessionLostListeners.delete(listener) }
+  }
+
+  /**
    * Turn record-time touch observation on or off for the session's device (`capture:observe`, L6a). Resolves whether
    * the device's agent takes it; `false` too for a relay that predates it, which would drop the request unanswered.
    */
@@ -986,9 +1019,16 @@ export class TapflowClient {
    * request unanswered, so the feature list is asked first and its absence is the refusal.
    */
   async setSessionStream(sessionId: string, on: boolean): Promise<boolean> {
-    if (!(await this.relayFeatures()).includes('session-stream')) {
+    // The discovery wait is tagged with the session, so a leave, a termination or a socket
+    // close settles it before anything is sent. Untagged, it could answer after the session
+    // was left and rejoined, and this call would then turn a stream on for a recording that
+    // no longer owns it, with its frames reaching whatever listener is attached by then.
+    if (!(await this.relayFeatures(sessionId)).includes('session-stream')) {
       throw this.failed(sessionId, 'this relay predates session:stream, so it cannot send this client the stream to record: update the relay')
     }
+    // Asked again with no await before the send: a session lost while discovery ran, in a
+    // way that settled no waiter, must not have its stream turned on behind its new holder.
+    if (!this.holds(sessionId)) throw this.notHeld(sessionId)
     const requestId = randomUUID()
     this.send({ type: 'session:stream', sessionId, requestId, payload: { on } })
     const msg = await this.waitFor(
@@ -1087,10 +1127,14 @@ export class TapflowClient {
     })
   }
 
-  /** What the relay says it understands beyond the base protocol. An older relay omits the list. */
-  private async relayFeatures(): Promise<string[]> {
+  /**
+   * What the relay says it understands beyond the base protocol. An older relay omits the list.
+   * `sessionId` tags the wait with the session the answer will act on, when there is one, so
+   * leaving or losing that session settles the wait instead of letting it act afterwards.
+   */
+  private async relayFeatures(sessionId?: string): Promise<string[]> {
     this.send({ type: 'agents:list' })
-    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000)
+    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000, sessionId)
     const features = msg['features']
     return Array.isArray(features) ? features.filter((f): f is string => typeof f === 'string') : []
   }

@@ -83,10 +83,18 @@ function setup(opts: SetupOpts = {}) {
     listener = fn
     return () => { if (listener === fn) listener = null }
   })
+  const lostListeners = new Set<(sessionId: string) => void>()
+  const lostSessions = new Set<string>()
+  const onSessionLost = vi.fn((fn: (sessionId: string) => void) => {
+    lostListeners.add(fn)
+    return () => { lostListeners.delete(fn) }
+  })
   const client = {
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((sessionId: string) => opts.released?.(sessionId)),
+    sessionLost: vi.fn((sessionId: string) => lostSessions.has(sessionId) || opts.released?.(sessionId) !== undefined),
     onFrame,
+    onSessionLost,
     setSessionStream,
     uploadRecording,
     connectDevice,
@@ -104,6 +112,11 @@ function setup(opts: SetupOpts = {}) {
   return {
     call, raw, feed: (f: Buffer) => listener?.(f), setSessionStream, uploadRecording,
     connectDevice, disconnectDevice, onFrame,
+    /** The socket or session loss the client reports at the moment it happens. */
+    loseSession: (sessionId: string) => {
+      lostSessions.add(sessionId)
+      for (const fn of lostListeners) fn(sessionId)
+    },
   }
 }
 
@@ -300,9 +313,9 @@ describe('recording tools', () => {
     expect((await call('recording_status')).json).toEqual({ recording: false })
   })
 
-  it('a late start rejection does not clear a newer recording', async () => {
+  it('attaches no new listener while a discarded start is still enabling, and its late rejection clears nothing newer', async () => {
     const enable = deferred<boolean>()
-    const { call, raw, feed } = setup({
+    const { call, raw, feed, onFrame, setSessionStream } = setup({
       stream: async (sessionId, on) => {
         if (sessionId === 's1' && on) return enable.promise
         return on
@@ -311,11 +324,17 @@ describe('recording tools', () => {
     const starting = raw('start_recording', { sessionId: 's1' })
     await new Promise((r) => setTimeout(r, 0))
     await call('disconnect_device', { sessionId: 's1' })
-    expect((await call('start_recording', { sessionId: 's2' })).json)
-      .toMatchObject({ recording: true, sessionId: 's2' })
+    // The discarded start may yet turn its stream on, so the next recording waits for it to
+    // settle instead of attaching a listener its frames could reach.
+    const startingNext = raw('start_recording', { sessionId: 's2' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(onFrame).toHaveBeenCalledTimes(1)
+    expect(setSessionStream.mock.calls).toEqual([['s1', true]])
     enable.reject(new Error('stream-on timed out'))
-    const started = await starting
-    expect(started.isError).toBe(true)
+    expect((await starting).isError).toBe(true)
+    const startedNext = await startingNext
+    expect(startedNext.isError).toBeUndefined()
+    expect(onFrame).toHaveBeenCalledTimes(2)
     feed(frame(IDR, true))
     expect((await call('recording_status')).json)
       .toMatchObject({ recording: true, sessionId: 's2', frames: 1 })
@@ -396,23 +415,34 @@ describe('recording tools', () => {
     expect((await call('recording_status')).json).toEqual({ recording: false })
   })
 
-  it('session loss does not block local finalization, status, or discard, but gates start', async () => {
+  it('a session loss discovered after the fact ends the recording at its last retained frame, marked interrupted', async () => {
     let released = false
     const { call, feed, setSessionStream } = setup({
       released: (sessionId) => (released && sessionId === 's1' ? 'reconnected and session s1 went with the old connection' : undefined),
     })
-    await call('start_recording', { sessionId: 's1' })
-    feed(frame(IDR, true))
-    released = true
-    expect((await call('recording_status', { sessionId: 's1' })).json)
-      .toMatchObject({ recording: true, sessionId: 's1', frames: 1 })
-    expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
-    const stopped = await call('stop_recording', { sessionId: 's1' })
-    expect(stopped.json).toMatchObject({ url: expect.any(String), frames: 1 })
-    expect(stopped.json).not.toHaveProperty('streamLeftOn')
-    // No stream-off was attempted against the released session, and no ownership is retained.
-    expect(setSessionStream.mock.calls).toEqual([['s1', true]])
-    expect((await call('recording_status')).json).toEqual({ recording: false })
+    let now = 1_000_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await call('start_recording', { sessionId: 's1' })
+      feed(frame(IDR, true))
+      now += 1_000
+      feed(frame(P, false))
+      // The loss itself was never reported to the tools, so its time is not known: the
+      // recording ends at the last frame kept, not whenever this discovery happens.
+      now += 60_000
+      released = true
+      expect((await call('recording_status', { sessionId: 's1' })).json)
+        .toMatchObject({ recording: false, awaitingUpload: true, interrupted: true, frames: 2, durationMs: 1_000 })
+      expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
+      const stopped = await call('stop_recording', { sessionId: 's1' })
+      expect(stopped.json).toMatchObject({ url: expect.any(String), frames: 2, durationMs: 1_000, interrupted: true })
+      expect(stopped.json).not.toHaveProperty('streamLeftOn')
+      // No stream-off was attempted against the released session, and no ownership is retained.
+      expect(setSessionStream.mock.calls).toEqual([['s1', true]])
+      expect((await call('recording_status')).json).toEqual({ recording: false })
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('disconnect discards a recording even when its session was released by a reconnect', async () => {
@@ -463,5 +493,162 @@ describe('recording tools', () => {
     expect((await call('stop_recording', { sessionId: 's1' })).json)
       .toMatchObject({ url: expect.any(String), frames: 1 })
     expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('freezes a recording at the moment its session is lost, and keeps it interrupted through an upload retry', async () => {
+    const { call, feed, loseSession, setSessionStream, uploadRecording } = setup({ uploadFailsOnce: true })
+    let now = 1_000_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await call('start_recording', { sessionId: 's1' })
+      feed(frame(IDR, true))
+      // A still screen: no further frame arrives, so the last one holds until the loss.
+      now += 2_000
+      loseSession('s1')
+      expect((await call('recording_status', { sessionId: 's1' })).json)
+        .toMatchObject({ recording: false, awaitingUpload: true, interrupted: true, frames: 1, durationMs: 2_000 })
+      now += 60_000
+      feed(frame(P, false)) // detached at the loss: not kept
+      const failed = await call('stop_recording', { sessionId: 's1' })
+      expect(failed.res.isError).toBe(true)
+      expect((await call('recording_status')).json)
+        .toMatchObject({ awaitingUpload: true, interrupted: true, frames: 1, durationMs: 2_000 })
+      const retried = await call('stop_recording', { sessionId: 's1' })
+      expect(retried.json).toMatchObject({
+        url: expect.any(String), interrupted: true, frames: 1, durationMs: 2_000,
+      })
+      expect(retried.json).not.toHaveProperty('streamLeftOn')
+      expect(uploadRecording).toHaveBeenCalledTimes(2)
+      expect(uploadRecording.mock.calls[1]![1]).toBe(uploadRecording.mock.calls[0]![1])
+      // The loss ended the stream ownership, so nothing tried to turn it off afterwards.
+      expect(setSessionStream.mock.calls).toEqual([['s1', true]])
+      expect((await call('recording_status')).json).toEqual({ recording: false })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a loss during start keeps what was kept as interrupted, with no stream ownership left', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed, loseSession, setSessionStream } = setup({
+      stream: async (_sessionId, on) => (on ? enable.promise : false),
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    feed(frame(IDR, true))
+    loseSession('s1')
+    expect((await call('recording_status')).json)
+      .toMatchObject({ awaitingUpload: true, interrupted: true, frames: 1 })
+    expect((await call('recording_status')).json).not.toHaveProperty('streamLeftOn')
+    enable.reject(new Error('WebSocket closed'))
+    expect((await starting).isError).toBe(true)
+    expect((await call('recording_status')).json)
+      .toMatchObject({ awaitingUpload: true, interrupted: true, frames: 1 })
+    expect((await call('stop_recording', { sessionId: 's1' })).json)
+      .toMatchObject({ url: expect.any(String), interrupted: true })
+    expect(setSessionStream.mock.calls).toEqual([['s1', true]])
+  })
+
+  it('a loss while a stop waits for the start still uploads that recording, marked interrupted', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed, loseSession, uploadRecording } = setup({
+      stream: async (_sessionId, on) => (on ? enable.promise : false),
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    feed(frame(IDR, true))
+    const stopping = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    loseSession('s1')
+    enable.reject(new Error('WebSocket closed'))
+    expect((await starting).isError).toBe(true)
+    const stopped = await stopping
+    expect(stopped.isError).toBeUndefined()
+    const json = JSON.parse(stopped.content.find((c) => c.type === 'text')!.text!) as Record<string, unknown>
+    expect(json).toMatchObject({ url: expect.any(String), interrupted: true, frames: 1 })
+    expect(uploadRecording).toHaveBeenCalledTimes(1)
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('a stop for a newer recording on the same session runs its own upload, never the discarded one', async () => {
+    const firstUpload = deferred<string>()
+    let attempts = 0
+    const { call, raw, feed, uploadRecording } = setup({
+      upload: async () => {
+        attempts++
+        return attempts === 1 ? firstUpload.promise : 'http://relay.test/api/v1/recordings/second.mp4'
+      },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const firstStop = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    await call('disconnect_device', { sessionId: 's1' })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    feed(frame(P, false))
+    const second = await call('stop_recording', { sessionId: 's1' })
+    expect(second.json).toMatchObject({
+      url: 'http://relay.test/api/v1/recordings/second.mp4', frames: 2,
+    })
+    firstUpload.resolve('http://relay.test/api/v1/recordings/first.mp4')
+    const first = await firstStop
+    expect(first.isError).toBeUndefined()
+    expect(uploadRecording).toHaveBeenCalledTimes(2)
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('a stop for another session is not refused by, or answered with, a discarded recording stop still in flight', async () => {
+    const firstUpload = deferred<string>()
+    let attempts = 0
+    const { call, raw, feed } = setup({
+      upload: async () => {
+        attempts++
+        return attempts === 1 ? firstUpload.promise : 'http://relay.test/api/v1/recordings/second.mp4'
+      },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const firstStop = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    await call('disconnect_device', { sessionId: 's1' })
+    // No recording is current, so a stop errors about that rather than sharing the old result.
+    expect((await call('stop_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    await call('start_recording', { sessionId: 's2' })
+    feed(frame(IDR, true))
+    const second = await call('stop_recording', { sessionId: 's2' })
+    expect(second.json).toMatchObject({
+      sessionId: 's2', url: 'http://relay.test/api/v1/recordings/second.mp4',
+    })
+    firstUpload.resolve('http://relay.test/api/v1/recordings/first.mp4')
+    expect((await firstStop).isError).toBeUndefined()
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('attaches no new listener while an interrupted start may yet turn its stream on', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed, onFrame, setSessionStream } = setup({
+      stream: async (_sessionId, on) => (on ? enable.promise : false),
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    feed(frame(IDR, true))
+    await call('connect_device', { sessionId: 's1' })
+    // The interrupted recording uploads and frees the slot, but its stream-on is still in
+    // flight and may land after the join turned the stream off.
+    expect((await call('stop_recording', { sessionId: 's1' })).json)
+      .toMatchObject({ url: expect.any(String), interrupted: true })
+    const startingNext = raw('start_recording', { sessionId: 's2' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(onFrame).toHaveBeenCalledTimes(1)
+    enable.resolve(true)
+    expect((await starting).isError).toBe(true)
+    // The late enable was confirmed back off before the next listener attached.
+    expect(setSessionStream.mock.calls).toEqual([['s1', true], ['s1', false], ['s1', false], ['s2', true]])
+    const startedNext = await startingNext
+    expect(startedNext.isError).toBeUndefined()
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: true, sessionId: 's2' })
   })
 })

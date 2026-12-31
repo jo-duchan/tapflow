@@ -223,9 +223,11 @@ export class Mp4Recorder {
   private bytes = 0
   private sps: Buffer | null = null
   private truncated: RecordingStatus['truncated']
-  /** When retaining stopped, on the same clock as `clockBase`: a truncated recording ends there,
-   *  not whenever `finish` is called, or its last frame would hold for the whole time between. */
+  /** When retaining stopped, on the same clock as `clockBase`: a truncated or frozen recording
+   *  ends there, not whenever `finish` is called, or its last frame would hold for the whole
+   *  time between. */
   private cutoffAt: number | null = null
+  private frozen = false
 
   constructor(opts: { now?: () => number; maxBytes?: number } = {}) {
     this.now = opts.now ?? Date.now
@@ -233,8 +235,26 @@ export class Mp4Recorder {
     this.madeAt = this.now()
   }
 
+  /**
+   * Stop retaining frames and end the recording at `atMs`, on the recorder's clock. The caller
+   * that knows when the session was lost passes that time, so a still screen holds its last
+   * frame until the loss and no longer. With no time, the cutoff is the last retained frame:
+   * a loss discovered after the fact must not invent a hold past the last frame actually kept.
+   * The first cutoff wins, so a later freeze cannot stretch a truncated recording.
+   */
+  freeze(atMs?: number): void {
+    if (this.frozen) return
+    this.frozen = true
+    if (this.cutoffAt !== null) return
+    const last = this.samples.at(-1)
+    const lastAt = this.clockBase !== null && last ? this.clockBase + last.atMs : null
+    const cutoff = atMs ?? lastAt ?? this.now()
+    this.cutoffAt = lastAt === null ? cutoff : Math.max(cutoff, lastAt)
+  }
+
   /** A binary message from the relay: a frame of the session being recorded. */
   frame(data: Buffer): void {
+    if (this.frozen) return
     if (!hasEnvelope(data)) return
     const { codec, keyframe } = readEnvelopeFlags(data)
     if (codec === CODEC_AUDIO) return
@@ -278,7 +298,7 @@ export class Mp4Recorder {
       codec: this.codec,
       frames: this.samples.length,
       bytes: this.bytes,
-      durationMs: Math.max(0, this.now() - this.madeAt),
+      durationMs: Math.max(0, (this.cutoffAt ?? this.now()) - this.madeAt),
       ...(this.truncated ? { truncated: this.truncated } : {}),
     }
   }
@@ -292,7 +312,7 @@ export class Mp4Recorder {
         : new RecordingNotReadyError('no-keyframe',
           'no decodable H.264 keyframe arrived while recording, so there is nothing to mux')
     }
-    // Truncated, the end is the cutoff frame's arrival; otherwise the clock now, so a still
+    // Truncated or frozen, the end is the cutoff; otherwise the clock now, so a still
     // screen's last frame holds until the recording is stopped.
     const durationMs = Math.max(0, (this.cutoffAt ?? this.now()) - this.clockBase)
     return {
