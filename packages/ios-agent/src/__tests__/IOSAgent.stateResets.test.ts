@@ -371,6 +371,14 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
       expect((await typeAtSilentApp(A)).askedStart).toBe(false)
     })
 
+    it('turns touch reports off even where nobody was recorded', async () => {
+      await connect()
+      await boot(A)
+      spy.stopTouches.mockClear()
+      await shutdown(A)
+      expect(spy.stopTouches.mock.calls).toEqual([[A]])
+    })
+
     it('gives the device up only once it is really down', async () => {
       await connect()
       await boot(A)

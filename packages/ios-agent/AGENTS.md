@@ -794,7 +794,7 @@ gesture: the app, the home screen, a system surface, a prompt, or another app. *
 with nothing injected**: every UIKit process logs, at default level, `Sending UIEvent type: 0; subtype: 0; to window:
 <CLASS: 0x…>; contextId: 0x…` for each touch event it delivers, the class a public argument. `DispatchLog` streams that
 line alone (`simctl spawn <udid> log stream --style ndjson` with a predicate), `touchLanding.ts` holds the rules as pure
-functions, `IOSAgent.landTouch` pairs and sends. A device already up (picked up as it was, DeviceHub) is read the same.
+functions, `TouchRecorder.place` pairs and sends. A device already up (picked up as it was, DeviceHub) is read the same.
 
 - **Why not injected.** An earlier design put a `sendEvent:` hook into SpringBoard through the boot's
   `DYLD_INSERT_LIBRARIES`. It worked, and the log named the same process and window class in 23 of 23 touches on iOS
@@ -837,8 +837,8 @@ functions, `IOSAgent.landTouch` pairs and sends. A device already up (picked up 
   gestures finish placing out of order, and a key takes only one from before it.
 - **The bundle** of a line's process is the `CFBundleIdentifier` of the `Info.plist` beside its `processImagePath` (a host
   path), read once per path with `plutil`.
-- **Lifecycle.** The stream lives in the touch watch: `replaceTouchWatch` stops the one a re-boot replaces,
-  `endTouchWatch` is the one way a watch ends (teardown, shutdown, a boot nobody records, disconnect). A stream that dies
+- **Lifecycle.** The stream lives in the touch watch: `TouchRecorder.replace` stops the one a re-boot replaces,
+  `TouchRecorder.end` is the one way a watch ends (teardown, shutdown, a boot nobody records, disconnect). A stream that dies
   is started again at most 3 times in 30 s. Killing `simctl spawn` with TERM ends the `log` inside the simulator too
   (measured); an agent killed with -9 leaves both, so each start first kills this device's leftovers, found by `pgrep`
   and matched by the predicate. Lines older than 10 s are let go each second and all of them at stop, since they name
