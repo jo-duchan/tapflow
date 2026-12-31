@@ -3,8 +3,10 @@ import { randomUUID } from 'crypto'
 import fs from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { downloadBuild, ValidationError } from '@tapflowio/agent-core'
+import { createLogger, downloadBuild, ValidationError } from '@tapflowio/agent-core'
 import type { SimctlWrapper } from './SimctlWrapper.js'
+
+const logger = createLogger('ios-agent')
 
 /** What the relay sends with a build it can hand over itself: a download ticket, the upload's filename and its size. */
 export interface RemoteBuild {
@@ -27,7 +29,8 @@ export class BuildInstaller {
   /**
    * An archive (`.app.zip`, `.tar.gz`, `.tgz`) is extracted into a temporary directory and the `.app` in it installed;
    * anything else is given to `simctl` as it is. tar keeps the executable bits and symlinks, and macOS tar (libarchive)
-   * refuses path traversal and writing through a symlink by default. Cleaning the directory up is tried however this ends.
+   * refuses path traversal and writing through a symlink by default. The directory is cleaned up however this ends,
+   * and a cleanup that fails does not change how it ended.
    */
   async install(
     udid: string,
@@ -70,7 +73,9 @@ export class BuildInstaller {
       await this.deps.simctl.installApp(udid, appPath)
     } finally {
       // Async for the same reason as the extraction: a large .app is a lot of files to unlink.
-      await fs.promises.rm(tmpDir, { recursive: true, force: true })
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch((e: unknown) => {
+        logger.warn(`could not delete ${tmpDir}: ${e instanceof Error ? e.message : String(e)}`)
+      })
     }
   }
 
@@ -92,6 +97,11 @@ export class BuildInstaller {
     const result = isTar
       ? await runExtractor('tar', ['-xzf', filePath, '-C', outDir])
       : await runExtractor('unzip', ['-q', '-o', filePath, '-d', outDir])
+    // Before the result is judged: a refused archive can leave such folders too, and they have to be deleted.
+    // A failure here is only logged, so that it does not replace what the tool or `simctl` says about the build.
+    await makeFoldersWritable(outDir).catch((e: unknown) => {
+      logger.warn(`could not make the folders of ${path.basename(filePath)} writable: ${e instanceof Error ? e.message : String(e)}`)
+    })
     // The tool failing to run (missing: ENOENT) is told apart from an archive it refused.
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code ?? result.error.message
@@ -120,6 +130,19 @@ export class BuildInstaller {
     }
 
     return path.join(outDir, appDir)
+  }
+}
+
+/**
+ * Gives the owner back full access to every folder in `dir`. An archive keeps the permissions its app was built with, and
+ * a folder without write permission that holds anything makes `simctl install` fail with `Permission denied` (iOS 26.5),
+ * and the deletion afterwards with EACCES. Links are not followed: what they point to is not part of the build.
+ */
+async function makeFoldersWritable(dir: string): Promise<void> {
+  const { mode } = await fs.promises.stat(dir)
+  if ((mode & 0o700) !== 0o700) await fs.promises.chmod(dir, (mode & 0o777) | 0o700)
+  for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await makeFoldersWritable(path.join(dir, entry.name))
   }
 }
 
