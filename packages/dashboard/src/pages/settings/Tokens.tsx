@@ -10,6 +10,7 @@ import { FieldError } from '@/components/ui/field-error'
 import { FormErrorCount } from '@/components/ui/form-error-count'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { TechLabel } from '@/components/ui/tech-label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent,
@@ -304,7 +305,7 @@ export function TokenSettings() {
                 <TableRow key={t.id} className="hover:bg-transparent">
                   <TableCell className="font-medium">
                     {t.name}
-                    <div className="text-xs font-normal text-muted-foreground">{tokenIdLabel(t)}</div>
+                    <div className="text-xs font-normal text-muted-foreground">ID <TechLabel>{t.id}</TechLabel></div>
                   </TableCell>
                   <TableCell><Badge variant="secondary">{t.scope}</Badge></TableCell>
                   <TableCell className="text-muted-foreground text-sm">{t.last_used_at ? new Date(t.last_used_at).toLocaleDateString() : 'Never'}</TableCell>
@@ -338,7 +339,7 @@ export function TokenSettings() {
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke token?</AlertDialogTitle>
             <AlertDialogDescription>
-              {revokeToken ? <>This revokes {revokeToken.name} ({tokenIdLabel(revokeToken)}). </> : null}
+              {revokeToken ? <>This revokes {revokeToken.name} (ID <TechLabel>{revokeToken.id}</TechLabel>). </> : null}
               Any active API calls using this token will immediately fail.
             </AlertDialogDescription>
           </AlertDialogHeader>

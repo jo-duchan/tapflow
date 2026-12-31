@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -68,14 +68,16 @@ describe('Revoke token dialog focus', () => {
   it('tells same named tokens apart by ID in the row, the button and the confirmation', async () => {
     const user = userEvent.setup()
     renderTokens({ initial: [token, { ...token, id: 2 }] })
-    expect(await screen.findByText('ID 1')).toBeInTheDocument()
-    expect(screen.getByText('ID 2')).toBeInTheDocument()
+    // The ID value alone sits in TechLabel (font-mono); the ID word and the name stay outside it.
+    expect(await screen.findByText('1')).toHaveClass('font-mono')
+    expect(screen.getByText('2')).toHaveClass('font-mono')
     await user.click(screen.getByRole('button', { name: 'Revoke token ci-deploy (ID 2)' }))
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog).toHaveTextContent('This revokes ci-deploy (ID 2).')
+    expect(within(dialog).getByText('2')).toHaveClass('font-mono')
     await user.click(screen.getByRole('button', { name: 'Revoke' }))
-    await waitFor(() => expect(screen.queryByText('ID 2')).not.toBeInTheDocument())
-    expect(screen.getByText('ID 1')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('2')).not.toBeInTheDocument())
+    expect(screen.getByText('1')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Revoke token ci-deploy (ID 1)' })).toBeInTheDocument()
   })
 
