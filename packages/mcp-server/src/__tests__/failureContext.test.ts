@@ -110,6 +110,80 @@ describe('AppLogBuffer', () => {
     // Drops from before a run are not charged to it.
     expect(buffer.snapshot(200).droppedLines).toBe(0)
   })
+
+  it('overflowed drop records make an overlapping window a lower bound, not the whole history', () => {
+    const buffer = new AppLogBuffer()
+    // 1,500 lines dropped: the newest 1,000 drop times are kept (500 to
+    // 1,499) and the oldest 500 (0 to 499) overflow that record.
+    for (let i = 0; i < 2_000; i++) buffer.append(`line ${i}\n`, i)
+    // A window covering the whole overflow span counts it exactly.
+    expect(buffer.snapshot(0)).toMatchObject({ droppedLines: 1_500 })
+    expect(buffer.snapshot(0).droppedLinesEstimated).toBeUndefined()
+    // Overlapping windows starting inside the overflow span cannot know how
+    // much of it is theirs, so neither is charged all 500 historical drops:
+    // each gets the 1,000 kept drop times in its window plus the one
+    // overflowed drop known to be in it, flagged as a lower bound.
+    expect(buffer.snapshot(250)).toMatchObject({ droppedLines: 1_001, droppedLinesEstimated: true })
+    expect(buffer.snapshot(400)).toMatchObject({ droppedLines: 1_001, droppedLinesEstimated: true })
+    // A window starting after the overflow span is exact again.
+    expect(buffer.snapshot(500)).toMatchObject({ droppedLines: 1_000 })
+    expect(buffer.snapshot(500).droppedLinesEstimated).toBeUndefined()
+    expect(buffer.snapshot(1_500)).toMatchObject({ droppedLines: 0 })
+    // The bound result carries the flag, with its own exact drops added.
+    const logs = boundAppLogs(buffer.snapshot(250))
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs).toMatchObject({ truncated: true, droppedLines: 1_401, droppedLinesEstimated: true })
+    // An estimated count truncates even when the known part is zero.
+    expect(boundAppLogs({ seen: true, lines: ['x'], droppedLines: 0, droppedLinesEstimated: true }))
+      .toEqual({ lines: ['x'], truncated: true, droppedLines: 0, droppedLinesEstimated: true })
+  })
+
+  it('a lifecycle mark flushes an unfinished line without calling it size truncation', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('token pass', 100)
+    buffer.mark('exited', 42, 200)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot).toEqual({
+      seen: true,
+      lines: ['token pass', '[App exited (pid 42)]'],
+      droppedLines: 0,
+      unfinishedLines: [true, false],
+    })
+    // The flushed line may end partway through a value, so its tail is
+    // redacted as the unfinished line's would be, with no truncation marker.
+    const logs = boundAppLogs(snapshot, ['password123'])
+    expect(logs).toEqual({
+      lines: ['token [redacted]', '[App exited (pid 42)]'], truncated: false, droppedLines: 0,
+    })
+    // A short prefix stays, as on the unfinished line itself.
+    const short = new AppLogBuffer()
+    short.append('token pas', 100)
+    short.mark('exited', 42, 200)
+    const kept = boundAppLogs(short.snapshot(0), ['password123'])
+    if (!('lines' in kept)) throw new Error('expected lines')
+    expect(kept.lines).toEqual(['token pas', '[App exited (pid 42)]'])
+    expect(kept.truncated).toBe(false)
+  })
+
+  it('a mark flushing a line the cap already cut counts its loss, and both metadata kinds bind', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)
+    buffer.mark('exited', 42, 200)
+    // The cut line filled the cap, so the mark line takes its place and the
+    // loss is counted rather than the cut line reading as whole.
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toEqual(['[App exited (pid 42)]'])
+    expect(snapshot.droppedLines).toBe(1)
+    // A line both cut and unfinished still redacts as a tail and carries
+    // the size marker, the two metadata kinds side by side.
+    const logs = boundAppLogs({
+      seen: true, lines: ['token passwo'], cutLines: [true], unfinishedLines: [true],
+      truncated: true, droppedLines: 0,
+    }, ['password123'])
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['token [redacted] [truncated]'])
+    expect(logs.truncated).toBe(true)
+  })
 })
 
 describe('FailureContextCapture', () => {
@@ -185,6 +259,27 @@ describe('redaction', () => {
     )
     if (!('lines' in logs)) throw new Error('expected lines')
     expect(logs.lines).toEqual(['[redacted]', '[redacted]', '[redacted]', '[redacted]', '[redacted]'])
+  })
+
+  it('masks a value in its JSON-escaped form, as a JSON log line holds it', () => {
+    const quoted = 'pa"ss\\word'
+    const lined = 'alpha\nbeta\tgamma-secret'
+    const logs = boundAppLogs({
+      seen: true,
+      lines: [
+        JSON.stringify({ password: quoted }),
+        JSON.stringify({ value: lined }),
+        `plain ${quoted} here`,
+      ],
+      droppedLines: 0,
+    }, [quoted, lined])
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual([
+      '{"password":"[redacted]"}',
+      '{"value":"[redacted]"}',
+      'plain [redacted] here',
+    ])
+    expect(logs.truncated).toBe(false)
   })
 
   it('masks a short declared value as a whole token, and only there', () => {
@@ -291,6 +386,20 @@ describe('redaction', () => {
     expect(logs.lines).toHaveLength(100)
     expect(logs.lines[0]).toBe('log 50')
     expect(logs.lines.at(-1)).toBe('token [redacted] [truncated]')
+    expect(logs).toMatchObject({ truncated: true, droppedLines: 50 })
+  })
+
+  it('keeps unfinished metadata aligned when older lines are dropped for the caps', () => {
+    const lines = Array.from({ length: 150 }, (_, i) => (i === 149 ? 'token passwo' : `log ${i}`))
+    const unfinishedLines = lines.map((_, i) => i === 0 || i === 149)
+    const logs = boundAppLogs(
+      { seen: true, lines, unfinishedLines, droppedLines: 0 }, ['password123'],
+    )
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toHaveLength(100)
+    expect(logs.lines[0]).toBe('log 50')
+    // Redacted as a tail, but no marker: nothing was cut for size.
+    expect(logs.lines.at(-1)).toBe('token [redacted]')
     expect(logs).toMatchObject({ truncated: true, droppedLines: 50 })
   })
 })

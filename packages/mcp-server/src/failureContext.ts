@@ -48,14 +48,23 @@ function cut(text: string, max: number): string {
  * label can hold it. Each value is looked for whole and in the pieces a Tab
  * or Return splits it into (`secretPieces`), since the app may log one field
  * of a typing that filled two, and a line split may already have cut a
- * multiline value apart. A value of four or more characters is masked
- * wherever it stands. A shorter one is still a declared secret or a typed
- * value, so it is masked too, but only as a whole token: a PIN of "123" goes
- * where it stands alone and stays inside "1234", so the lines around it are
- * not mangled for nothing.
+ * multiline value apart. Each piece is also looked for in the JSON-escaped
+ * form `JSON.stringify` produces, since an app logging JSON holds a quote,
+ * backslash, newline or tab in a value escaped, where the literal form
+ * never appears. No other encoding is decoded. A value of four or more
+ * characters is masked wherever it stands. A shorter one is still a
+ * declared secret or a typed value, so it is masked too, but only as a
+ * whole token: a PIN of "123" goes where it stands alone and stays inside
+ * "1234", so the lines around it are not mangled for nothing.
  */
 function prepareRedactions(redactions: readonly string[]): string[] {
-  return [...new Set(secretPieces(redactions))]
+  const values = new Set<string>()
+  for (const value of secretPieces(redactions)) {
+    values.add(value)
+    // The value as a JSON string holds it, without the quotes around it.
+    values.add(JSON.stringify(value).slice(1, -1))
+  }
+  return [...values]
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_]/u
@@ -142,6 +151,13 @@ export interface FailureLogs {
   truncated: boolean
   /** Lines left out by the caps, oldest first. Relay or socket drops before this client saw a line are not counted. */
   droppedLines: number
+  /**
+   * `droppedLines` is a lower bound, not the exact count: the buffer's
+   * record of dropped lines overflowed and the run's window starts inside
+   * the overflowed span, so how much of that span belongs to the run is no
+   * longer known. Absent when the count is exact.
+   */
+  droppedLinesEstimated?: boolean
 }
 
 export type FailureContextPart<T> = T | { unavailable: string }
@@ -157,8 +173,10 @@ export interface AppLogSnapshot {
   seen: boolean
   /** The retained text of each line, with no truncation marker: the marker is added after redaction, in `boundAppLogs`. */
   lines: string[]
-  /** Lines the buffer itself dropped before this snapshot was taken. */
+  /** Lines the buffer itself dropped from the window asked for, before this snapshot was taken. */
   droppedLines: number
+  /** `droppedLines` is a lower bound: see `FailureLogs.droppedLinesEstimated`. */
+  droppedLinesEstimated?: boolean
   /**
    * Per line, whether it was cut to the buffer's character cap, so its rest
    * is missing. Parallel to `lines`, and absent when no line was cut. The
@@ -168,6 +186,15 @@ export interface AppLogSnapshot {
    * masked or complete a value the app never wrote.
    */
   cutLines?: boolean[]
+  /**
+   * Per line, whether a lifecycle mark flushed it before its newline
+   * arrived, so it may end partway through a value. Parallel to `lines`,
+   * and absent when no line was flushed that way. Kept apart from
+   * `cutLines`: a flushed line was not cut for size, so it carries no
+   * truncation marker, but its tail is still redacted as an unfinished
+   * line's is.
+   */
+  unfinishedLines?: boolean[]
   /** A line in `lines` was cut to the buffer's character cap. */
   truncated?: boolean
   /** The last line is unfinished: no newline has ended it yet, so it may end partway through a value. */
@@ -182,7 +209,7 @@ export interface AppLogSnapshot {
  * process, and the newest lines are the ones a failure needs.
  */
 export class AppLogBuffer {
-  private entries: Array<{ at: number; line: string; cut?: boolean }> = []
+  private entries: Array<{ at: number; line: string; cut?: boolean; unfinished?: boolean }> = []
   private partial = ''
   private partialAt = 0
   /** The unfinished line already filled the character cap: the rest of it is discarded as it arrives, until its newline. */
@@ -190,8 +217,16 @@ export class AppLogBuffer {
   private chars = 0
   /** When the newest dropped lines arrived, so a snapshot only charges a run for drops inside its window. */
   private droppedAt: number[] = []
+  /**
+   * Drops past that record's cap, as a count and the span their lines
+   * arrived in. A window covering the whole span or none of it counts them
+   * exactly; a window starting inside it cannot, and its count is a lower
+   * bound flagged estimated, rather than the whole historical span being
+   * charged to every overlapping run.
+   */
   private droppedOverflow = 0
-  private droppedOverflowUntil = 0
+  private droppedOverflowEarliest = 0
+  private droppedOverflowLatest = 0
   seen = false
 
   append(text: string, at: number): void {
@@ -224,7 +259,9 @@ export class AppLogBuffer {
   mark(event: 'started' | 'running' | 'exited', pid: number, at: number): void {
     this.seen = true
     if (this.partial !== '') {
-      this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut)
+      // Flushed by the lifecycle, not ended by its newline: unfinished, and
+      // cut only if the cap had already cut it.
+      this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut, true)
       this.partial = ''
       this.partialCut = false
     }
@@ -233,14 +270,18 @@ export class AppLogBuffer {
     this.trim()
   }
 
-  private push(line: string, at: number, cut = false): void {
+  private push(line: string, at: number, cut = false, unfinished = false): void {
     // One line past the character cap is kept to the cap and marked cut, so
     // it never reads as the whole line and never holds the buffer open.
     const over = line.length > APP_LOG_BUFFER_MAX_CHARS
     // Joined back together so the kept head does not retain the whole
     // oversized line behind it.
     const stored = over ? [...line.slice(0, APP_LOG_BUFFER_MAX_CHARS)].join('') : line
-    this.entries.push({ at, line: stored, ...(cut || over ? { cut: true } : {}) })
+    this.entries.push({
+      at, line: stored,
+      ...(cut || over ? { cut: true } : {}),
+      ...(unfinished ? { unfinished: true } : {}),
+    })
     this.chars += stored.length
   }
 
@@ -254,7 +295,14 @@ export class AppLogBuffer {
       this.chars -= gone!.line.length
       this.droppedAt.push(gone!.at)
       if (this.droppedAt.length > 1_000) {
-        this.droppedOverflowUntil = this.droppedAt.shift()!
+        const overflowed = this.droppedAt.shift()!
+        if (this.droppedOverflow === 0) {
+          this.droppedOverflowEarliest = overflowed
+          this.droppedOverflowLatest = overflowed
+        } else {
+          this.droppedOverflowEarliest = Math.min(this.droppedOverflowEarliest, overflowed)
+          this.droppedOverflowLatest = Math.max(this.droppedOverflowLatest, overflowed)
+        }
         this.droppedOverflow++
       }
     }
@@ -269,18 +317,32 @@ export class AppLogBuffer {
     const kept = this.entries.filter((e) => e.at >= since)
     const lines = kept.map((e) => e.line)
     const cutLines = kept.map((e) => e.cut === true)
+    const unfinishedLines = kept.map((e) => e.unfinished === true)
+    const hasUnfinished = unfinishedLines.some(Boolean)
     let truncated = cutLines.some(Boolean)
     const partial = this.partial !== '' && this.partialAt >= since
     if (partial) {
       lines.push(this.partial.replace(/\r$/, ''))
       cutLines.push(this.partialCut)
+      // The unfinished last line is `partial` below, not a flushed line.
+      unfinishedLines.push(false)
       truncated = truncated || this.partialCut
     }
-    const droppedLines = this.droppedAt.filter((at) => at >= since).length
-      + (this.droppedOverflowUntil >= since ? this.droppedOverflow : 0)
+    let droppedLines = this.droppedAt.filter((at) => at >= since).length
+    let droppedLinesEstimated = false
+    if (this.droppedOverflow > 0 && since <= this.droppedOverflowEarliest) {
+      droppedLines += this.droppedOverflow
+    } else if (this.droppedOverflow > 0 && since <= this.droppedOverflowLatest) {
+      // The window starts inside the overflowed span: at least the drop at
+      // its latest moment is the window's, and the rest is no longer known.
+      droppedLines += 1
+      droppedLinesEstimated = true
+    }
     return {
       seen: this.seen, lines, droppedLines,
+      ...(droppedLinesEstimated ? { droppedLinesEstimated: true } : {}),
       ...(truncated ? { truncated: true, cutLines } : {}),
+      ...(hasUnfinished ? { unfinishedLines } : {}),
       ...(partial ? { partial: true } : {}),
     }
   }
@@ -350,21 +412,26 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
   let droppedLines = snapshot.droppedLines
   let lines = snapshot.lines
   let cutLines = snapshot.cutLines
+  let unfinishedLines = snapshot.unfinishedLines
   if (lines.length > FAILURE_LOG_MAX_LINES) {
     droppedLines += lines.length - FAILURE_LOG_MAX_LINES
     lines = lines.slice(-FAILURE_LOG_MAX_LINES)
     cutLines = cutLines?.slice(-FAILURE_LOG_MAX_LINES)
+    unfinishedLines = unfinishedLines?.slice(-FAILURE_LOG_MAX_LINES)
   }
   const values = prepareRedactions(redactions)
   let lineCut = snapshot.truncated === true
   lines = lines.map((line, i) => {
     // A line whose rest is missing may end partway through a value: the
-    // unfinished last line, which the next chunk would complete, and a line
-    // cut at the buffer's cap, whose rest was discarded. Either tail is
-    // masked as the whole value would be. A finished, uncut line ending the
-    // same way is the app's own text and stays.
+    // unfinished last line, which the next chunk would complete, a line a
+    // lifecycle mark flushed before its newline, and a line cut at the
+    // buffer's cap, whose rest was discarded. Any such tail is masked as
+    // the whole value would be. A finished, uncut line ending the same way
+    // is the app's own text and stays. Only a size cut earns the marker
+    // below; a flushed line is unfinished, not truncated.
     const cutAtBuffer = cutLines?.[i] === true
-    const tail = cutAtBuffer || (snapshot.partial === true && i === lines.length - 1)
+    const tail = cutAtBuffer || unfinishedLines?.[i] === true
+      || (snapshot.partial === true && i === lines.length - 1)
     // Redact the retained prefix first and add the marker after, so the
     // marker can neither hide a split value nor be masked itself. A line
     // also cut here already carries the marker from `bounded`.
@@ -378,7 +445,13 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
     lines = lines.slice(1)
     droppedLines++
   }
-  return { lines, truncated: droppedLines > 0 || lineCut, droppedLines }
+  const droppedLinesEstimated = snapshot.droppedLinesEstimated === true
+  return {
+    lines,
+    truncated: droppedLines > 0 || lineCut || droppedLinesEstimated,
+    droppedLines,
+    ...(droppedLinesEstimated ? { droppedLinesEstimated: true } : {}),
+  }
 }
 
 /** Where a capture reads from: the client's tree read and its log buffer. */
