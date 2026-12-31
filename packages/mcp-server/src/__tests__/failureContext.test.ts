@@ -165,6 +165,43 @@ describe('AppLogBuffer', () => {
     expect(kept.truncated).toBe(false)
   })
 
+  it('a continuation after a lifecycle mark completes the flushed line, so a secret split by the mark is masked whole', () => {
+    const buffer = new AppLogBuffer()
+    // The head alone is under the four-character tail threshold, so only
+    // keeping it with its continuation can mask both halves.
+    buffer.append('token pas', 100)
+    buffer.mark('exited', 42, 200)
+    buffer.append('sword123\n', 300)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toEqual(['token password123', '[App exited (pid 42)]'])
+    const logs = boundAppLogs(snapshot, ['password123'])
+    expect(logs).toEqual({
+      lines: ['token [redacted]', '[App exited (pid 42)]'], truncated: false, droppedLines: 0,
+    })
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines.join('\n')).not.toContain('pas')
+    expect(logs.lines.join('\n')).not.toContain('sword123')
+    // A continuation that has not reached its newline yet is still the
+    // flushed line, unfinished and masked the same way.
+    const open = new AppLogBuffer()
+    open.append('token pas', 100)
+    open.mark('exited', 42, 200)
+    open.append('sword123', 300)
+    expect(boundAppLogs(open.snapshot(0), ['password123'])).toEqual({
+      lines: ['token [redacted]', '[App exited (pid 42)]'], truncated: false, droppedLines: 0,
+    })
+  })
+
+  it('a continuation of a flushed line the cap dropped stays discarded until its newline', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)
+    buffer.mark('exited', 42, 200)
+    buffer.append('sword123\nnext line\n', 300)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toEqual(['[App exited (pid 42)]', 'next line'])
+    expect(snapshot.droppedLines).toBe(1)
+  })
+
   it('a mark flushing a line the cap already cut counts its loss, and both metadata kinds bind', () => {
     const buffer = new AppLogBuffer()
     buffer.append('x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)

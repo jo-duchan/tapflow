@@ -201,6 +201,8 @@ export interface AppLogSnapshot {
   partial?: boolean
 }
 
+type AppLogEntry = { at: number; line: string; cut?: boolean; unfinished?: boolean }
+
 /**
  * One session's app output as it arrives, held only so a failure can quote
  * the part around it. Chunks can end mid-line, so the tail is kept apart and
@@ -209,11 +211,23 @@ export interface AppLogSnapshot {
  * process, and the newest lines are the ones a failure needs.
  */
 export class AppLogBuffer {
-  private entries: Array<{ at: number; line: string; cut?: boolean; unfinished?: boolean }> = []
+  private entries: AppLogEntry[] = []
   private partial = ''
   private partialAt = 0
   /** The unfinished line already filled the character cap: the rest of it is discarded as it arrives, until its newline. */
   private partialCut = false
+  /**
+   * The unfinished line a lifecycle mark flushed, awaiting the rest of it:
+   * output arriving after the mark can still be that line continuing, so it
+   * joins back onto the flushed head rather than starting a line of its own.
+   * A typed value split across the mark then stays one line for redaction,
+   * instead of a head and a tail neither of which matches it whole, and the
+   * head keeps its unfinished tail protection until the line ends.
+   * `discard` once the cap has dropped the head: the rest of that line is
+   * discarded until its newline, as a cut line's rest is, and no text is
+   * retained for it. Never set while `partial` holds text.
+   */
+  private continued: AppLogEntry | 'discard' | undefined
   private chars = 0
   /** When the newest dropped lines arrived, so a snapshot only charges a run for drops inside its window. */
   private droppedAt: number[] = []
@@ -232,6 +246,39 @@ export class AppLogBuffer {
   append(text: string, at: number): void {
     this.seen = true
     let rest = text
+    if (this.continued !== undefined) {
+      const newline = rest.indexOf('\n')
+      const entry = this.continued === 'discard' ? undefined : this.continued
+      if (entry && !entry.cut) {
+        let end = newline < 0 ? rest.length : newline
+        if (newline >= 0 && end > 0 && rest[end - 1] === '\r') end--
+        // The joined line is held to the same character cap as every other line:
+        // past it the line is cut and the rest discarded, as below.
+        const room = APP_LOG_BUFFER_MAX_CHARS - entry.line.length
+        const kept = Math.min(end, room)
+        // Joined back together when cut, so the kept head does not retain
+        // the whole oversized continuation behind it.
+        entry.line += kept < end ? [...rest.slice(0, kept)].join('') : rest.slice(0, kept)
+        this.chars += kept
+        if (kept < end) entry.cut = true
+      }
+      if (newline < 0) {
+        this.trim()
+        return
+      }
+      if (entry) {
+        // The line is finished now, and dated by the chunk that finished
+        // it, like other completed lines.
+        entry.at = at
+        delete entry.unfinished
+      }
+      this.continued = undefined
+      rest = rest.slice(newline + 1)
+      if (rest === '') {
+        this.trim()
+        return
+      }
+    }
     if (this.partialCut) {
       const newline = rest.indexOf('\n')
       if (newline < 0) return
@@ -260,8 +307,10 @@ export class AppLogBuffer {
     this.seen = true
     if (this.partial !== '') {
       // Flushed by the lifecycle, not ended by its newline: unfinished, and
-      // cut only if the cap had already cut it.
-      this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut, true)
+      // cut only if the cap had already cut it. Kept as `continued`, so
+      // output after the mark that is really this line's rest joins back
+      // onto it instead of being read as a new line.
+      this.continued = this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut, true)
       this.partial = ''
       this.partialCut = false
     }
@@ -270,19 +319,21 @@ export class AppLogBuffer {
     this.trim()
   }
 
-  private push(line: string, at: number, cut = false, unfinished = false): void {
+  private push(line: string, at: number, cut = false, unfinished = false): AppLogEntry {
     // One line past the character cap is kept to the cap and marked cut, so
     // it never reads as the whole line and never holds the buffer open.
     const over = line.length > APP_LOG_BUFFER_MAX_CHARS
     // Joined back together so the kept head does not retain the whole
     // oversized line behind it.
     const stored = over ? [...line.slice(0, APP_LOG_BUFFER_MAX_CHARS)].join('') : line
-    this.entries.push({
+    const entry: AppLogEntry = {
       at, line: stored,
       ...(cut || over ? { cut: true } : {}),
       ...(unfinished ? { unfinished: true } : {}),
-    })
+    }
+    this.entries.push(entry)
     this.chars += stored.length
+    return entry
   }
 
   private trim(): void {
@@ -293,6 +344,9 @@ export class AppLogBuffer {
       || (this.entries.length > 0 && this.chars + this.partial.length > APP_LOG_BUFFER_MAX_CHARS)) {
       const [gone] = this.entries.splice(0, 1)
       this.chars -= gone!.line.length
+      // The flushed head is gone, so its rest can only be discarded: the
+      // marker keeps no text, and the cap still bounds what is held.
+      if (gone === this.continued) this.continued = 'discard'
       this.droppedAt.push(gone!.at)
       if (this.droppedAt.length > 1_000) {
         const overflowed = this.droppedAt.shift()!
