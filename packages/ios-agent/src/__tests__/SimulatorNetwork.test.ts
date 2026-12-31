@@ -1613,7 +1613,9 @@ describe('SimulatorNetwork', () => {
 
       vi.mocked(simctl.setStatusBarOffline).mockRejectedValue(new Error('still failing'))
       staleState([UDID], -60)
-      await vi.waitFor(() => expect(lost).toEqual([UDID]))
+      // The report comes after every retry at the bar (0.4 s) and a run of the filter host: half of the default 1 s on an
+      // idle Mac, and past it on a loaded one.
+      await vi.waitFor(() => expect(lost).toEqual([UDID]), { timeout: 4_000 })
       await net.idle()
 
       vi.mocked(simctl.setStatusBarOffline).mockReset()
@@ -1623,7 +1625,8 @@ describe('SimulatorNetwork', () => {
       writeFileSync(join(dir, 'BREAK'), '')
       await expect(net.setOffline(UDID, true)).resolves.toMatchObject({ reason: 'filter-unavailable' })
       expect(statusBar.at(-1), 'the bar enforcement-lost left on no service was never put right').toBe(`${UDID}:false`)
-    })
+    // Past the default 5 s, so that on a loaded Mac the wait above still runs out first and names what it waited for.
+    }, 15_000)
 
     /**
      * The drop count's only consumer is the log line, so that is where it can be observed.
@@ -1996,7 +1999,8 @@ describe('SimulatorNetwork', () => {
 
       // But it does not wait fifteen seconds for a rate that no longer applies.
       await vi.waitFor(() => expect(lost).toEqual([UDID]), { timeout: 6_000 })
-    })
+    // The loss comes 3-4 s after the toggle, which leaves the default 5 s too little on a loaded Mac.
+    }, 15_000)
 
     it('does not report a device lost while its own toggle is still in flight', async () => {
       // **Blocker found by review.** A device joins `this.offline` before its rule is written, so a
