@@ -5,8 +5,8 @@ import { IOSAgent } from '../IOSAgent'
 import type { SimctlWrapper } from '../SimctlWrapper'
 
 // `app:install` through `handleRelayMessage`, with no socket: what is asked in which order, what the agent knows of the
-// app after, and which installs count as in flight. Unpacking and placing the build is `installBuild`'s, in
-// `IOSAgent.test.ts`, and so is a tree runner really being replaced first.
+// app after, and which installs count as in flight. Unpacking and placing the build is `BuildInstaller`'s, in
+// `IOSAgent.test.ts` and `IOSAgent.build.test.ts`, and so is a tree runner really being replaced first.
 
 interface State { bootSeq: number; booted: boolean; appLogs: { stopLaunchStream(): number; refreshWatch(): void } }
 interface Internals {
