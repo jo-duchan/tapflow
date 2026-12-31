@@ -118,14 +118,44 @@ describe('SessionAudio', () => {
     expect(streamer.updatePids).toHaveBeenCalledTimes(2)
   })
 
-  it('launches no helper while there is nothing to tap, and gives the first processes to the next read', async () => {
+  it('launches the helper at the first read that finds processes, and once', async () => {
+    const s = setup()
+    pidsRead.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    const streamer = await s.start()
+    expect(warned()).toContain('no simulator processes to tap')
+    await poll()
+    expect(launched).not.toHaveBeenCalled()
+    await poll()
+    await poll()
+    expect(launched).toHaveBeenCalledExactlyOnceWith('/fake/audiotap-helper.app', streamer.port, [101, 102])
+    expect(streamer.updatePids).not.toHaveBeenCalled()
+    pidsRead.mockResolvedValueOnce([101, 102, 103])
+    await poll()
+    expect(streamer.updatePids).toHaveBeenCalledExactlyOnceWith([101, 102, 103])
+    expect(launched).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends the capture rather than launch late for a stream socket that closed', async () => {
     const s = setup()
     pidsRead.mockResolvedValueOnce([])
     const streamer = await s.start()
-    expect(launched).not.toHaveBeenCalled()
-    expect(warned()).toContain('no simulator processes to tap')
+    s.ws.readyState = WebSocket.CLOSED
     await poll()
-    expect(streamer.updatePids).toHaveBeenCalledExactlyOnceWith([101, 102])
+    await poll()
+    expect(launched).not.toHaveBeenCalled()
+    expect(streamer.stop).toHaveBeenCalledOnce()
+    expect(pidsRead).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not launch a helper that failed to launch again at each read', async () => {
+    const s = setup()
+    pidsRead.mockResolvedValueOnce([])
+    launched.mockImplementation(() => { throw new Error('no open') })
+    await s.start()
+    await poll()
+    await poll()
+    expect(launched).toHaveBeenCalledTimes(1)
+    expect(warned()).toContain('audiotap-helper launch failed (audio disabled): no open')
   })
 
   it('sends sound at the simulator volume, as it is now', async () => {

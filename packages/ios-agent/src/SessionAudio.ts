@@ -46,8 +46,8 @@ export class SessionAudio {
 
   /**
    * Stands up the loopback server, pumps its frames to the relay, and starts the whole-sim tap: launches the helper for
-   * the simulator's current process tree, then polls for new processes (apps, WebKit WebContent) and pushes deltas over
-   * the same socket. Does nothing where audio is off. The caller stops the last capture first.
+   * the simulator's process tree, at once or at the first poll that finds one, then polls for new processes (apps, WebKit
+   * WebContent) and pushes deltas over the same socket. Does nothing where audio is off. The caller stops the last capture first.
    */
   start(streamWs: WebSocket): void {
     if (!audioEnabled()) return
@@ -78,7 +78,7 @@ export class SessionAudio {
         capture.poll = setInterval(() => {
           if (polling) return
           polling = true
-          void this.refresh(capture).finally(() => { polling = false })
+          void this.refresh(streamWs, capture).finally(() => { polling = false })
         }, AUDIO_POLL_MS)
       })
       .catch((e) => logger.warn(`audio capture server failed to start: ${e instanceof Error ? e.message : String(e)}`))
@@ -105,19 +105,26 @@ export class SessionAudio {
     }
   }
 
-  // Re-enumerate the sim's process tree and, only when a NEW process appeared (a launched app or a
-  // freshly spawned WebKit WebContent), push the updated set so the helper rebuilds its tap. Dead pids
-  // need no rebuild — they resolve to no audio object, so the helper just stops mixing them; we still
-  // refresh the baseline so a later reappearance is detected. Rebuilding only on additions keeps
-  // short-lived daemon churn from causing constant tap teardown (audio glitches). Also tracks live sim-volume
-  // changes. Both reads are asynchronous, so the capture may have been retired by the time they land.
-  private async refresh(capture: Capture): Promise<void> {
+  // Re-enumerate the sim's process tree. The first processes found launch the helper, when the read at boot found
+  // none. After that, only when a NEW process appeared (a launched app or a freshly spawned WebKit WebContent), push
+  // the updated set so the helper rebuilds its tap. Dead pids need no rebuild — they resolve to no audio object, so
+  // the helper just stops mixing them; we still refresh the baseline so a later reappearance is detected. Rebuilding
+  // only on additions keeps short-lived daemon churn from causing constant tap teardown (audio glitches). Also tracks
+  // live sim-volume changes. Both reads are asynchronous, so the capture may have been retired by the time they land.
+  private async refresh(streamWs: WebSocket, capture: Capture): Promise<void> {
     const [pids, volume] = await Promise.all([enumerateSimPids(this.udid), readSimVolume(this.udid)])
     if (this.capture !== capture) return
     capture.volume = volume
     if (!pids.length) return
     const prev = capture.pids
-    const hasNew = !prev || pids.some((p) => !prev.has(p))
+    if (!prev) {
+      // No read has found a process until now (`ps` failed or timed out, or the tree was not up yet), so there is no
+      // helper to tell. Launching blocks the loop, as it does at boot, and is tried once per capture.
+      if (streamWs.readyState !== WebSocket.OPEN) { this.stop(); return }
+      this.launchTap(capture, pids)
+      return
+    }
+    const hasNew = pids.some((p) => !prev.has(p))
     capture.pids = new Set(pids)
     if (hasNew) capture.streamer.updatePids(pids)
   }
