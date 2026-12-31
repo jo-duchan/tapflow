@@ -2379,7 +2379,7 @@ describe('IOSAgent', () => {
       })
 
       it('goes ahead past its cap while the new runner is still starting', async () => {
-        const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40 } })
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 10_000, clear: 40 } })
         t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>(() => {}) })
         await t.boot(true, 1)
         t.send('capture:observe', 'o1', { on: false }); await t.settled()
