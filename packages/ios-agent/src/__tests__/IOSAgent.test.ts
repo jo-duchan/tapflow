@@ -115,6 +115,7 @@ import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
 import { IOSAgent, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
+import type { OfferedDevices } from '../OfferedDevices'
 import { SessionBoots } from '../SessionBoots'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
@@ -867,12 +868,12 @@ describe('IOSAgent', () => {
       // Driven at the agent's dispatcher: the relay sends `ui:tree:request` for an HTTP caller, not a browser one.
       const internals = agent as unknown as {
         app: { lastBundleIds: Map<string, string> }
-        multiPanelDevices: Set<string>
+        offeredDevices: OfferedDevices
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
       }
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      if (multiPanel) internals.multiPanelDevices.add('dev-1')
+      if (multiPanel) vi.spyOn(internals.offeredDevices, 'isMultiPanel').mockImplementation((id) => id === 'dev-1')
       const sent: Array<{ type: string; interfaceTurn?: number; aspect?: number }> = []
       const real = internals.sendMsg.bind(agent)
       internals.sendMsg = (msg) => { sent.push(msg); real(msg as never) }
@@ -910,7 +911,7 @@ describe('IOSAgent', () => {
       await waitForType(browser, 'device:ready')
       const internals = agent as unknown as {
         app: { lastBundleIds: Map<string, string> }
-        multiPanelDevices: Set<string>
+        offeredDevices: OfferedDevices
         inApp: { treeInApp: Set<string>; treeSilent: Map<string, { bundle: string; wait: AbortController }> }
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
@@ -918,7 +919,7 @@ describe('IOSAgent', () => {
       internals.app.lastBundleIds.set('dev-1', 'com.app')
       if (opts.armed ?? true) internals.inApp.treeInApp.add('dev-1')
       else internals.inApp.treeInApp.delete('dev-1')
-      if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
+      if (opts.multiPanel) vi.spyOn(internals.offeredDevices, 'isMultiPanel').mockImplementation((id) => id === 'dev-1')
       const sent: Array<{ type: string; requestId?: string; elements?: Array<{ label: string }>; interfaceTurn?: number; aspect?: number; message?: string }> = []
       const real = internals.sendMsg.bind(agent)
       internals.sendMsg = (msg) => { sent.push(msg as never); real(msg as never) }
@@ -1182,7 +1183,7 @@ describe('IOSAgent', () => {
       await waitForType(browser, 'device:ready')
       const internals = agent as unknown as {
         app: { lastBundleIds: Map<string, string> }
-        multiPanelDevices: Set<string>
+        offeredDevices: OfferedDevices
         inApp: { treeInApp: Set<string>; reachInApp: Set<string>; treeSilent: Map<string, { bundle: string; wait: AbortController }> }
         deviceStates: Map<string, { boots: SessionBoots }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; targets?: unknown }): void
@@ -1193,7 +1194,7 @@ describe('IOSAgent', () => {
       else internals.inApp.treeInApp.delete('dev-1')
       if (opts.reach ?? true) internals.inApp.reachInApp.add('dev-1')
       else internals.inApp.reachInApp.delete('dev-1')
-      if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
+      if (opts.multiPanel) vi.spyOn(internals.offeredDevices, 'isMultiPanel').mockImplementation((id) => id === 'dev-1')
       if (opts.silent) internals.inApp.treeSilent.set('dev-1', { bundle: 'com.app', wait: new AbortController() })
       const sent: Array<{ type: string; requestId?: string; results?: unknown[] }> = []
       const real = internals.sendMsg.bind(agent)
@@ -7924,6 +7925,7 @@ describe('IOSAgent', () => {
       const listed = await waitForType(browser, 'agents:listed')
       const sessions = listed.sessions as Array<{ devices: Array<{ formFactor?: string }> }>
       expect(sessions.flatMap((s) => s.devices)[0]?.formFactor).toBe('phone')
+      expect(simctl.formFactorsByType).toHaveBeenCalledTimes(2) // a connect asks again, unlike a re-read
       agent.disconnect()
       browser.close()
     })
