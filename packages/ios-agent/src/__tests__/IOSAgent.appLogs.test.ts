@@ -73,7 +73,7 @@ function setup(retryMs = 1) {
   internals.sendMsg = (msg) => { sent.push(msg) }
   internals.relayFeatures = ['app-logs']
   internals.ws = { readyState: 1, bufferedAmount: 0 }
-  internals.network = { target: async () => {}, markLaunched: () => {}, forget: async () => {} }
+  Object.assign(internals.network, { target: async () => {}, markLaunched: () => {}, forget: async () => {} })
   internals.observeApp = async () => {}
   internals.accessibilityBeforeLaunch = async () => {}
   internals.installBuild = async () => {}
