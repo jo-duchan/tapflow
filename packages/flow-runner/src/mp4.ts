@@ -67,6 +67,19 @@ interface Sample {
  * paper over. `durationMs` places the end of the last sample on the samples' clock.
  */
 export function muxH264Mp4(samples: Mp4SampleInput[], opts: { durationMs?: number } = {}): Buffer {
+  return muxH264Mp4WithDuration(samples, opts).mp4
+}
+
+/**
+ * The mux and the duration it encoded. The two can differ from the end the caller asked for:
+ * a burst of samples at one instant still takes a millisecond each in the table, and the last
+ * sample keeps a floor under its hold, so a recording cut at its last frame (the `freeze()`
+ * fallback) plays a little past that frame. Whoever reports a duration reports this one, or
+ * the report and the file disagree.
+ */
+function muxH264Mp4WithDuration(
+  samples: Mp4SampleInput[], opts: { durationMs?: number } = {},
+): { mp4: Buffer; durationMs: number } {
   let sps: Uint8Array | undefined
   let pps: Uint8Array | undefined
   const kept: Sample[] = []
@@ -168,7 +181,10 @@ export function muxH264Mp4(samples: Mp4SampleInput[], opts: { durationMs?: numbe
           box('stbl', stsd, stts, stss, stsz, stsc,
             fullBox('stco', 0, 0, u32(1), u32(chunkOffset)))))))
   const moovSize = moov(0).length
-  return Buffer.concat([ftyp, moov(ftyp.length + moovSize + 8), box('mdat', mdatBody)])
+  return {
+    mp4: Buffer.concat([ftyp, moov(ftyp.length + moovSize + 8), box('mdat', mdatBody)]),
+    durationMs: totalMs,
+  }
 }
 
 /** The most one recording keeps in memory. The flow video cap, for the same reason: a recording
@@ -201,6 +217,7 @@ export interface RecordingStatus {
 export interface FinishedRecording {
   mp4: Buffer
   frames: number
+  /** The duration encoded in the MP4, sample floors included, not the wall-clock span. */
   durationMs: number
   truncated?: 'size-limit' | 'sps-changed'
 }
@@ -313,10 +330,12 @@ export class Mp4Recorder {
           'no decodable H.264 keyframe arrived while recording, so there is nothing to mux')
     }
     // Truncated or frozen, the end is the cutoff; otherwise the clock now, so a still
-    // screen's last frame holds until the recording is stopped.
-    const durationMs = Math.max(0, (this.cutoffAt ?? this.now()) - this.clockBase)
+    // screen's last frame holds until the recording is stopped. The duration reported is
+    // the one the mux encoded, which the sample floors can push past that end.
+    const endMs = Math.max(0, (this.cutoffAt ?? this.now()) - this.clockBase)
+    const { mp4, durationMs } = muxH264Mp4WithDuration(this.samples, { durationMs: endMs })
     return {
-      mp4: muxH264Mp4(this.samples, { durationMs }),
+      mp4,
       frames: this.samples.length,
       durationMs,
       ...(this.truncated ? { truncated: this.truncated } : {}),

@@ -55,6 +55,8 @@ interface SetupOpts {
   stream?: (sessionId: string, on: boolean) => Promise<boolean>
   upload?: (sessionId: string, mp4: Buffer) => Promise<string>
   released?: (sessionId: string) => string | undefined
+  /** Full control of disconnectDevice, for a leave whose send throws. */
+  disconnect?: (sessionId: string) => void
 }
 
 function setup(opts: SetupOpts = {}) {
@@ -78,7 +80,7 @@ function setup(opts: SetupOpts = {}) {
   const connectDevice = vi.fn(async (_sessionId: string) => ({
     watchUrl: 'http://relay.test/watch', streaming: true,
   }))
-  const disconnectDevice = vi.fn((_sessionId: string) => {})
+  const disconnectDevice = vi.fn((sessionId: string) => { opts.disconnect?.(sessionId) })
   const onFrame = vi.fn((fn: (frame: Buffer) => void) => {
     listener = fn
     return () => { if (listener === fn) listener = null }
@@ -428,14 +430,15 @@ describe('recording tools', () => {
       now += 1_000
       feed(frame(P, false))
       // The loss itself was never reported to the tools, so its time is not known: the
-      // recording ends at the last frame kept, not whenever this discovery happens.
+      // recording ends at the last frame kept, not whenever this discovery happens. The
+      // reported duration is the encoded one, so that frame's 33 ms sample floor counts.
       now += 60_000
       released = true
       expect((await call('recording_status', { sessionId: 's1' })).json)
-        .toMatchObject({ recording: false, awaitingUpload: true, interrupted: true, frames: 2, durationMs: 1_000 })
+        .toMatchObject({ recording: false, awaitingUpload: true, interrupted: true, frames: 2, durationMs: 1_033 })
       expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
       const stopped = await call('stop_recording', { sessionId: 's1' })
-      expect(stopped.json).toMatchObject({ url: expect.any(String), frames: 2, durationMs: 1_000, interrupted: true })
+      expect(stopped.json).toMatchObject({ url: expect.any(String), frames: 2, durationMs: 1_033, interrupted: true })
       expect(stopped.json).not.toHaveProperty('streamLeftOn')
       // No stream-off was attempted against the released session, and no ownership is retained.
       expect(setSessionStream.mock.calls).toEqual([['s1', true]])
@@ -455,6 +458,29 @@ describe('recording tools', () => {
     released = true
     const gone = await call('disconnect_device', { sessionId: 's1' })
     expect(gone.json).toMatchObject({ disconnected: true, recordingDiscarded: true })
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('a disconnect whose leave fails keeps the recording, still attached, for a retry', async () => {
+    let leaveFails = true
+    const { call, feed, disconnectDevice } = setup({
+      disconnect: () => { if (leaveFails) throw new Error('Not connected to relay') },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const failed = await call('disconnect_device', { sessionId: 's1' })
+    expect(failed.res.isError).toBe(true)
+    expect(failed.text).toContain('disconnect_device failed: Not connected to relay')
+    expect(failed.text).not.toContain('recordingDiscarded')
+    // The recording was not discarded under the failed leave: it is still the current one
+    // and its frame listener is still attached, so it keeps recording.
+    feed(frame(P, false))
+    expect((await call('recording_status', { sessionId: 's1' })).json)
+      .toMatchObject({ recording: true, sessionId: 's1', frames: 2 })
+    leaveFails = false
+    const gone = await call('disconnect_device', { sessionId: 's1' })
+    expect(gone.json).toMatchObject({ disconnected: true, recordingDiscarded: true })
+    expect(disconnectDevice).toHaveBeenCalledTimes(2)
     expect((await call('recording_status')).json).toEqual({ recording: false })
   })
 

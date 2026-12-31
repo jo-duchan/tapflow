@@ -974,17 +974,22 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     },
     async ({ sessionId }) => {
       try {
-        // Discard by identity, and remember it: a start or stop still in flight for this
-        // recording must neither clear a newer one nor resurrect this one as an orphan, since
-        // the leave below ends its stream ownership at the relay.
+        // The leave goes first, and the discard follows it with no await between:
+        // disconnectDevice is synchronous and its send throws on a closed socket, and a
+        // leave that never left must not take the recording with it. Nothing can interleave
+        // the two, so no frame lands in a recording about to be discarded and no start or
+        // stop continuation runs before the discard is remembered.
         const state = videoRecording?.sessionId === sessionId ? videoRecording : null
         const discarded = state !== null
+        client.disconnectDevice(sessionId)
+        // Discard by identity, and remember it: a start or stop still in flight for this
+        // recording must neither clear a newer one nor resurrect this one as an orphan, since
+        // the leave above ended its stream ownership at the relay.
         if (state) {
           discardedRecordings.add(state)
           if (state.kind === 'recording') state.detach()
           if (videoRecording === state) videoRecording = null
         }
-        client.disconnectDevice(sessionId)
         heldOffline.delete(sessionId)
         // The leave asks for online. If that fails too, the next offline heard is taken as somebody's.
         stranded.delete(sessionId)

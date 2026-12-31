@@ -64,6 +64,12 @@ function find(buf: Buffer, path: string[]): Box {
   }
   return found!
 }
+/** The duration the file itself declares: mvhd's, at its timescale. */
+function encodedDurationMs(mp4: Buffer): number {
+  const mvhd = find(mp4, ['moov', 'mvhd'])
+  expect(mvhd.body.readUInt32BE(12)).toBe(1000) // timescale, so the duration reads as ms
+  return mvhd.body.readUInt32BE(16)
+}
 
 describe('muxH264Mp4', () => {
   it('writes ftyp, moov, mdat, with the parameter sets in avcC and samples length-prefixed', () => {
@@ -166,6 +172,7 @@ describe('Mp4Recorder', () => {
     const done = recorder.finish()
     expect(done.frames).toBe(2)
     expect(done.durationMs).toBe(300)
+    expect(done.durationMs).toBe(encodedDurationMs(done.mp4))
     expect(boxes(done.mp4).map((b) => b.type)).toEqual(['ftyp', 'moov', 'mdat'])
   })
 
@@ -234,7 +241,43 @@ describe('Mp4Recorder', () => {
     recorder.frame(enveloped(P(), false))
     c.advance(60_000)
     recorder.freeze()
-    expect(recorder.finish()).toMatchObject({ frames: 2, durationMs: 100 })
+    // The cutoff is the last frame, and its sample keeps the 33 ms floor past it, so the
+    // reported duration is the encoded 133, not the 100 ms span to that frame.
+    const done = recorder.finish()
+    expect(done).toMatchObject({ frames: 2, durationMs: 133 })
+    expect(done.durationMs).toBe(encodedDurationMs(done.mp4))
+  })
+
+  it('reports the encoded duration where the sample floors push past the recording end', () => {
+    // Finished the instant its only frame arrived: the span is 0, the sample floor is 33.
+    const instant = new Mp4Recorder({ now: clock().now })
+    instant.frame(enveloped(IDR(), true))
+    const instantDone = instant.finish()
+    expect(instantDone.durationMs).toBe(33)
+    expect(instantDone.durationMs).toBe(encodedDurationMs(instantDone.mp4))
+
+    // A burst at one instant, frozen with no loss time: 1 ms for the first sample's floor,
+    // then the last sample's 33, where the span to the last frame is 0.
+    const burst = new Mp4Recorder({ now: clock().now })
+    burst.frame(enveloped(IDR(), true))
+    burst.frame(enveloped(P(), false))
+    burst.freeze()
+    const burstDone = burst.finish()
+    expect(burstDone.durationMs).toBe(34)
+    expect(burstDone.durationMs).toBe(encodedDurationMs(burstDone.mp4))
+
+    // Frozen 10 ms after the last frame: that hold is under the floor, so the file plays
+    // 133 ms where the span to the loss is 110.
+    const c = clock()
+    const cutShort = new Mp4Recorder({ now: c.now })
+    cutShort.frame(enveloped(IDR(), true))
+    c.advance(100)
+    cutShort.frame(enveloped(P(), false))
+    c.advance(10)
+    cutShort.freeze(c.now())
+    const cutShortDone = cutShort.finish()
+    expect(cutShortDone.durationMs).toBe(133)
+    expect(cutShortDone.durationMs).toBe(encodedDurationMs(cutShortDone.mp4))
   })
 
   it('cuts the recording where the SPS changes, rather than muxing against the first one', () => {
