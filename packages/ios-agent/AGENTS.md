@@ -88,6 +88,9 @@ operation read the typed text). Unreadable, it is emptied. A restore that cannot
 counts as unconfirmed, not as done — empties the pasteboard instead, losing what the person had copied rather than leaving
 the text. Either way it is logged without the values, and the input still answers done: the text landed.
 
+Whatever writes the pasteboard (clipboard requests, typing, a run reset) goes through one queue per device,
+`DeviceClipboard.exclusive`.
+
 **The wait is the part to measure before touching.** The chord is sent, not read: the app reads the pasteboard when it
 handles Cmd+V, and a restore that lands first pastes the old contents. Measured on iPhone 17 Pro iOS 26.4 with the UIKit
 sample (2026-11-08): restoring 0, 30 and 100 ms after the chord landed the typed text 20/20 each, idle and at a load
