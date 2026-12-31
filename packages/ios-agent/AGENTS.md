@@ -445,7 +445,7 @@ Five things about it are easy to undo by accident:
   bounds it whatever the lifetime, and it self-clears, so a session that briefly could not start a
   helper is not left without input until the device is rebooted.
 - **A helper must never outlive the reference to it.** `presentDevice` stops the outgoing helper,
-  and `cleanupDeviceState`'s callers `retire` the session's boots (`SessionBoots`) so a boot still awaiting simctl cannot install one onto
+  and `DeviceTeardown.endSession`'s callers `retire` the session's boots (`SessionBoots`) so a boot still awaiting simctl cannot install one onto
   a state that reconnect has already dropped. Both used to leak a single child process; a
   self-reviving one would respawn for the life of the agent with nothing left to stop it.
 

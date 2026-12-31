@@ -151,7 +151,7 @@ export function useDeviceReboot({ sessionId, deviceId, deviceReady, send, handle
       if (requestId.current !== waitingOn) return
       // **The id is deliberately kept.** Clearing it here dropped the answer when it did arrive late,
       // and a dropped answer is not a stalled restart — it is a device left powered off with nothing
-      // in the app that will boot it again. `IOSAgent.handleDeviceShutdown` tears the streamer down
+      // in the app that will boot it again. `DeviceTeardown.shutDown` tears the streamer down
       // before it awaits `simctl shutdown`, and the relay tells the browser nothing when that socket
       // closes, so `deviceReady` stays true and the canvas holds its last frame: a device that reads
       // as running, under a message saying it probably is.
