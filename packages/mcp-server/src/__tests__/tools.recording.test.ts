@@ -48,31 +48,50 @@ function frame(payload: Buffer, keyframe: boolean, jpeg = false): Buffer {
   return Buffer.concat([header, payload])
 }
 
-function setup(opts: { streamError?: Error; uploadFailsOnce?: boolean } = {}) {
+interface SetupOpts {
+  streamError?: Error
+  uploadFailsOnce?: boolean
+  /** Full control of setSessionStream, for deferred and failing stream toggles. */
+  stream?: (sessionId: string, on: boolean) => Promise<boolean>
+  upload?: (sessionId: string, mp4: Buffer) => Promise<string>
+  released?: (sessionId: string) => string | undefined
+}
+
+function setup(opts: SetupOpts = {}) {
   const handlers = new Map<string, Handler>()
   const server = {
     registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) },
   }
   let listener: ((frame: Buffer) => void) | null = null
-  const setSessionStream = vi.fn(async (_sessionId: string, on: boolean) => {
+  const setSessionStream = vi.fn(async (sessionId: string, on: boolean) => {
+    if (opts.stream) return opts.stream(sessionId, on)
     if (opts.streamError && on) throw opts.streamError
     return on
   })
   let uploads = 0
-  const uploadRecording = vi.fn(async (_sessionId: string, _mp4: Buffer) => {
+  const uploadRecording = vi.fn(async (sessionId: string, mp4: Buffer) => {
+    if (opts.upload) return opts.upload(sessionId, mp4)
     uploads++
     if (opts.uploadFailsOnce && uploads === 1) throw new Error('relay refused the upload')
     return 'http://relay.test/api/v1/recordings/recording.mp4'
   })
+  const connectDevice = vi.fn(async (_sessionId: string) => ({
+    watchUrl: 'http://relay.test/watch', streaming: true,
+  }))
+  const disconnectDevice = vi.fn((_sessionId: string) => {})
+  const onFrame = vi.fn((fn: (frame: Buffer) => void) => {
+    listener = fn
+    return () => { if (listener === fn) listener = null }
+  })
   const client = {
     reconnectIfClosed: vi.fn(async () => {}),
-    releasedByReconnect: vi.fn(() => undefined),
-    onFrame: vi.fn((fn: (frame: Buffer) => void) => {
-      listener = fn
-      return () => { listener = null }
-    }),
+    releasedByReconnect: vi.fn((sessionId: string) => opts.released?.(sessionId)),
+    onFrame,
     setSessionStream,
     uploadRecording,
+    connectDevice,
+    disconnectDevice,
+    isOffline: vi.fn(() => false),
   } as unknown as TapflowClient
   registerTools(server as unknown as McpServer, client)
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -80,7 +99,20 @@ function setup(opts: { streamError?: Error; uploadFailsOnce?: boolean } = {}) {
     const text = res.content.find((c) => c.type === 'text')?.text ?? ''
     return { res, text, json: res.isError ? null : JSON.parse(text) as Record<string, unknown> }
   }
-  return { call, feed: (f: Buffer) => listener?.(f), setSessionStream, uploadRecording }
+  /** The raw handler promise, for overlapping calls that must not be awaited one by one. */
+  const raw = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
+  return {
+    call, raw, feed: (f: Buffer) => listener?.(f), setSessionStream, uploadRecording,
+    connectDevice, disconnectDevice, onFrame,
+  }
+}
+
+/** A promise the test settles by hand, to hold a stream toggle or upload in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
 }
 
 describe('recording tools', () => {
@@ -152,6 +184,284 @@ describe('recording tools', () => {
     const started = await call('start_recording', { sessionId: 's1' })
     expect(started.res.isError).toBe(true)
     expect(started.text).toContain('predates session:stream')
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('confirms the stream off after a failed start before releasing the slot', async () => {
+    const { call, setSessionStream } = setup({ streamError: new Error('stream-on timed out') })
+    expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    // The enable may have landed despite the timeout, so cleanup turns it off and confirms.
+    expect(setSessionStream.mock.calls).toEqual([['s1', true], ['s1', false]])
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('retains stream ownership when cleanup cannot confirm off, and clears it before the next listener', async () => {
+    let offFails = true
+    const { call, onFrame } = setup({
+      stream: async (_sessionId, on) => {
+        if (on) throw new Error('stream-on timed out')
+        if (offFails) throw new Error('stream-off timed out')
+        return false
+      },
+    })
+    expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: false, streamLeftOn: true, sessionId: 's1' })
+    // A new recording must not attach a listener while the old stream may still send.
+    const blocked = await call('start_recording', { sessionId: 's2' })
+    expect(blocked.res.isError).toBe(true)
+    expect(blocked.text).toContain('may still be on')
+    expect(onFrame).toHaveBeenCalledTimes(1)
+    offFails = false
+    // Once off is confirmed the slot releases, and the next start proceeds to its own enable,
+    // which this relay refuses, so it ends with no recording and no ownership left.
+    expect((await call('start_recording', { sessionId: 's2' })).res.isError).toBe(true)
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('keeps ownership after a stop whose stream-off fails, until a later start confirms it off', async () => {
+    let offFails = true
+    const { call, feed } = setup({
+      stream: async (_sessionId, on) => {
+        if (!on && offFails) throw new Error('stream-off timed out')
+        return on
+      },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const stopped = await call('stop_recording', { sessionId: 's1' })
+    expect(stopped.json).toMatchObject({ url: expect.any(String), streamLeftOn: true })
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: false, streamLeftOn: true, sessionId: 's1' })
+    expect((await call('start_recording', { sessionId: 's2' })).res.isError).toBe(true)
+    offFails = false
+    expect((await call('start_recording', { sessionId: 's2' })).json)
+      .toMatchObject({ recording: true, sessionId: 's2' })
+  })
+
+  it('keeps ownership when finish refuses and stream-off fails, and stop retries the turn-off', async () => {
+    let offFails = true
+    const { call, feed } = setup({
+      stream: async (_sessionId, on) => {
+        if (!on && offFails) throw new Error('stream-off timed out')
+        return on
+      },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(Buffer.from([0xff, 0xd8, 1, 2]), false, true))
+    const stopped = await call('stop_recording', { sessionId: 's1' })
+    expect(stopped.res.isError).toBe(true)
+    expect(stopped.text).toContain('JPEG')
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: false, streamLeftOn: true, sessionId: 's1' })
+    offFails = false
+    expect((await call('stop_recording', { sessionId: 's1' })).json)
+      .toMatchObject({ recording: false, streamTurnedOff: true })
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('shares one upload between overlapping stops of an active recording', async () => {
+    const upload = deferred<string>()
+    const { call, raw, feed, uploadRecording } = setup({ upload: () => upload.promise })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const first = raw('stop_recording', { sessionId: 's1' })
+    const second = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    upload.resolve('http://relay.test/api/v1/recordings/recording.mp4')
+    const [a, b] = await Promise.all([first, second])
+    expect(a.isError).toBeUndefined()
+    expect(b).toBe(a)
+    expect(uploadRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares one upload between overlapping stops retrying a finished recording', async () => {
+    let attempts = 0
+    const upload = deferred<string>()
+    const { call, raw, feed, uploadRecording } = setup({
+      upload: async () => {
+        attempts++
+        if (attempts === 1) throw new Error('relay refused the upload')
+        return upload.promise
+      },
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    expect((await call('stop_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    expect((await call('recording_status')).json).toMatchObject({ awaitingUpload: true })
+    const first = raw('stop_recording', { sessionId: 's1' })
+    const second = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    upload.resolve('http://relay.test/api/v1/recordings/recording.mp4')
+    const [a, b] = await Promise.all([first, second])
+    expect(b).toBe(a)
+    expect(uploadRecording).toHaveBeenCalledTimes(2)
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('a late start rejection does not clear a newer recording', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed } = setup({
+      stream: async (sessionId, on) => {
+        if (sessionId === 's1' && on) return enable.promise
+        return on
+      },
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    await call('disconnect_device', { sessionId: 's1' })
+    expect((await call('start_recording', { sessionId: 's2' })).json)
+      .toMatchObject({ recording: true, sessionId: 's2' })
+    enable.reject(new Error('stream-on timed out'))
+    const started = await starting
+    expect(started.isError).toBe(true)
+    feed(frame(IDR, true))
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: true, sessionId: 's2', frames: 1 })
+  })
+
+  it('an upload completing after a discard does not clear a newer recording', async () => {
+    const upload = deferred<string>()
+    const { call, raw, feed } = setup({ upload: () => upload.promise })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const stopping = raw('stop_recording', { sessionId: 's1' })
+    // Let the stop reach the upload before discarding under it.
+    await new Promise((r) => setTimeout(r, 0))
+    await call('disconnect_device', { sessionId: 's1' })
+    expect((await call('start_recording', { sessionId: 's2' })).json)
+      .toMatchObject({ recording: true, sessionId: 's2' })
+    upload.resolve('http://relay.test/api/v1/recordings/recording.mp4')
+    const stopped = await stopping
+    expect(stopped.isError).toBeUndefined()
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: true, sessionId: 's2' })
+  })
+
+  it('a stop during start waits for the enable, then finalizes that recording', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed, uploadRecording } = setup({
+      stream: async (_sessionId, on) => (on ? enable.promise : on),
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    feed(frame(IDR, true))
+    const stopping = raw('stop_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    enable.resolve(true)
+    expect((await starting).isError).toBeUndefined()
+    const stopped = await stopping
+    expect(stopped.isError).toBeUndefined()
+    expect(uploadRecording).toHaveBeenCalledTimes(1)
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('freezes the duration at detach, before stream cleanup waits', async () => {
+    const off = deferred<boolean>()
+    const { call, raw, feed } = setup({
+      stream: async (_sessionId, on) => (on ? true : off.promise),
+    })
+    let now = 1_000_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await call('start_recording', { sessionId: 's1' })
+      feed(frame(IDR, true))
+      now += 2_000
+      const stopping = raw('stop_recording', { sessionId: 's1' })
+      // The wrapper reconnect check runs first; let the stop detach and freeze before time moves.
+      await new Promise((r) => setTimeout(r, 0))
+      now += 60_000
+      off.resolve(false)
+      const stopped = await stopping
+      const json = JSON.parse(stopped.content.find((c) => c.type === 'text')!.text!) as Record<string, unknown>
+      expect(json).toMatchObject({ frames: 1, durationMs: 2_000 })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('ends a recording as interrupted on a same-session rejoin, and stop uploads it marked', async () => {
+    const { call, feed, setSessionStream } = setup()
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    const joined = await call('connect_device', { sessionId: 's1' })
+    expect(joined.json).toMatchObject({ connected: true, recordingInterrupted: true })
+    // The join turned the holder stream off; nothing turned it back on behind the agent.
+    expect(setSessionStream.mock.calls).toEqual([['s1', true]])
+    expect((await call('recording_status')).json)
+      .toMatchObject({ recording: false, awaitingUpload: true, interrupted: true, frames: 1 })
+    const stopped = await call('stop_recording', { sessionId: 's1' })
+    expect(stopped.json).toMatchObject({ url: expect.any(String), interrupted: true })
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('session loss does not block local finalization, status, or discard, but gates start', async () => {
+    let released = false
+    const { call, feed, setSessionStream } = setup({
+      released: (sessionId) => (released && sessionId === 's1' ? 'reconnected and session s1 went with the old connection' : undefined),
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    released = true
+    expect((await call('recording_status', { sessionId: 's1' })).json)
+      .toMatchObject({ recording: true, sessionId: 's1', frames: 1 })
+    expect((await call('start_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    const stopped = await call('stop_recording', { sessionId: 's1' })
+    expect(stopped.json).toMatchObject({ url: expect.any(String), frames: 1 })
+    expect(stopped.json).not.toHaveProperty('streamLeftOn')
+    // No stream-off was attempted against the released session, and no ownership is retained.
+    expect(setSessionStream.mock.calls).toEqual([['s1', true]])
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('disconnect discards a recording even when its session was released by a reconnect', async () => {
+    let released = false
+    const { call, feed } = setup({
+      released: (sessionId) => (released && sessionId === 's1' ? 'reconnected and session s1 went with the old connection' : undefined),
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    released = true
+    const gone = await call('disconnect_device', { sessionId: 's1' })
+    expect(gone.json).toMatchObject({ disconnected: true, recordingDiscarded: true })
+    expect((await call('recording_status')).json).toEqual({ recording: false })
+  })
+
+  it('a rejoin during start interrupts it, and the late enable is turned back off', async () => {
+    const enable = deferred<boolean>()
+    const { call, raw, feed, setSessionStream } = setup({
+      stream: async (_sessionId, on) => (on ? enable.promise : false),
+    })
+    const starting = raw('start_recording', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    feed(frame(IDR, true))
+    const joined = await call('connect_device', { sessionId: 's1' })
+    expect(joined.json).toMatchObject({ recordingInterrupted: true })
+    expect((await call('recording_status')).json)
+      .toMatchObject({ awaitingUpload: true, interrupted: true, streamLeftOn: true })
+    enable.resolve(true)
+    expect((await starting).isError).toBe(true)
+    // The late enable was confirmed back off, so the finished recording holds no ownership.
+    expect(setSessionStream.mock.calls).toEqual([['s1', true], ['s1', false]])
+    expect((await call('recording_status')).json).toMatchObject({ awaitingUpload: true, interrupted: true })
+    expect((await call('recording_status')).json).not.toHaveProperty('streamLeftOn')
+    expect((await call('stop_recording', { sessionId: 's1' })).json)
+      .toMatchObject({ url: expect.any(String), interrupted: true })
+  })
+
+  it('an upload retry after session loss still uploads the finished recording', async () => {
+    let released = false
+    const { call, feed } = setup({
+      uploadFailsOnce: true,
+      released: (sessionId) => (released && sessionId === 's1' ? 'reconnected and session s1 went with the old connection' : undefined),
+    })
+    await call('start_recording', { sessionId: 's1' })
+    feed(frame(IDR, true))
+    expect((await call('stop_recording', { sessionId: 's1' })).res.isError).toBe(true)
+    released = true
+    expect((await call('stop_recording', { sessionId: 's1' })).json)
+      .toMatchObject({ url: expect.any(String), frames: 1 })
     expect((await call('recording_status')).json).toEqual({ recording: false })
   })
 })

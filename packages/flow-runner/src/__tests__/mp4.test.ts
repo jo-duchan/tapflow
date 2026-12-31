@@ -119,6 +119,26 @@ describe('muxH264Mp4', () => {
     expect(entries).toEqual([[1, 100], [1, 1], [1, 2_000]])
   })
 
+  it('muxes 130k samples, past the argument count a spread into the sample tables survives', () => {
+    // Alternating deltas keep stts at one entry per sample and every second sample a keyframe,
+    // so all three tables grow with the sample count.
+    const count = 130_000
+    const samples = Array.from({ length: count }, (_, i) => ({
+      data: i === 0 ? IDR() : P(),
+      atMs: i * 33 + (i % 2),
+      keyframe: i % 2 === 0,
+    }))
+    const mp4 = muxH264Mp4(samples, { durationMs: count * 33 })
+    const stsz = find(mp4, ['moov', 'trak', 'mdia', 'minf', 'stbl', 'stsz'])
+    expect(stsz.body.readUInt32BE(8)).toBe(count)
+    expect(stsz.body.length).toBe(12 + count * 4)
+    const stss = find(mp4, ['moov', 'trak', 'mdia', 'minf', 'stbl', 'stss'])
+    expect(stss.body.readUInt32BE(4)).toBe(count / 2)
+    expect(stss.body.readUInt32BE(stss.body.length - 4)).toBe(count - 1)
+    const stts = find(mp4, ['moov', 'trak', 'mdia', 'minf', 'stbl', 'stts'])
+    expect(stts.body.readUInt32BE(4)).toBeGreaterThan(count - 2)
+  })
+
   it('refuses samples with no parameter sets, and an SPS with no picture size', () => {
     expect(() => muxH264Mp4([{ data: P(), atMs: 0, keyframe: false }])).toThrow(/no SPS\/PPS/)
     expect(() => muxH264Mp4([])).toThrow(/no SPS\/PPS/)
@@ -174,19 +194,27 @@ describe('Mp4Recorder', () => {
     const c = clock()
     const recorder = new Mp4Recorder({ now: c.now, maxBytes: IDR().length + P().length })
     recorder.frame(enveloped(IDR(), true))
+    c.advance(100)
     recorder.frame(enveloped(P(), false))
-    recorder.frame(enveloped(P(4), false))
+    c.advance(100)
+    recorder.frame(enveloped(P(4), false)) // past the cap: the cutoff
     expect(recorder.status).toMatchObject({ frames: 2, truncated: 'size-limit' })
-    expect(recorder.finish()).toMatchObject({ frames: 2, truncated: 'size-limit' })
+    // Finished long after the cutoff, the duration still ends at the cutoff frame, so the
+    // last kept frame does not hold for the time nobody was recording.
+    c.advance(60_000)
+    expect(recorder.finish()).toMatchObject({ frames: 2, truncated: 'size-limit', durationMs: 200 })
   })
 
   it('cuts the recording where the SPS changes, rather than muxing against the first one', () => {
-    const recorder = new Mp4Recorder({ now: clock().now })
+    const c = clock()
+    const recorder = new Mp4Recorder({ now: c.now })
     recorder.frame(enveloped(IDR(), true))
+    c.advance(250)
     const rotated = annexB(spsNal(30, 40), PPS, Buffer.from([0x65, 5, 5]))
-    recorder.frame(enveloped(rotated, true))
+    recorder.frame(enveloped(rotated, true)) // the cutoff
     recorder.frame(enveloped(P(), false))
     expect(recorder.status).toMatchObject({ frames: 1, truncated: 'sps-changed' })
-    expect(recorder.finish().frames).toBe(1)
+    c.advance(60_000)
+    expect(recorder.finish()).toMatchObject({ frames: 1, durationMs: 250 })
   })
 })

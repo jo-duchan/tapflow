@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer } from '../RelayServer'
+import { IDR_REQUEST_THROTTLE_MS, RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { barrier, waitForOpen, waitForType } from '@tapflowio/test-utils'
 import { writeEnvelopeHeader, CODEC_H264 } from '@tapflowio/agent-core/utils'
@@ -114,6 +114,33 @@ describe('session:stream through the relay', () => {
     await setStream(mcp, true, 'on-2')
     await barrier(agent)
     expect(again).toBe(false)
+  })
+
+  it('asks for an IDR again on a turn-on after the throttle window, and not inside it', async () => {
+    // Only Date is faked: the sockets and their barriers run on real timers, while the
+    // throttle reads the clock this test advances by hand.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const mcp = await holder()
+      let idrs = 0
+      agent.on('message', (d) => { if (String(d).includes('stream:request-idr')) idrs++ })
+      await setStream(mcp, true, 'on-1')
+      await barrier(agent)
+      expect(idrs).toBe(1)
+      // Off and on again inside the window: a real change, but the throttle drops the ask.
+      await setStream(mcp, false, 'off-1')
+      await setStream(mcp, true, 'on-2')
+      await barrier(agent)
+      expect(idrs).toBe(1)
+      // Past the window, the next turn-on asks again.
+      await setStream(mcp, false, 'off-2')
+      vi.setSystemTime(Date.now() + IDR_REQUEST_THROTTLE_MS + 1)
+      await setStream(mcp, true, 'on-3')
+      await barrier(agent)
+      expect(idrs).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('refuses a client that does not hold the session, and leaves the setting alone', async () => {

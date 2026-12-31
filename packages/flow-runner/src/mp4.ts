@@ -123,13 +123,24 @@ export function muxH264Mp4(samples: Mp4SampleInput[], opts: { durationMs?: numbe
     if (last && last.delta === delta) last.count++
     else sttsEntries.push({ count: 1, delta })
   }
-  const stts = fullBox('stts', 0, 0, u32(sttsEntries.length),
-    ...sttsEntries.flatMap((e) => [u32(e.count, e.delta)]))
+  // The sample tables are written into preallocated buffers, never spread into call arguments:
+  // a long recording holds well past the argument count a spread survives (about 130k samples
+  // threw RangeError), and the tables are the one place that grows with every frame.
+  const sttsBody = Buffer.alloc(sttsEntries.length * 8)
+  sttsEntries.forEach((e, i) => {
+    sttsBody.writeUInt32BE(e.count >>> 0, i * 8)
+    sttsBody.writeUInt32BE(e.delta >>> 0, i * 8 + 4)
+  })
+  const stts = fullBox('stts', 0, 0, u32(sttsEntries.length), sttsBody)
   const keyframes = kept.flatMap((sample, i) => (sample.keyframe ? [i + 1] : []))
+  const stssBody = Buffer.alloc(keyframes.length * 4)
+  keyframes.forEach((sampleNumber, i) => stssBody.writeUInt32BE(sampleNumber >>> 0, i * 4))
   const stss = keyframes.length > 0 && keyframes.length < kept.length
-    ? fullBox('stss', 0, 0, u32(keyframes.length), u32(...keyframes))
+    ? fullBox('stss', 0, 0, u32(keyframes.length), stssBody)
     : Buffer.alloc(0)
-  const stsz = fullBox('stsz', 0, 0, u32(0, kept.length), u32(...kept.map((s) => s.data.length)))
+  const stszBody = Buffer.alloc(kept.length * 4)
+  kept.forEach((s, i) => stszBody.writeUInt32BE(s.data.length >>> 0, i * 4))
+  const stsz = fullBox('stsz', 0, 0, u32(0, kept.length), stszBody)
   const stsc = fullBox('stsc', 0, 0, u32(1), u32(1, kept.length, 1))
 
   const ftyp = box('ftyp', Buffer.from('isom', 'ascii'), u32(512),
@@ -212,6 +223,9 @@ export class Mp4Recorder {
   private bytes = 0
   private sps: Buffer | null = null
   private truncated: RecordingStatus['truncated']
+  /** When retaining stopped, on the same clock as `clockBase`: a truncated recording ends there,
+   *  not whenever `finish` is called, or its last frame would hold for the whole time between. */
+  private cutoffAt: number | null = null
 
   constructor(opts: { now?: () => number; maxBytes?: number } = {}) {
     this.now = opts.now ?? Date.now
@@ -241,11 +255,13 @@ export class Mp4Recorder {
         // A new picture size or profile: samples after it would not decode against the avcC the
         // first SPS wrote. Keep what muxes cleanly and say the recording was cut.
         this.truncated = 'sps-changed'
+        this.cutoffAt = this.now()
         return
       }
     }
     if (this.bytes + payload.length > this.maxBytes) {
       this.truncated = 'size-limit'
+      this.cutoffAt = this.now()
       return
     }
     this.bytes += payload.length
@@ -276,7 +292,9 @@ export class Mp4Recorder {
         : new RecordingNotReadyError('no-keyframe',
           'no decodable H.264 keyframe arrived while recording, so there is nothing to mux')
     }
-    const durationMs = Math.max(0, this.now() - this.clockBase)
+    // Truncated, the end is the cutoff frame's arrival; otherwise the clock now, so a still
+    // screen's last frame holds until the recording is stopped.
+    const durationMs = Math.max(0, (this.cutoffAt ?? this.now()) - this.clockBase)
     return {
       mp4: muxH264Mp4(this.samples, { durationMs }),
       frames: this.samples.length,
