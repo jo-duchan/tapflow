@@ -10,9 +10,9 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
-  AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
-import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
+import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 // Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
 // vocabulary uses underscores. Names not listed (incl. the raw chrome names the dashboard sends) pass through. In
 // protocol so flow-runner refuses, before a run, exactly the names this handler would answer with a no-op.
@@ -142,7 +142,7 @@ import {
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import type { AudioFrame } from '@tapflowio/agent-core'
-import { SimctlWrapper, isDeviceMissingError, firstLine, launchFailureReason } from './SimctlWrapper.js'
+import { SimctlWrapper, isDeviceMissingError, firstLine } from './SimctlWrapper.js'
 import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
 import { MANAGED_LABELS, labelsFor } from './serviceTiers.js'
@@ -154,6 +154,7 @@ import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
+import { AppLauncher } from './AppLauncher.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -462,6 +463,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appAccessibility: AppAccessibility
   private readonly launchAccessibilityWaitMs: number
   private readonly installer: AppInstaller<DeviceState>
+  private readonly launcher: AppLauncher
   // Devices whose app reports each touch-down, while a person is recorded on a relay that keeps them (record-time
   // observation): the gestures sent there, newest last, and the reports not yet paired with one.
   private readonly touchWatch = new Map<string, TouchWatch>()
@@ -584,6 +586,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.installBuild(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
       observeApp: (deviceId, bundleId) => this.observeApp(deviceId, bundleId),
       staleFor,
+    })
+    this.launcher = new AppLauncher({
+      simctl: this.simctl,
+      network: this.network,
+      app: this.app,
+      inApp: this.inApp,
+      send: (reply) => this.sendMsg(reply),
+      observeApp: (deviceId, bundleId) => this.observeApp(deviceId, bundleId),
+      accessibilityBeforeLaunch: (deviceId) => this.accessibilityBeforeLaunch(deviceId),
+      relayTakesLogs: () => this.relayFeatures.includes('app-logs'),
     })
     this.launchAccessibilityWaitMs = options.launchAccessibilityWaitMs ?? LAUNCH_ACCESSIBILITY_WAIT_MS
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
@@ -2565,57 +2577,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'app:launch': {
-        const { bundleId, arguments: args, env, restart } = msg.payload as AppLaunchToAgent['payload']
-        const sessionId = msg.sessionId
-        const { requestId } = msg
-        if (typeof requestId !== 'string' || requestId === '') {
+        if (typeof msg.requestId !== 'string' || msg.requestId === '') {
           console.warn('[tapflow] app:launch without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // `...body` first: with the ids last, a body *variable* carrying one would override the real
-        // correlator, because excess-property checking does not fire on variables. See `open-url`.
-        const respond = (body: AppLaunchReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const launchState = this.deviceStates.get(sessionId!)
-        if (!launchState) {
-          respond({ type: 'app:launch-error', message: 'No booted device' })
-          break
-        }
-        // Checked again here rather than trusted: the relay checks with the same function, but an agent is the last
-        // door before a command line, and a relay of another version may check less.
-        const problem = launchOptionsProblem({ arguments: args, env })
-        if (problem) {
-          respond({ type: 'app:launch-error', message: problem })
-          break
-        }
-        const options = compactLaunchOptions({ arguments: args, env, restart })
-        const appLogGeneration = launchState.appLogs.stopLaunchStream()
-        // The target is named BEFORE the launch, and the order is the whole point: dyld reads the
-        // environment when the process starts, so naming it afterwards arms the next launch and leaves
-        // this one unhooked while `available` would still say true.
-        this.network.target(launchState.deviceId, bundleId)
-          .catch((e: unknown) => logger.warn('could not name the network target:', (e as Error).message))
-          .then(() => this.observeApp(launchState.deviceId, bundleId))
-          .then(() => this.accessibilityBeforeLaunch(launchState.deviceId))
-          .then(() => this.simctl.launchApp(launchState.deviceId, bundleId, options))
-          .then((pid) => {
-            // **After the launch, with the pid it returned.** The network control measures how long a
-            // started process has gone without reporting its hooks; opening that window before
-            // `simctl launch` had run put the launch itself inside the budget, and left it open when
-            // the launch failed. A null or unchanged pid means no new process, so nothing is owed.
-            this.network.markLaunched(launchState.deviceId, pid)
-            // Track the foreground app so ui:tree:request can query it via XCUITest.
-            this.app.markLaunched(launchState.deviceId, bundleId)
-            this.inApp.markLaunched(launchState.deviceId, bundleId, pid)
-            if (this.relayFeatures.includes('app-logs')) launchState.appLogs.streamLaunch(appLogGeneration, bundleId, pid, requestId)
-            // Audio: the whole-sim tap's poll picks up the launched app process within one interval;
-            // no per-launch helper needed.
-            respond(options ? { type: 'app:launch-done', applied: appliedKeys(options) } : { type: 'app:launch-done' })
-          })
-          .catch((e: unknown) => {
-            // The toast gets the reason alone; the full simctl output stays in this log.
-            console.warn('[tapflow] app:launch failed:', e)
-            respond({ type: 'app:launch-error', message: launchFailureReason(e) })
-          })
+        this.launcher.launch(this.deviceStates.get(msg.sessionId), msg as unknown as AppLaunchToAgent)
         break
       }
       case 'input:touch:start': {
