@@ -29,7 +29,7 @@ interface Internals {
   handleRelayMessage(msg: Record<string, unknown>): void
   handleDeviceBoot(sessionId: string, deviceId: string, fullErase?: boolean): Promise<void>
   frames: { resendTurn(deviceId: string): void }
-  handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void>
+  networkRequests: { set(request: { sessionId: string; requestId: string; payload: unknown }): Promise<void> }
   captures: {
     change(udid: string, on: boolean, isStale: () => boolean, apply: () => unknown): unknown
     reinstallWaits(udid: string): boolean
@@ -51,7 +51,7 @@ function setup() {
     waitUntilBooted: vi.fn((_id: string, _opts: { isStale(): boolean }) => new Promise(() => {})),
     clearAppData: vi.fn(async () => {}), stopKeyboardDaemon: vi.fn(),
   }
-  const network = { forget: vi.fn(async () => {}), arm: vi.fn(async () => {}), setEnforcementLostHandler: vi.fn(), setOffline: vi.fn(async () => {}), dispose: vi.fn() }
+  const network = { forget: vi.fn(async () => {}), arm: vi.fn(async () => {}), setEnforcementLostHandler: vi.fn(), setOffline: vi.fn(async () => {}), state: vi.fn(() => ({ offline: false, available: true })), dispose: vi.fn() }
   const agent = new IOSAgent({ network: network as unknown as SimulatorNetwork }, simctl as unknown as SimctlWrapper)
   const internals = agent as unknown as Internals
   const sent: Array<{ type: string }> = []
@@ -121,6 +121,13 @@ describe('IOSAgent: work that waits on a device', () => {
     await vi.waitFor(() => expect(waits).toEqual([30_000]))
   })
 
+  it('a viewer that comes back is told the network state, and no request is answered', async () => {
+    const s = setup()
+    s.state.boots.booted = true
+    s.internals.handleRelayMessage({ type: 'network:request-state', sessionId: 's1' })
+    await vi.waitFor(() => expect(s.sent).toEqual([{ type: 'network:state', sessionId: 's1', payload: { offline: false, available: true } }]))
+  })
+
   // Unlike the clear above, which counts a quit outside tapflow too.
   it.each([
     ['an observation change', { type: 'capture:observe', sessionId: 's1', payload: { on: true } }],
@@ -143,7 +150,7 @@ describe('IOSAgent: work that waits on a device', () => {
     const s = setup()
     const list = parked<unknown[]>()
     s.simctl.listDevices.mockReturnValueOnce(list.promise as never)
-    const set = s.internals.handleNetworkSet('s1', true, 'n1')
+    const set = s.internals.networkRequests.set({ sessionId: 's1', requestId: 'n1', payload: { offline: true } })
     await vi.waitFor(() => expect(s.simctl.listDevices).toHaveBeenCalled())
     s.internals.initDeviceStates([SESSION]) // a new state object for the session, at the same number
     if (restarted) s.internals.deviceStates.get('s1')!.boots.retire('shut-down')

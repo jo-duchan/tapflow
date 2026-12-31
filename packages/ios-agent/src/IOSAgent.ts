@@ -64,6 +64,7 @@ import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
+import { NetworkRequests } from './NetworkRequests.js'
 import { RunReset } from './RunReset.js'
 import { SimulatorKeyboards } from './SimulatorKeyboards.js'
 import { AppDataClear } from './AppDataClear.js'
@@ -286,6 +287,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly dataClear: AppDataClear
   private readonly keyboards: SimulatorKeyboards
   private readonly runReset: RunReset
+  private readonly networkRequests: NetworkRequests
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
   private readonly rotation: DeviceRotation
@@ -351,11 +353,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.simctl,
       process.env.VITEST ? { filterHostBinary: path.join(tmpdir(), 'tapflow-no-filter-host') } : {},
     )
+    this.networkRequests = new NetworkRequests({
+      network: this.network,
+      sessions: () => this.deviceStates.values(),
+      session: (sessionId) => this.deviceStates.get(sessionId),
+      deviceFor: (sessionId) => this.deviceFor(sessionId),
+      send: (message) => this.sendMsg(message),
+    })
     // **Wired here rather than in the constructor call above, and the difference is coverage.** An
     // injected `SimulatorNetwork` — which is what every test uses — would otherwise never carry the
     // handler, so the only path that tells a tester enforcement was lost was reachable in production
     // and in nothing else.
-    this.network.setEnforcementLostHandler((deviceId) => { this.reportEnforcementLost(deviceId) })
+    this.network.setEnforcementLostHandler((deviceId) => { this.networkRequests.enforcementLost(deviceId) })
     this.appObserver = options.appObserver ?? new AppObserver(
       { appRunning: (udid, bundleId) => this.simctl.appRunning(udid, bundleId), appPid: (udid, bundleId) => this.simctl.appPid(udid, bundleId) },
       process.env.VITEST ? { root: path.join(tmpdir(), 'tapflow-test-observe') } : {},
@@ -1311,7 +1320,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // The unsolicited report the protocol names on `device:ready`. It follows the ready rather than
       // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
       // a boot that armed nothing still has to say so rather than leaving the control blank.
-      void this.reportNetworkState(sessionId)
+      void this.networkRequests.report(sessionId)
       if (this.offeredDevices.isMultiPanel(deviceId)) void this.postures.report(state)
       // An automation client's first selector step would otherwise spend the runner's cold start inside its timeout, and
       // a person Flow Capture records would have their first field read only after it (~12 s measured, #1135).
@@ -1678,24 +1687,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'network:set': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        // `?? {}` and a re-check of a field the relay's schema already requires: this case owes a
-        // reply, and a cast that dereferences a missing payload throws into a dispatch that swallows
-        // it — answering nothing at all, the one failure a requester cannot tell from a hung device.
-        const { offline } = (msg.payload ?? {}) as { offline?: boolean }
-        if (typeof offline !== 'boolean') {
-          this.sendMsg({
-            type: 'network:error', sessionId: msg.sessionId, requestId,
-            message: 'network:set payload must carry a boolean `offline`.',
-          })
-          break
-        }
-        void this.handleNetworkSet(msg.sessionId, offline, requestId)
+        void this.networkRequests.set({ sessionId: msg.sessionId, requestId, payload: msg.payload })
         break
       }
       // The relay asks on a viewer's re-join (#614). Uncorrelated both ways: the reply is a report and
       // nothing is waiting on it, so a session with no booted device answers nothing at all.
       case 'network:request-state':
-        void this.reportNetworkState(msg.sessionId)
+        void this.networkRequests.report(msg.sessionId)
         break
       case 'clipboard:read':
         // `requestId` is an assertion here and in the write below, as in the screenshot and ui:tree cases:
@@ -1823,76 +1821,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!(await this.isBooted(state.deviceId))) return undefined
     state.boots.booted = true
     return state.deviceId
-  }
-
-  /**
-   * Send the current state to a session.
-   *
-   * Uncorrelated on purpose: this answers `device:ready` and a viewer's re-join, neither of which is a
-   * request anyone is waiting on. Silent with no device, for the same reason `network:error` would be
-   * addressed to nobody.
-   */
-  private async reportNetworkState(sessionId: string): Promise<void> {
-    const deviceId = await this.deviceFor(sessionId)
-    if (!deviceId) return
-    this.sendMsg({ type: 'network:state', sessionId, payload: this.network.state(deviceId) })
-  }
-
-  /**
-   * A device that was offline stopped being enforced — tell whoever is watching it.
-   *
-   * **Uncorrelated, and it has to be**: nobody asked. `network:error` is the wrong carrier for the
-   * same reason — that type is *"a `network:set` that could not be dispatched"*, and this is not a
-   * request failing. `network:state` already supports an unsolicited frame; the viewer re-join path
-   * has been sending one since #614.
-   *
-   * **Every session holding the device, not one.** A device can sit behind two sessions, and the one
-   * that happened to make the last request is not necessarily the one whose tester is looking at it.
-   *
-   * Synchronous on purpose: `deviceFor` asks simctl before believing a device is up, and this runs
-   * from a timer while something has just gone wrong with that device. The state being reported is
-   * about the filter, not about whether the simulator is still booted.
-   */
-  private reportEnforcementLost(deviceId: string): void {
-    for (const [sessionId, state] of this.deviceStates) {
-      if (state.deviceId !== deviceId) continue
-      this.sendMsg({ type: 'network:state', sessionId, payload: this.network.state(deviceId) })
-    }
-  }
-
-  /** The lookups ahead of the switches, one at a time: `deviceFor` can wait on simctl, and a cancelled flow's `online`
-   *  overtook its `offline`. The switches themselves queue in `SimulatorNetwork`, with the boots. */
-  private networkLookups: Promise<unknown> = Promise.resolve()
-
-  private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
-    const seq = this.deviceStates.get(sessionId)?.boots.seq
-    const lookup = this.networkLookups.then(() => this.deviceFor(sessionId))
-    this.networkLookups = lookup.catch(() => {})
-    const deviceId = await lookup
-    // A boot clears the network, and this was asked of the device before it.
-    if (deviceId && this.deviceStates.get(sessionId)?.boots.seq !== seq) {
-      this.sendMsg({
-        type: 'network:error', sessionId, requestId,
-        message: 'The device was restarted before its network was changed — try again.',
-      })
-      return
-    }
-    if (!deviceId) {
-      this.sendMsg({
-        type: 'network:error', sessionId, requestId,
-        message: 'No booted device — boot one before changing its network.',
-      })
-      return
-    }
-    try {
-      const payload = await this.network.setOffline(deviceId, offline)
-      this.sendMsg({ type: 'network:state', sessionId, requestId, payload })
-    } catch (e: unknown) {
-      this.sendMsg({
-        type: 'network:error', sessionId, requestId,
-        message: e instanceof Error ? e.message : String(e),
-      })
-    }
   }
 
   /**

@@ -155,13 +155,13 @@ interface IOSAgentInternals {
   _scheduleReconnect(): void
   lastPingAt: number | null
   lastSocketError: string | undefined
-  deviceStates: Map<string, { boots: SessionBoots; deviceId: string }>
+  deviceStates: Map<string, { boots: SessionBoots; deviceId: string; sessionId: string }>
 }
 const internals = (agent: IOSAgent): IOSAgentInternals => agent as unknown as IOSAgentInternals
 /** The one private method a test drives directly. Separate from `IOSAgentInternals` so that view stays
  *  about reconnect state, which is what every other test uses it for. */
-const internals2 = (agent: IOSAgent): { reportEnforcementLost(deviceId: string): void } =>
-  agent as unknown as { reportEnforcementLost(deviceId: string): void }
+const internals2 = (agent: IOSAgent): { enforcementLost(deviceId: string): void } =>
+  (agent as unknown as { networkRequests: { enforcementLost(deviceId: string): void } }).networkRequests
 
 // HID usage codes from KeyCodeMap (duplicated here so tests are self-contained)
 const HID_BACKSPACE = 0x2A
@@ -7546,12 +7546,6 @@ describe('IOSAgent', () => {
       // Driven through the real detection rather than by calling the handler: the frame a viewer gets
       // is the point, and a stub firing the callback would assert the wiring without the state behind
       // it.
-      //
-      // **One viewer, and the loop over sessions is still uncovered.** `reportEnforcementLost` walks
-      // every session holding the device, and turning its `continue` into a `break` would go unnoticed
-      // here. A second socket joining the same session gets no `session:joined` from this harness, and
-      // two sessions on one device needs a rebind this describe does not set up — so the gap is
-      // recorded rather than papered over.
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-agent-net-'))
       const network = workingNetwork(dir)
       const agent = new IOSAgent({ intervalMs: 50, network }, mockSimctl(false))
@@ -7582,14 +7576,14 @@ describe('IOSAgent', () => {
       // A session on a *different* device, inserted between the two that match — otherwise the loop's
       // skip is never taken and turning it into a `break` changes nothing observable.
       const up = () => Object.assign(new SessionBoots(), { booted: true })
-      states.set('other-device-session', { boots: up(), deviceId: 'dev-2' })
-      states.set('other-session', { boots: up(), deviceId: 'dev-1' })
+      states.set('other-device-session', { boots: up(), deviceId: 'dev-2', sessionId: 'other-device-session' })
+      states.set('other-session', { boots: up(), deviceId: 'dev-1', sessionId: 'other-session' })
       const sent: string[] = []
       const ws = internals(agent).ws!
       const realSend = ws.send.bind(ws)
       ws.send = ((data: string) => { sent.push(data); realSend(data) }) as typeof ws.send
 
-      internals2(agent).reportEnforcementLost('dev-1')
+      internals2(agent).enforcementLost('dev-1')
 
       const addressed = sent
         .map((raw) => JSON.parse(raw) as { type: string; sessionId?: string; payload?: { reason?: string } })
