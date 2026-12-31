@@ -7,18 +7,11 @@ import {
   createKeyedSerialQueue,
 } from '@tapflowio/agent-core'
 import type { ClipboardRead, ClipboardReply, ClipboardReplyBody, ClipboardWrite } from '@tapflowio/protocol'
-import type { InputChannel } from './InputChannel.js'
+import type { KeyboardDevice } from './InputChannel.js'
 import { KEY_CODE_MAP, MODIFIER_BITS } from './KeyCodeMap.js'
 import { ClipboardTooLargeError, type SimctlWrapper } from './SimctlWrapper.js'
 
-/** What a clipboard request reads and changes of the session's device. */
-export interface ClipboardDevice {
-  readonly deviceId: string
-  readonly touchHelper: Pick<InputChannel, 'sendKey'> | null
-  softKeyboardVisible: boolean
-}
-
-export interface DeviceClipboardDeps<D extends ClipboardDevice> {
+export interface DeviceClipboardDeps<D extends KeyboardDevice> {
   simctl: Pick<SimctlWrapper, 'getPasteboard' | 'setPasteboard' | 'hideSoftwareKeyboard'>
   send(reply: ClipboardReply): void
   /** Start the device's input channel when it has none. It may still have none after. */
@@ -39,7 +32,7 @@ export interface DeviceClipboardTiming {
  * **It holds only the order of the work on each device, and keeps it for as long as the agent runs.** A relay reconnect
  * rebuilds the sessions while an operation already started goes on, so the next one has to queue behind it.
  */
-export class DeviceClipboard<D extends ClipboardDevice> {
+export class DeviceClipboard<D extends KeyboardDevice> {
   /**
    * Runs one operation at a time per device, for typing and a run reset too, which write the pasteboard as well.
    * Clipboard work parks a sentinel on the device while it waits, so two operations on the same

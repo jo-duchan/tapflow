@@ -22,6 +22,7 @@ const INTERNAL_ONLY = new Set(['channel-down', 'no-session'])
 const PROTOCOL = 'packages/protocol/src/index.ts'
 const IOS = 'packages/ios-agent/src/IOSAgent.ts'
 const ANDROID_MAP = 'packages/android-agent/src/inputOutcome.ts'
+const RELAY = 'packages/relay/src/RelayServer.ts'
 
 function declaredReasons() {
   const src = read(PROTOCOL)
@@ -76,8 +77,17 @@ describe('input:error reason — one contract, two producers', () => {
   // covering the union the moment a reason was added.
   it('every declared reason is named by at least one producer', () => {
     const declared = declaredReasons()
-    const sources = [IOS, ANDROID_MAP].map(read).join('\n')
-    const missing = declared.filter((r) => !sources.includes(`'${r}'`))
+    // Anywhere in the package: a handler that produces a reason need not live in the file that words it. Only files that
+    // use the type, since other code has words of its own like `malformed`. The two exhaustive tables and comments are
+    // dropped: they name reasons without sending any.
+    const tables = { [IOS]: 'const INPUT_ERROR_MESSAGES', [RELAY]: 'const INPUT_ERROR_REASONS' }
+    const named = (name) => sourceFiles(`packages/${name}/src`).filter((f) => /\bInputErrorReason\b/.test(read(f)))
+      .map((f) => (tables[f] ? read(f).replace(sliceBlock(read(f), tables[f]), '') : read(f)))
+      .join('\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const agents = named('ios-agent') + named('android-agent')
+    const relay = named('relay')
+    // Only the relay sends `not-session-owner`; it also reads the agents' reasons, so it counts for none of those.
+    const missing = declared.filter((r) => !(r === 'not-session-owner' ? relay : agents).includes(`'${r}'`))
     // A reason nothing can produce is a promise to consumers that no code keeps.
     expect(missing, 'declared but unreachable').toEqual([])
   })

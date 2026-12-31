@@ -82,7 +82,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 
 `input:type` types by writing the text to the simulator's pasteboard and pressing Cmd+V — the only path that takes any
 Unicode — so the text used to stay there, and with a flow's `inputText: { secret }` that is a password the next person to
-open the simulator can paste. `doType` now reads what the pasteboard held, pastes, waits `PASTE_SETTLE_MS` and puts it
+open the simulator can paste. `TextTyper` now reads what the pasteboard held, pastes, waits `PASTE_SETTLE_MS` and puts it
 back, confirmed by reading it back as `clipboard:read`'s restore is (a queue released early would let the next clipboard
 operation read the typed text). Unreadable, it is emptied. A restore that cannot be confirmed — a read-back that fails
 counts as unconfirmed, not as done — empties the pasteboard instead, losing what the person had copied rather than leaving
@@ -104,7 +104,7 @@ restoring is not put back.
 
 ### Typing goes in from inside the app; the paste is the fallback (#1404)
 
-`input:type` first asks the app observer (below) to insert the text itself: `typeByInsert` (`IOSAgent.ts`),
+`input:type` first asks the app observer (below) to insert the text itself: `typeByInsert` (`TextTyper.ts`),
 `AppObserver.insert`, `tfo_insert` (`app-observer.m`). Every hole the paste left had one cause, the pasteboard and ⌘V: a
 paste handled late is refused (#1398) and, the pasteboard being restored first, would paste the old contents; a field
 that refuses paste drops it (#1445); a select-all key such a field drops too; a secret sits on the pasteboard while it
