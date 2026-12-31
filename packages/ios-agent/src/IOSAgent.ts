@@ -129,6 +129,7 @@ import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { TouchRecorder } from './TouchRecorder.js'
 import { DeviceFrames, noFrameYet, type SessionFrame } from './DeviceFrames.js'
+import { FoldPostures } from './FoldPostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { DeviceChromeLoader } from './DeviceChromeLoader.js'
 import { TypePanels } from './TypePanels.js'
@@ -340,6 +341,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
   private readonly rotation: DeviceRotation
+  private readonly postures: FoldPostures
   private readonly touches: TouchRecorder
   private readonly observation: AppObservation
   // Kept across a relay reconnect and a shutdown: see its comment.
@@ -496,7 +498,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       isWatched: (deviceId) => [...this.deviceStates.values()].some((s) => s.deviceId === deviceId && s.boots.booted),
       onPanel: (deviceId) => this.applyLitPanel(deviceId),
       onPosturesChanged: (deviceId) => {
-        for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
+        this.postures.changed(deviceId)
       },
       screens: (deviceId) => this.simctl.integratedScreens(deviceId),
       typePanels,
@@ -514,6 +516,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       physical: this.physical,
       sessions: () => this.deviceStates.values(),
       connected: () => this.ws?.readyState === WebSocket.OPEN,
+      send: (message) => this.sendMsg(message),
+    })
+    this.postures = new FoldPostures({
+      foldables: this.foldables,
+      sessions: () => this.deviceStates.values(),
       send: (message) => this.sendMsg(message),
     })
     this.rotation = new DeviceRotation({
@@ -1330,7 +1337,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
       // a boot that armed nothing still has to say so rather than leaving the control blank.
       void this.reportNetworkState(sessionId)
-      if (this.offeredDevices.isMultiPanel(deviceId)) void this.sendPostures(state)
+      if (this.offeredDevices.isMultiPanel(deviceId)) void this.postures.report(state)
       // An automation client's first selector step would otherwise spend the runner's cold start inside its timeout, and
       // a person Flow Capture records would have their first field read only after it (~12 s measured, #1135).
       if (warmTree) this.uiTreeReader.warm(deviceId)
@@ -1634,13 +1641,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     await this.foldables.setPosture(deviceId, postureId)
   }
 
-  /** Tell the viewer which postures exist and which one the device is in — read from the device, so a fold
-   *  made outside tapflow shows too. Sent at boot, after a change (failed or not), and on the helper dying. */
-  private async sendPostures(state: DeviceState): Promise<void> {
-    const payload = await this.foldables.postureReport(state.deviceId)
-    this.sendMsg({ type: 'device:postures', sessionId: state.sessionId, payload })
-  }
-
   /** The clipboard requests, and the queue everything that writes a device's pasteboard goes through. */
   private readonly clipboard: DeviceClipboard<DeviceState>
   private readonly typer: TextTyper<DeviceState>
@@ -1902,9 +1902,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const { postureId } = msg.payload as { postureId: string }
-        // No ack by declaration (like `input:rotate`): a fold that fails is reported by the posture list that
-        // follows saying where the device really is. One at a time per device, like Android's.
-        this.foldables.fold(state.deviceId, postureId, () => this.sendPostures(state))
+        this.postures.fold(state, postureId)
         break
       }
       case 'stream:request-idr': {
