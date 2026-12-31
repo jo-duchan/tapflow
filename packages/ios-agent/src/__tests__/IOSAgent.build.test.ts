@@ -13,7 +13,7 @@ import type { SimctlWrapper } from '../SimctlWrapper'
 
 interface Internals {
   relayUrl: string | null
-  installBuild(udid: string, filePath: string, bundleId?: string | null, remote?: { buildTicket?: string; buildName?: string; buildBytes?: number }): Promise<void>
+  builds: { install(udid: string, filePath: string, bundleId?: string | null, remote?: { buildTicket?: string; buildName?: string; buildBytes?: number }): Promise<void> }
 }
 
 const APP = 'com.example.app'
@@ -85,28 +85,28 @@ describe('IOSAgent build install', () => {
     const s = setup()
     const file = path.join(root, 'Plain.app')
     fs.writeFileSync(file, 'plain')
-    await s.agent.installBuild('dev-1', file)
+    await s.agent.builds.install('dev-1', file)
     expect(s.simctl.installApp).toHaveBeenCalledExactlyOnceWith('dev-1', file)
     expect(s.simctl.uninstallApp).not.toHaveBeenCalled()
   })
 
   it.each(['A.APP.ZIP', 'A.TAR.GZ', 'A.TGZ'])('extracts %s, whatever the case of its extension', async (name) => {
     const s = setup()
-    await s.agent.installBuild('dev-1', archive(name, { 'A.app/Info.plist': 'x' }))
+    await s.agent.builds.install('dev-1', archive(name, { 'A.app/Info.plist': 'x' }))
     expect(path.basename(s.given())).toBe('A.app')
     expect(s.placed).toEqual(['Info.plist'])
   })
 
   it('takes the .app that is a folder, not a file of that name or a folder of another', async () => {
     const s = setup()
-    await s.agent.installBuild('dev-1', archive('A.app.zip', { 'Aaa.app': 'a file', 'Bbb/x': 'x', 'Real.app/Info.plist': 'x' }))
+    await s.agent.builds.install('dev-1', archive('A.app.zip', { 'Aaa.app': 'a file', 'Bbb/x': 'x', 'Real.app/Info.plist': 'x' }))
     expect(path.basename(s.given())).toBe('Real.app')
   })
 
   it('installs although the app to replace could not be removed', async () => {
     const s = setup()
     s.simctl.uninstallApp.mockRejectedValueOnce(new Error('not installed'))
-    await s.agent.installBuild('dev-1', archive('A.app.zip', { 'A.app/Info.plist': 'x' }), APP)
+    await s.agent.builds.install('dev-1', archive('A.app.zip', { 'A.app/Info.plist': 'x' }), APP)
     expect(s.simctl.uninstallApp).toHaveBeenCalledExactlyOnceWith('dev-1', APP)
     expect(s.placed).toEqual(['Info.plist'])
   })
@@ -114,12 +114,12 @@ describe('IOSAgent build install', () => {
   it('leaves nothing in the temporary folder, installed or not', async () => {
     const s = setup()
     const good = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
-    await s.agent.installBuild('dev-1', good)
+    await s.agent.builds.install('dev-1', good)
     expect(s.given().startsWith(temp)).toBe(true)
     expect(fs.readdirSync(temp)).toEqual([])
     s.simctl.installApp.mockRejectedValueOnce(new Error('no space'))
-    await expect(s.agent.installBuild('dev-1', good)).rejects.toThrow('no space')
-    await expect(s.agent.installBuild('dev-1', archive('B.app.zip', { 'readme.txt': 'x' }))).rejects.toThrow(ValidationError)
+    await expect(s.agent.builds.install('dev-1', good)).rejects.toThrow('no space')
+    await expect(s.agent.builds.install('dev-1', archive('B.app.zip', { 'readme.txt': 'x' }))).rejects.toThrow(ValidationError)
     expect(fs.readdirSync(temp)).toEqual([])
   })
 
@@ -131,7 +131,7 @@ describe('IOSAgent build install', () => {
       for (const p of ['', 'Locked', 'Locked/deep']) modes.push((fs.statSync(path.join(app, p)).mode & 0o777).toString(8))
     })
     const files = { 'A.app/Info.plist': 'x', 'A.app/Locked/deep/file': 'x' }
-    await s.agent.installBuild('dev-1', archive(name, files, ['A.app/Locked/deep', 'A.app/Locked', 'A.app']))
+    await s.agent.builds.install('dev-1', archive(name, files, ['A.app/Locked/deep', 'A.app/Locked', 'A.app']))
     expect(modes).toEqual(['755', '755', '755'])
     expect(fs.readdirSync(temp)).toEqual([])
   })
@@ -143,7 +143,7 @@ describe('IOSAgent build install', () => {
     fs.chmodSync(outside, 0o555)
     const file = archive('A.tar.gz', { 'A.app/Info.plist': 'x' })
     fakeTool('tar', `mkdir -p "$4/A.app" && ln -s "${outside}" "$4/A.app/link"`)
-    await s.agent.installBuild('dev-1', file)
+    await s.agent.builds.install('dev-1', file)
     expect(s.placed).toEqual(['link'])
     expect(fs.statSync(outside).mode & 0o777).toBe(0o555)
   })
@@ -152,7 +152,7 @@ describe('IOSAgent build install', () => {
     const s = setup()
     const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
     fakeTool('unzip', 'mkdir -p "$5/A.app/Locked/deep" && chmod 555 "$5/A.app/Locked"; echo broken >&2; exit 3')
-    await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
+    await expect(s.agent.builds.install('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
     expect(fs.readdirSync(temp)).toEqual([])
   })
 
@@ -162,11 +162,11 @@ describe('IOSAgent build install', () => {
     const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('name too long'))
     try {
       const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
-      await s.agent.installBuild('dev-1', file)
+      await s.agent.builds.install('dev-1', file)
       expect(s.placed).toEqual(['Info.plist'])
       expect(warn.mock.calls.flat().join(' ')).toContain('could not make the folders of A.app.zip writable: name too long')
       fakeTool('unzip', 'echo broken >&2; exit 3')
-      await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
+      await expect(s.agent.builds.install('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
     } finally {
       stat.mockRestore()
       warn.mockRestore()
@@ -179,10 +179,10 @@ describe('IOSAgent build install', () => {
     const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }))
     try {
       const good = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
-      await s.agent.installBuild('dev-1', good)
+      await s.agent.builds.install('dev-1', good)
       expect(warn.mock.calls.flat().join(' ')).toMatch(/could not delete .*tapflow-install-.*: busy/)
       s.simctl.installApp.mockRejectedValueOnce(new Error('no space'))
-      await expect(s.agent.installBuild('dev-1', good)).rejects.toThrow('no space')
+      await expect(s.agent.builds.install('dev-1', good)).rejects.toThrow('no space')
     } finally {
       rm.mockRestore()
       warn.mockRestore()
@@ -192,7 +192,7 @@ describe('IOSAgent build install', () => {
   it('keeps two installs of one build apart', async () => {
     const s = setup()
     const good = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
-    await Promise.all([s.agent.installBuild('dev-1', good), s.agent.installBuild('dev-2', good)])
+    await Promise.all([s.agent.builds.install('dev-1', good), s.agent.builds.install('dev-2', good)])
     const [one, two] = s.simctl.installApp.mock.calls.map((c) => c[1])
     expect(one).not.toBe(two)
     expect(s.placed).toEqual(['Info.plist', 'Info.plist'])
@@ -206,7 +206,7 @@ describe('IOSAgent build install', () => {
     const file = archive(name, { 'A.app/Info.plist': 'x' })
     const long = 'e'.repeat(400)
     fakeTool(tool, `printf '\\n${long}\\n' >&2; exit 3`)
-    const err = await s.agent.installBuild('dev-1', file).catch((e: unknown) => e)
+    const err = await s.agent.builds.install('dev-1', file).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ValidationError)
     expect((err as Error).message).toBe(`${message} (${tool}: ${'e'.repeat(300)})`)
   })
@@ -215,14 +215,14 @@ describe('IOSAgent build install', () => {
     const s = setup()
     const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
     fakeTool('unzip', "printf 'first\\nsecond\\n' >&2; exit 3")
-    await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/ \(unzip: first\)$/)
+    await expect(s.agent.builds.install('dev-1', file)).rejects.toThrow(/ \(unzip: first\)$/)
   })
 
   it('says only its own words when the tool said nothing', async () => {
     const s = setup()
     const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
     fakeTool('unzip', 'exit 3')
-    await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/^Could not extract the \.app\.zip\. Upload a simulator \.app\.zip\.$/)
+    await expect(s.agent.builds.install('dev-1', file)).rejects.toThrow(/^Could not extract the \.app\.zip\. Upload a simulator \.app\.zip\.$/)
   })
 
   it('reads a character the tool wrote in two pieces', async () => {
@@ -230,14 +230,14 @@ describe('IOSAgent build install', () => {
     const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
     // U+AC00 is EA B0 80. The pause lets the first piece be read by itself.
     fakeTool('unzip', "printf '\\352' >&2; sleep 0.2; printf '\\260\\200' >&2; exit 3")
-    await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow('(unzip: \uAC00)')
+    await expect(s.agent.builds.install('dev-1', file)).rejects.toThrow('(unzip: \uAC00)')
   })
 
   it('names tar when tar could not be run, and does not call it a bad archive', async () => {
     const s = setup()
     const file = archive('A.tar.gz', { 'A.app/Info.plist': 'x' })
     process.env.PATH = path.join(root, 'nowhere')
-    const err = await s.agent.installBuild('dev-1', file).catch((e: unknown) => e)
+    const err = await s.agent.builds.install('dev-1', file).catch((e: unknown) => e)
     expect(err).not.toBeInstanceOf(ValidationError)
     expect((err as Error).message).toBe('archive extraction failed to run (tar: ENOENT)')
   })
@@ -257,7 +257,7 @@ describe('IOSAgent build install', () => {
     ])('stays in its own folder with %s', async (_what, buildName) => {
       const s = setup()
       s.agent.relayUrl = relay.url
-      await s.agent.installBuild('dev-1', '/nowhere/Sent.app.zip', null, { buildTicket: 't', buildName, buildBytes: bytes.length })
+      await s.agent.builds.install('dev-1', '/nowhere/Sent.app.zip', null, { buildTicket: 't', buildName, buildBytes: bytes.length })
       expect(s.placed).toEqual(['Info.plist'])
       expect(fs.readdirSync(temp)).toEqual([])
     })
@@ -266,7 +266,7 @@ describe('IOSAgent build install', () => {
       const s = setup()
       s.agent.relayUrl = relay.url
       const local = archive('Local.app.zip', { 'Local.app/Info.plist': 'x' })
-      await s.agent.installBuild('dev-1', local, null, { buildName: 'A.app.zip', buildBytes: bytes.length })
+      await s.agent.builds.install('dev-1', local, null, { buildName: 'A.app.zip', buildBytes: bytes.length })
       expect(path.basename(s.given())).toBe('Local.app')
     })
 
@@ -274,7 +274,7 @@ describe('IOSAgent build install', () => {
       const s = setup()
       s.agent.relayUrl = 'ws://127.0.0.1:1'
       s.agent.relayUrl = relay.url
-      await s.agent.installBuild('dev-1', '/nowhere/A.app.zip', null, { buildTicket: 't', buildName: 'A.app.zip', buildBytes: bytes.length })
+      await s.agent.builds.install('dev-1', '/nowhere/A.app.zip', null, { buildTicket: 't', buildName: 'A.app.zip', buildBytes: bytes.length })
       expect(s.placed).toEqual(['Info.plist'])
     })
   })

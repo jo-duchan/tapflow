@@ -39,7 +39,7 @@ interface Internals {
   network: Record<string, unknown>
   observation: { nameApp(): Promise<void> }
   appAccessibility: { beforeLaunch(): Promise<void> }
-  installBuild(): Promise<void>
+  builds: { install(): Promise<void> }
   runResetHeld(): Promise<{ type: string }>
   endStreamOfQuitDevice(state: State, streamWs: { close(): void }): void
 }
@@ -77,7 +77,7 @@ function setup(retryMs = 1) {
   Object.assign(internals.network, { target: async () => {}, markLaunched: () => {}, forget: async () => {} })
   internals.observation.nameApp = async () => {}
   internals.appAccessibility.beforeLaunch = async () => {}
-  internals.installBuild = async () => {}
+  internals.builds.install = async () => {}
   internals.runResetHeld = async () => ({ type: 'device:run-reset-done' })
   internals.initDeviceStates([{ deviceId: 'dev-1', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!

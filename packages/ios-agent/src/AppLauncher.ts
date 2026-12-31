@@ -1,4 +1,4 @@
-import type { AppLaunchReply, AppLaunchReplyBody, AppLaunchToAgent } from '@tapflowio/protocol'
+import type { AppLaunchReply, AppLaunchReplyBody, AppLaunchToAgent, OpenUrlDone, OpenUrlError, OpenUrlReplyBody } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import { createLogger } from '@tapflowio/agent-core'
 import type { AppUnderTest } from './AppUnderTest.js'
@@ -15,11 +15,11 @@ export interface LaunchTarget {
 }
 
 export interface AppLauncherDeps {
-  simctl: Pick<SimctlWrapper, 'launchApp'>
+  simctl: Pick<SimctlWrapper, 'launchApp' | 'openUrl'>
   network: Pick<SimulatorNetwork, 'target' | 'markLaunched'>
   app: Pick<AppUnderTest, 'markLaunched'>
   inApp: Pick<InAppReader, 'markLaunched'>
-  send(reply: AppLaunchReply): void
+  send(reply: AppLaunchReply | OpenUrlDone | OpenUrlError): void
   /** Names the app the observer answers for, before it can start. Best-effort: never rejects. */
   observeApp(deviceId: string, bundleId: string): Promise<void>
   /** Tries to put app accessibility as tapflow wants it, which a process keeps from its start. Bounded, and never
@@ -30,7 +30,7 @@ export interface AppLauncherDeps {
 }
 
 /** Launching an app on a simulator (`app:launch`): what has to be in place before its process starts, and who has to know
- *  once it has. It keeps nothing between launches. */
+ *  once it has. And opening a link (`open-url`), which can start one. It keeps nothing between launches. */
 export class AppLauncher {
   constructor(private readonly deps: AppLauncherDeps) {}
 
@@ -38,7 +38,7 @@ export class AppLauncher {
     const { sessionId, requestId } = request
     const { bundleId, arguments: args, env, restart } = request.payload
     // `...body` first: with the ids last, a body *variable* carrying one would override the real
-    // correlator, because excess-property checking does not fire on variables. See `open-url`.
+    // correlator, because excess-property checking does not fire on variables. See `openUrl`.
     const respond = (body: AppLaunchReplyBody) => this.deps.send({ ...body, sessionId, requestId })
     if (!device) {
       respond({ type: 'app:launch-error', message: 'No booted device' })
@@ -81,6 +81,36 @@ export class AppLauncher {
         // The toast gets the reason alone; the full simctl output stays in this log.
         console.warn('[tapflow] app:launch failed:', e)
         respond({ type: 'app:launch-error', message: launchFailureReason(e) })
+      })
+  }
+
+  openUrl(device: Pick<LaunchTarget, 'deviceId'> | undefined, { url, sessionId, requestId }: { url: string; sessionId: string; requestId: string }): void {
+    // Every exit merges the correlation ids here. What that buys, precisely — review measured 13
+    // attacks and the type caught 3:
+    //
+    //  - **Omitting the correlator is a compile error.** That comes from `requestId: string` being
+    //    required on `OpenUrlDone`/`OpenUrlError`, reached through what `send` takes — not from
+    //    `OpenUrlReplyBody`, whose one contribution is rejecting a fresh id written as a literal at the
+    //    `respond(...)` call.
+    //  - **`...body` goes first on purpose.** With the ids last, a body *variable* carrying a
+    //    `requestId` cannot override them — excess-property checking does not fire on variables, so
+    //    the earlier `{ sessionId, requestId, ...body }` let a wrong id win.
+    //
+    // What it does **not** buy: `send` accepts any `string` here, so a site that bypasses
+    // `respond` type-checks. The echo tests in both agents' suites are what catch that, and each
+    // remaining correlation pair needs its own — this helper does not remove that work.
+    const respond = (body: OpenUrlReplyBody) => this.deps.send({ ...body, sessionId, requestId })
+    if (!device) {
+      respond({ type: 'open-url:error', message: 'no booted device' })
+      return
+    }
+    // A link can start the app cold, and the process keeps the accessibility it started with.
+    this.deps.accessibilityBeforeLaunch(device.deviceId)
+      .then(() => this.deps.simctl.openUrl(device.deviceId, url))
+      .then(() => respond({ type: 'open-url:done' }))
+      .catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e)
+        respond({ type: 'open-url:error', message })
       })
   }
 }

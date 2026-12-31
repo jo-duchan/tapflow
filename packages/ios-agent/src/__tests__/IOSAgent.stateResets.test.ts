@@ -217,7 +217,7 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
       ...options,
     }, simctl)
     // The install itself is not what is tested, and it reads a file.
-    vi.spyOn(agent as unknown as { installBuild: () => Promise<void> }, 'installBuild').mockResolvedValue()
+    vi.spyOn((agent as unknown as { builds: { install: () => Promise<void> } }).builds, 'install').mockResolvedValue()
     await agent.connect(relay.url)
   }
 

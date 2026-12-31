@@ -6,7 +6,7 @@ import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, Netw
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
+  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -74,7 +74,7 @@ import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStream
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
 import { AppLauncher } from './AppLauncher.js'
-import { BuildInstaller, type RemoteBuild } from './BuildInstaller.js'
+import { BuildInstaller } from './BuildInstaller.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { SessionAudio } from './SessionAudio.js'
@@ -410,7 +410,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       runnerWaitMs: this.runnerReplaceWaitMs.reinstall,
       send: (reply) => this.sendMsg(reply),
       installBuild: (deviceId, { filePath, bundleId, buildTicket, buildName, buildBytes }) =>
-        this.installBuild(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
+        this.builds.install(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
       observeApp: (deviceId, bundleId) => this.observation.nameApp(deviceId, bundleId),
       staleFor: (state) => state.boots.staleAfterRestartOrQuit(),
     })
@@ -1719,7 +1719,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
       case 'open-url': {
         const { url } = msg.payload as { url: string }
-        const sessionId = msg.sessionId
         const { requestId } = msg
         // No fallback by design (see the note above `OpenUrl`), so an uncorrelatable request cannot be
         // answered correlatably either — and inventing an id would make this agent's reply look like a
@@ -1730,34 +1729,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           console.warn('[tapflow] open-url without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // Every exit merges the correlation ids here. What that buys, precisely — review measured 13
-        // attacks and the type caught 3:
-        //
-        //  - **Omitting the correlator is a compile error.** That comes from `requestId: string` being
-        //    required on `OpenUrlDone`/`OpenUrlError`, reached through `sendMsg`'s `AgentControlOutbound`
-        //    — not from `OpenUrlReplyBody`, whose one contribution is rejecting a fresh id written as a
-        //    literal at the `respond(...)` call.
-        //  - **`...body` goes first on purpose.** With the ids last, a body *variable* carrying a
-        //    `requestId` cannot override them — excess-property checking does not fire on variables, so
-        //    the earlier `{ sessionId, requestId, ...body }` let a wrong id win.
-        //
-        // What it does **not** buy: `sendMsg` accepts any `string` here, so a site that bypasses
-        // `respond` type-checks. The echo tests in both agents' suites are what catch that, and each
-        // remaining correlation pair needs its own — this helper does not remove that work.
-        const respond = (body: OpenUrlReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
-        if (!state) {
-          respond({ type: 'open-url:error', message: 'no booted device' })
-          break
-        }
-        // A link can start the app cold, and the process keeps the accessibility it started with.
-        this.appAccessibility.beforeLaunch(state.deviceId)
-          .then(() => this.simctl.openUrl(state.deviceId, url))
-          .then(() => respond({ type: 'open-url:done' }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'open-url:error', message })
-          })
+        this.launcher.openUrl(this.deviceStates.get(msg.sessionId), { url, sessionId: msg.sessionId, requestId })
         break
       }
       case 'screenshot:request':
@@ -1961,15 +1933,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async resetKeyboard(deviceId: string): Promise<void> {
     await this.keyboardSyncs.get(deviceId)
     await this.simctl.resetKeyboardLanguage(deviceId).catch((e) => logger.error('resetKeyboardLanguage failed:', e))
-  }
-
-  private installBuild(
-    udid: string,
-    filePath: string,
-    bundleId?: string | null,
-    remote?: RemoteBuild,
-  ): Promise<void> {
-    return this.builds.install(udid, filePath, bundleId, remote)
   }
 
   // DeviceAgent interface — delegate to SimctlWrapper
