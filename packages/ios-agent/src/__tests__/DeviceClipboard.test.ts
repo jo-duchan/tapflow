@@ -4,7 +4,8 @@ import {
   CLIPBOARD_COPY_DEADLINE_MS, CLIPBOARD_POLL_MS, CLIPBOARD_RESTORE_DEADLINE_MS, CLIPBOARD_WRITE_DEADLINE_MS,
 } from '@tapflowio/agent-core'
 import type { ClipboardReply } from '@tapflowio/protocol'
-import { DeviceClipboard, type ClipboardDevice } from '../DeviceClipboard'
+import { DeviceClipboard } from '../DeviceClipboard'
+import type { KeyboardDevice } from '../InputChannel'
 
 // The waits, on a clock that moves only when the class sleeps. What a request does through the agent is in
 // `IOSAgent.clipboard.test.ts`.
@@ -18,7 +19,7 @@ function setup(initial = 'ORIGINAL') {
     hideSoftwareKeyboard: vi.fn(async () => {}),
   }
   const sendKey = vi.fn((_usage: number, _modifiers?: number) => true)
-  const device: ClipboardDevice = { deviceId: 'dev-1', touchHelper: { sendKey }, softKeyboardVisible: false }
+  const device: KeyboardDevice = { deviceId: 'dev-1', touchHelper: { sendKey }, softKeyboardVisible: false }
   const clipboard = new DeviceClipboard({ simctl, send: (reply) => { sent.push(reply) }, ensureInput: () => {} }, {
     now: () => time,
     sleep: async (ms) => { time += ms },

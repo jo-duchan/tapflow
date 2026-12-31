@@ -101,3 +101,11 @@ export interface InputChannel {
   /** 0 = home, 1 = lock. */
   pressLegacyButton(code: number): boolean
 }
+
+/** What a module that presses keys on a session's device reads and changes of it. */
+export interface KeyboardDevice {
+  readonly deviceId: string
+  readonly touchHelper: Pick<InputChannel, 'sendKey'> | null
+  /** Whether the software keyboard is up. It is hidden before a key is sent, which clears this. */
+  softKeyboardVisible: boolean
+}
