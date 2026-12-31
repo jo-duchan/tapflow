@@ -115,6 +115,7 @@ import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
 import { IOSAgent, leanSupported, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
+import { SessionBoots } from '../SessionBoots'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
 import { AudioCaptureStreamer } from '../AudioCaptureStreamer'
@@ -150,7 +151,7 @@ interface IOSAgentInternals {
   _scheduleReconnect(): void
   lastPingAt: number | null
   lastSocketError: string | undefined
-  deviceStates: Map<string, { booted: boolean; deviceId: string }>
+  deviceStates: Map<string, { boots: SessionBoots; deviceId: string }>
 }
 const internals = (agent: IOSAgent): IOSAgentInternals => agent as unknown as IOSAgentInternals
 /** The one private method a test drives directly. Separate from `IOSAgentInternals` so that view stays
@@ -243,7 +244,7 @@ function mockSimctl(booted: boolean | 'unknown' = false): SimctlWrapper {
   // drives real transitions through the runner.
   //
   // **`opts.isStale` is deliberately ignored here.** This double does not poll, so there is nothing
-  // to cancel — and the agent-side claim worth testing is the other guard: the `bootSeq` re-check on
+  // to cancel — and the agent-side claim worth testing is the other guard: the stale re-check on
   // the far side of the wait, which only runs once the wait returns.
   //
   // One caller does not get the shared list: `{ ...mockSimctl(false), listDevices: … }` spreads the
@@ -1137,9 +1138,9 @@ describe('IOSAgent', () => {
 
     it('starts no runner for a device shut down while the app was asked', async () => {
       const { agent, runner, read, close } = await setup()
-      const states = (agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates
+      const states = (agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates
       vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
-        states.get(agent.sessionId!)!.bootSeq++   // a shutdown while this request waited
+        states.get(agent.sessionId!)!.boots.retire('shut-down')   // a shutdown while this request waited
         return { kind: 'silent' }
       })
       const answer = await read()
@@ -1183,7 +1184,7 @@ describe('IOSAgent', () => {
         app: { lastBundleIds: Map<string, string> }
         multiPanelDevices: Set<string>
         inApp: { treeInApp: Set<string>; reachInApp: Set<string>; treeSilent: Map<string, { bundle: string; wait: AbortController }> }
-        deviceStates: Map<string, { bootSeq: number }>
+        deviceStates: Map<string, { boots: SessionBoots }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; targets?: unknown }): void
         sendMsg(msg: { type: string }): void
       }
@@ -1270,7 +1271,7 @@ describe('IOSAgent', () => {
     it('starts no runner for a device shut down while the app was asked', async () => {
       const { agent, internals, runner, reach, close } = await setup()
       vi.spyOn(AppObserver.prototype, 'reach').mockImplementation(async () => {
-        internals.deviceStates.get(agent.sessionId!)!.bootSeq++
+        internals.deviceStates.get(agent.sessionId!)!.boots.retire('shut-down')
         return { kind: 'answer', results: [{ state: 'runner' }], pid: 9 }
       })
       expect((await reach([T('a')]))?.[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/shut down or booted again/) })
@@ -1281,7 +1282,7 @@ describe('IOSAgent', () => {
     it('starts no runner for a simulator quit outside tapflow while the app was asked', async () => {
       const { agent, internals, runner, reach, close } = await setup()
       vi.spyOn(AppObserver.prototype, 'reach').mockImplementation(async () => {
-        (internals.deviceStates.get(agent.sessionId!) as unknown as { booted: boolean }).booted = false
+        internals.deviceStates.get(agent.sessionId!)!.boots.booted = false
         return { kind: 'silent' }
       })
       expect((await reach([T('a')]))?.[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/shut down or booted again/) })
@@ -3240,7 +3241,7 @@ describe('IOSAgent', () => {
     it('sets the keyboard for a device that stayed up across a reconnect', async () => {
       const simctl = mockSimctl(true)
       const { agent, browser, internals, sent } = await bootedAgent(simctl)
-      for (const state of (agent as unknown as { deviceStates: Map<string, { booted: boolean }> }).deviceStates.values()) state.booted = false
+      for (const state of (agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates.values()) state.boots.booted = false
       internals.handleRelayMessage({ type: 'device:keyboard-set', sessionId: agent.sessionId!, requestId: 'rq-ks3', payload: { keyboard: 'en_US@sw=QWERTY;hw=Automatic' } } as never)
       await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-ks3')).toMatchObject({ type: 'device:keyboard-set-done' }), { timeout: 2000 })
       agent.disconnect()
@@ -3357,10 +3358,10 @@ describe('IOSAgent', () => {
           internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-pb', payload: { apps: [] } } as never)
           await vi.waitFor(() => expect(goOn).toBeDefined(), { timeout: 3000 })
           expect(goOn!()).toBe(true)
-          const state = [...(agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates.values()][0]!
-          state.bootSeq++
+          const state = [...(agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates.values()][0]!
+          state.boots.retire('shut-down')
           expect(goOn!()).toBe(false)
-          state.bootSeq--
+          ;(state.boots as unknown as { latest: number }).latest--
           expect(goOn!()).toBe(true)
           await vi.advanceTimersByTimeAsync(10_000)
           expect(goOn!()).toBe(false)
@@ -3424,7 +3425,7 @@ describe('IOSAgent', () => {
       it('refuses while a boot of the device is in flight', async () => {
         const { simctl } = heldResetSimctl()
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
-        for (const state of (agent as unknown as { deviceStates: Map<string, { bootsInFlight: Set<number> }> }).deviceStates.values()) state.bootsInFlight.add(99)
+        for (const state of (agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates.values()) state.boots.begin()
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rr7', payload: { apps: [] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rr7')).toBeDefined(), { timeout: 3000 })
         expect(sent.find((m) => m.requestId === 'rq-rr7')).toMatchObject({ type: 'device:run-reset-error', message: 'The device is still booting' })
@@ -3438,7 +3439,7 @@ describe('IOSAgent', () => {
         const { simctl } = heldResetSimctl()
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
         vi.mocked(simctl.resetKeychain).mockImplementation(async () => {
-          for (const state of (agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates.values()) state.bootSeq++
+          for (const state of (agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates.values()) state.boots.retire('shut-down')
         })
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rr3', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rr3')).toBeDefined(), { timeout: 3000 })
@@ -3954,7 +3955,7 @@ describe('IOSAgent', () => {
     })
 
     // A newer boot can land while a run's stand-up waits in the rotation queue. The superseded run neither turns nor
-    // goes on to open a stream over the newer boot's. Mutation: drop the bootSeq checks around the turn.
+    // goes on to open a stream over the newer boot's. Mutation: drop the stale checks around the turn.
     it('drops a run\'s stand-up when a newer boot supersedes it while the turn waits', async () => {
       const world = duoWorld()
       world.world.held = 'landscapeRight'
@@ -3978,7 +3979,7 @@ describe('IOSAgent', () => {
       expect(e['requestId']).toBe('rq-run')
       await new Promise((r) => setTimeout(r, 50))
       // `openStreamWs` assigns the state's socket before it awaits, so a superseded boot reaching it took the newer
-      // boot's stream reference — the later bootSeq check answers the request but cannot give the reference back.
+      // boot's stream reference — the later stale check answers the request but cannot give the reference back.
       expect(live.streamWs).toBe(newer)
       expect(guest.lines()).not.toContain('orient portrait')
       expect(world.world.held).toBe('landscapeRight')
@@ -4956,7 +4957,7 @@ describe('IOSAgent', () => {
     })
 
     it('does not install a helper onto a state that a reconnect has already dropped', async () => {
-      // What `cleanupDeviceState`'s bootSeq bump is actually for. A boot awaiting simctl holds its
+      // What retiring the boots before `cleanupDeviceState` is actually for. A boot awaiting simctl holds its
       // own reference to the state, and `_scheduleReconnect`'s `deviceStates.clear()` does not
       // reach it. `sendChromeData`'s `!this.ws` guard covers the window only until the reconnect
       // completes — after that the socket is live again and the abandoned boot goes on to build a
@@ -5230,7 +5231,7 @@ describe('IOSAgent', () => {
       // CodeRabbit (#1452): a boot a shutdown replaced while the observer was being prepared does not arm the device.
       it.each([[false, true], [true, false]])('a boot replaced during the prepare %s leaves the device armed %s', async (replaced, armed) => {
         const { browser, agent } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { inApp: { insertArmed: Set<string> }; appObserver: AppObserver; deviceStates: Map<string, { bootSeq: number }> }
+        const inner = agent as unknown as { inApp: { insertArmed: Set<string> }; appObserver: AppObserver; deviceStates: Map<string, { boots: SessionBoots }> }
         let release: (() => void) | undefined
         const prepare = vi.spyOn(inner.appObserver, 'prepare').mockImplementation(() => new Promise<void>((r) => { release = r }))
         vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -5238,7 +5239,7 @@ describe('IOSAgent', () => {
         await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), { timeout: 3000 })
         expect(inner.inApp.insertArmed.has('dev-1')).toBe(false)
         // What a shutdown does to this boot: its count moves on, and the mark it cleared stays cleared.
-        if (replaced) for (const s of inner.deviceStates.values()) s.bootSeq++
+        if (replaced) for (const s of inner.deviceStates.values()) s.boots.retire('shut-down')
         // The boot's own outcome, by its request id, before the mark is read: an abandoned boot answers boot-error.
         const outcome = (async () => {
           for (;;) {
@@ -5965,18 +5966,24 @@ describe('IOSAgent', () => {
       const reach = agent as unknown as {
         ws: unknown
         deviceStates: Map<string, unknown>
-        abandonBoot(state: unknown, seq: number, sessionId: string, requestId?: string): void
+        abandonBoot(state: unknown, boot: unknown, sessionId: string, requestId?: string): void
       }
       const sent: string[] = []
       reach.ws = { readyState: WebSocket.OPEN, send: (d: string) => sent.push(d) }
-      const dropped = { bootAbandon: new Map([[1, 'relay-lost']]), bootsInFlight: new Set([1]) }
-      const held = { bootAbandon: new Map([[1, 'superseded']]), bootsInFlight: new Set([1]) }
+      const retired = (reason: 'relay-lost' | 'superseded') => {
+        const boots = new SessionBoots()
+        const boot = boots.begin()
+        boots.retire(reason)
+        return { state: { boots }, boot }
+      }
+      const dropped = retired('relay-lost')
+      const held = retired('superseded')
 
-      reach.abandonBoot(dropped, 1, 's-dropped', 'rq-1')
+      reach.abandonBoot(dropped.state, dropped.boot, 's-dropped', 'rq-1')
       expect(sent, 'answered a session the agent no longer holds').toEqual([])
 
-      reach.deviceStates.set('s-held', held)
-      reach.abandonBoot(held, 1, 's-held', 'rq-2')
+      reach.deviceStates.set('s-held', held.state)
+      reach.abandonBoot(held.state, held.boot, 's-held', 'rq-2')
       expect(sent, 'and a session it does hold gets its answer').toHaveLength(1)
       expect(JSON.parse(sent[0]!)).toMatchObject({ type: 'device:boot-error', requestId: 'rq-2' })
     })
@@ -6029,9 +6036,9 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       const abandon = () => {
-        const state = (agent as unknown as { deviceStates: Map<string, { bootAbandon: Map<number, string> }> })
+        const state = (agent as unknown as { deviceStates: Map<string, { boots: { reasons: Map<number, string> } }> })
           .deviceStates.get(agent.sessionId!)!
-        return state.bootAbandon
+        return state.boots.reasons
       }
 
       for (const id of ['rq-1', 'rq-2']) {
@@ -6152,7 +6159,7 @@ describe('IOSAgent', () => {
     })
 
     it('installs no helper when a shutdown lands while the boot is waiting (#486)', async () => {
-      // The `bootSeq` re-check on the far side of the wait, which nothing reached before. The
+      // The stale re-check on the far side of the wait, which nothing reached before. The
       // existing reconnect test bumps the seq while `simctl.boot` is in flight, so it returns at the
       // check *before* this one — its own comment says so — and deleting the check after the wait
       // left all 388 tests green. The gap it guards used to be sub-second and is now the boot itself
@@ -6182,7 +6189,7 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(simctl.waitUntilBooted).toHaveBeenCalled(), { timeout: 2000 })
       expect(MockTouchHelper.mock.results).toHaveLength(0)
 
-      // `device:shutdown` bumps `bootSeq` on its first line. Its reply is the barrier: the agent has
+      // `device:shutdown` retires the boot before it waits for anything. Its reply is the barrier: the agent has
       // finished with the shutdown before the wait is released, so this is an answer rather than a
       // guess about timing.
       browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-486d', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -6417,7 +6424,7 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; boots: SessionBoots }
         const streamWs = state.streamWs
         expect(streamWs).not.toBeNull()
         const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
@@ -6427,7 +6434,7 @@ describe('IOSAgent', () => {
         ])
         await vi.waitFor(() => expect(streamWs!.readyState).toBe(WebSocket.CLOSED))
         expect(state.streamWs).toBeNull()
-        expect(state.booted).toBe(false)
+        expect(state.boots.booted).toBe(false)
         // What runs against the device stops as on tapflow's own shutdown, and the list goes at the next read.
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
@@ -6451,7 +6458,7 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; boots: SessionBoots }
         const booted = await simctl.listDevices()
         let release: ((d: typeof booted) => void) | null = null
         vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { release = r }))
@@ -6466,7 +6473,7 @@ describe('IOSAgent', () => {
         await new Promise((r) => setTimeout(r, 300))
         expect(state.streamWs).toBe(streamWs)
         expect(streamWs?.readyState).toBe(WebSocket.OPEN)
-        expect(state.booted).toBe(true)
+        expect(state.boots.booted).toBe(true)
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).not.toHaveBeenCalled()
         agent.disconnect(); browser.close()
       })
@@ -6537,7 +6544,7 @@ describe('IOSAgent', () => {
       })
 
       it('does not answer a boot that a newer boot superseded', async () => {
-        // `bootSeq` makes a superseded boot return silently, and the correlator is what lets a caller
+        // `SessionBoots` makes a superseded boot return silently, and the correlator is what lets a caller
         // see that: exactly one `device:ready` arrives and it carries the newer id. A correlator read
         // from shared device state would pass every test above and fail this one — which is why the
         // agents take it as a parameter.
@@ -7537,8 +7544,9 @@ describe('IOSAgent', () => {
       const states = internals(agent).deviceStates
       // A session on a *different* device, inserted between the two that match — otherwise the loop's
       // skip is never taken and turning it into a `break` changes nothing observable.
-      states.set('other-device-session', { booted: true, deviceId: 'dev-2' })
-      states.set('other-session', { booted: true, deviceId: 'dev-1' })
+      const up = () => Object.assign(new SessionBoots(), { booted: true })
+      states.set('other-device-session', { boots: up(), deviceId: 'dev-2' })
+      states.set('other-session', { boots: up(), deviceId: 'dev-1' })
       const sent: string[] = []
       const ws = internals(agent).ws!
       const realSend = ws.send.bind(ws)
@@ -7607,7 +7615,7 @@ describe('IOSAgent', () => {
       await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
 
       browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-net-3', sessionId: agent.sessionId, payload: { offline: true } }))
       const reply = await waitForType(browser, 'network:state')
@@ -7622,7 +7630,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
       await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
       const lookups = [60, 0]
       vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
         .mockImplementation(async () => { await new Promise((r) => setTimeout(r, lookups.shift() ?? 0)); return true })
@@ -7640,10 +7648,10 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
       await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
-      const states = [...internals(agent).deviceStates.values()] as unknown as { booted: boolean; bootSeq: number }[]
-      for (const state of states) state.booted = false
+      const states = [...internals(agent).deviceStates.values()] as unknown as { boots: SessionBoots }[]
+      for (const state of states) state.boots.booted = false
       vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
-        .mockImplementation(async () => { for (const state of states) state.bootSeq++; return true })
+        .mockImplementation(async () => { for (const state of states) state.boots.retire('shut-down'); return true })
 
       browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-old', sessionId: agent.sessionId, payload: { offline: true } }))
       const reply = await waitForType(browser, 'network:error')
@@ -7666,7 +7674,7 @@ describe('IOSAgent', () => {
       await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
 
       await expect(agent.networkState()).resolves.toMatchObject({ offline: false })
 
@@ -7722,7 +7730,7 @@ describe('IOSAgent', () => {
       // Mutation: reverting `screenshot` to the synchronous resolver fails here.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
       await agent.connect(`ws://127.0.0.1:${port}`)
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
 
       await expect(agent.screenshot()).resolves.toBeInstanceOf(Buffer)
 
@@ -7766,7 +7774,7 @@ describe('IOSAgent', () => {
       await waitForType(browser, 'device:ready')
 
       // What a reconnect does: the map is rebuilt and every liveness flag goes with it.
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
 
       await expect(agent.screenshot()).resolves.toBeInstanceOf(Buffer)
       expect(simctl.screenshot).toHaveBeenCalledWith('dev-1')
@@ -7800,7 +7808,7 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(simctl.shutdown).toHaveBeenCalledWith('dev-1'), { timeout: 2000 })
 
       // The device is still up, so it is still the one tapflow means.
-      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      for (const state of internals(agent).deviceStates.values()) state.boots.booted = false
       await expect(agent.screenshot()).resolves.toBeInstanceOf(Buffer)
       expect(simctl.screenshot).toHaveBeenCalledWith('dev-1')
 
@@ -7831,7 +7839,7 @@ describe('IOSAgent', () => {
       const states = [...internals(agent).deviceStates.values()]
       expect(states.length, 'both devices should be registered').toBe(2)
       // Only the one this agent booted carries the flag, which is the contract `device:boot` sets.
-      states.forEach((st, i) => { st.booted = i === 0 })
+      states.forEach((st, i) => { st.boots.booted = i === 0 })
       const mine = (states[0] as unknown as { deviceId: string }).deviceId
 
       await expect(agent.screenshot()).resolves.toBeInstanceOf(Buffer)

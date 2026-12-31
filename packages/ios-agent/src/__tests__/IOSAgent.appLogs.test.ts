@@ -4,6 +4,7 @@ import type { AgentControlOutbound } from '@tapflowio/protocol'
 import { APP_LOG_SOCKET_BUFFER_LIMIT, type AppLogStreamDeps } from '../AppLogStream'
 import type { AppLogWatchDeps } from '../AppLogWatch'
 import { IOSAgent } from '../IOSAgent'
+import type { SessionBoots } from '../SessionBoots'
 import type { SimctlWrapper } from '../SimctlWrapper'
 
 // The app log frames through `handleRelayMessage`, with no socket: which stream runs for a session, when it is replaced,
@@ -27,7 +28,7 @@ class Child extends EventEmitter {
   say(text: string) { this.stdout.emit('data', text) }
 }
 
-interface State { sessionId: string; booted: boolean }
+interface State { sessionId: string; boots: SessionBoots }
 interface Internals {
   deviceStates: Map<string, State>
   relayFeatures: string[]
@@ -80,7 +81,7 @@ function setup(retryMs = 1) {
   internals.runResetHeld = async () => ({ type: 'device:run-reset-done' })
   internals.initDeviceStates([{ deviceId: 'dev-1', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!
-  state.booted = true
+  state.boots.booted = true
   const deliver = async (msg: Record<string, unknown>) => { internals.handleRelayMessage({ sessionId: 's1', ...msg }); await settle() }
   return {
     launches, watches, simctl, findOrphans, killPid, findRunning, internals, sent, state, deliver,
@@ -327,7 +328,7 @@ describe('IOSAgent app logs', () => {
       found('/sim/late/Example.app/Example')
       await settle()
       expect(s.watches).toHaveLength(0)
-      s.state.booted = true
+      s.state.boots.booted = true
       await s.watch('w1')
       expect(s.watches).toHaveLength(1)
     })
@@ -377,10 +378,10 @@ describe('IOSAgent app logs', () => {
 
     it('waits for the device when it is not up, looking nothing up', async () => {
       const s = setup()
-      s.state.booted = false
+      s.state.boots.booted = false
       await s.watch('w1')
       expect(s.simctl.getAppExecutablePath).not.toHaveBeenCalled()
-      s.state.booted = true
+      s.state.boots.booted = true
       // The relay sends its watches again when a device is ready.
       await s.watch('w1')
       expect(s.watches).toHaveLength(1)
