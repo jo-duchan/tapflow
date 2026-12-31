@@ -133,6 +133,7 @@ import { XCUITreeReader } from '../XCUITreeReader'
 import { AppObserver, type AppTouch, type AppTouchReport, type InsertOutcome, type ObserverRead } from '../AppObserver'
 import { AppAccessibility } from '../AppAccessibility'
 import { DispatchLog } from '../DispatchLog'
+import { TouchRecorder } from '../TouchRecorder'
 import { PassThrough } from 'stream'
 import { PanelState } from '../PanelState'
 import { PhysicalOrientation, type DeviceOrientation } from '../PhysicalOrientation'
@@ -1335,7 +1336,7 @@ describe('IOSAgent', () => {
 
     type Internals = {
       app: { lastBundleIds: Map<string, string> }
-      touchWatch: Map<string, unknown>
+      touches: { watches: Map<string, unknown> }
       captures: { observeChains: Map<string, Promise<void>> }
       handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
       sendMsg(msg: { type: string }): void
@@ -1607,10 +1608,8 @@ describe('IOSAgent', () => {
       let lifted!: (sent: boolean) => void
       state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: () => new Promise<boolean>((r) => { lifted = r }) } }) as object
       const watch = { starts: [] as Array<{ down: number; up?: number }> }
-      ;(agent as unknown as { touchWatch: Map<string, unknown> }).touchWatch.set('dev-1', watch)
-      const internal = agent as unknown as { reportTouch: () => Promise<void>; landTouch: () => Promise<void> }
-      vi.spyOn(internal, 'reportTouch').mockResolvedValue()
-      vi.spyOn(internal, 'landTouch').mockResolvedValue()
+      internals.touches.watches.set('dev-1', watch)
+      vi.spyOn(TouchRecorder.prototype, 'record').mockReturnValue()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'held' } as never)
       expect(watch.starts[0]).toMatchObject({ down: 1_000 })
@@ -1738,7 +1737,7 @@ describe('IOSAgent', () => {
       helper.pinchStart.mockImplementationOnce(() => { ahead += 1_000; return true })
       const before = clock + ahead
       internals.handleRelayMessage({ type: 'input:pinch:start', sessionId: agent.sessionId!, payload: { f0: { x: 0.3, y: 0.5 }, f1: { x: 0.6, y: 0.5 } } } as never)
-      const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      const down = (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
       expect(down - before).toBeLessThan(500)
       agent.disconnect()
       watch.mockRestore()
@@ -1762,7 +1761,7 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       clock = Date.now()
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const starts = () => (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -1842,7 +1841,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
-      const secondDown = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      const secondDown = (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
       const report = (seq: number, at: number, label: string) =>
         ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
       queued.push(report(1, secondDown + 5, 'Open'), report(2, secondDown + 10, 'Confirm'))
@@ -1879,7 +1878,7 @@ describe('IOSAgent', () => {
         if (downs.length) await new Promise((r) => setTimeout(r, 5))
         internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
         internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
-        downs.push((internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down)
+        downs.push((internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down)
       }
       expect(downs[2]! - downs[0]!).toBeGreaterThan(5)
       const report = (seq: number, at: number, label: string) =>
@@ -1909,7 +1908,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const starts = () => (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts
       const report = (seq: number, at: number, label: string) =>
         ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
       const touched = () => Object.fromEntries((sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
@@ -1945,7 +1944,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const starts = () => (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -1982,7 +1981,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const starts = () => (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -2026,7 +2025,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const starts = () => (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
@@ -2066,7 +2065,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'only' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
-      const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      const down = (internals.touches.watches.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
       queued.push({ seq: 1, at: down + 5, down: down - 3_600_000, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false, element: { label: 'Go', traits: 1 } } } as AppTouchReport)
       await wake(sleeps.pending)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(1), { timeout: 2000 })
@@ -2120,17 +2119,17 @@ describe('IOSAgent', () => {
       // Not a boot: no second ready.
       expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(readies)
       internals.app.lastBundleIds.set('dev-1', 'com.app')
-      const before = internals.touchWatch.get('dev-1')
+      const before = internals.touches.watches.get('dev-1')
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: true } } as never)
       await vi.waitFor(() => expect(enable).toHaveBeenCalledTimes(2), { timeout: 2000 })
-      expect(internals.touchWatch.get('dev-1')).toBe(before)
+      expect(internals.touches.watches.get('dev-1')).toBe(before)
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'g1', observation: { element: { label: 'Login' } } }), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o3', payload: { on: false } } as never)
       await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', false), { timeout: 2000 })
       expect(restore).toHaveBeenCalledWith('dev-1')
-      expect(internals.touchWatch.has('dev-1')).toBe(false)
+      expect(internals.touches.watches.has('dev-1')).toBe(false)
       watch.mockRestore(); take.mockRestore(); enable.mockRestore(); restore.mockRestore()
       agent.disconnect()
       browser.close()
@@ -2432,7 +2431,7 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', false), { timeout: 2000 })
       await new Promise((r) => setTimeout(r, 150))
       expect(watch).toHaveBeenLastCalledWith('dev-1', false)
-      expect(internals.touchWatch.has('dev-1')).toBe(false)
+      expect(internals.touches.watches.has('dev-1')).toBe(false)
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
       agent.disconnect()
       browser.close()
@@ -2484,12 +2483,12 @@ describe('IOSAgent', () => {
       stop.mockClear()
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
-      const newer = internals.touchWatch.get('dev-1')
+      const newer = internals.touches.watches.get('dev-1')
       expect(newer).toBeDefined()
       release()
       await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
-      expect(internals.touchWatch.get('dev-1')).toBe(newer)
-      expect(internals.touchWatch.has('dev-1')).toBe(true)
+      expect(internals.touches.watches.get('dev-1')).toBe(newer)
+      expect(internals.touches.watches.has('dev-1')).toBe(true)
       expect(stop.mock.calls.filter(([id]) => id === 'dev-1').length).toBe(0)
       watch.mockRestore(); stop.mockRestore(); enable.mockRestore(); restore.mockRestore()
       agent.disconnect()
