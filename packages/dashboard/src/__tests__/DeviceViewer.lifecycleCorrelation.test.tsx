@@ -165,8 +165,8 @@ describe('DeviceViewer correlates the lifecycle replies, selectively', () => {
 
   it('installs after the agent\'s real boot sequence — booting, then the correlated ready', () => {
     // **The production ordering, which no other test here exercises.** Both agents send `device:booting`
-    // before the `device:ready` that answers the same boot (`IOSAgent.ts:560` → `:639`,
-    // `AndroidAgent.ts:863` → `:916`), so the boot id has to survive that message. Adding
+    // before the `device:ready` that answers the same boot (ios-agent's `DeviceBoot.boot`,
+    // `AndroidAgent.handleDeviceBoot`), so the boot id has to survive that message. Adding
     // `bootIdsRef.current.clear()` to that branch — which the comment above it invites, since it is where
     // every other per-cycle record is dropped — rejects every real ready. And the failure is silent:
     // `setDeviceReady(true)` runs ahead of the gate, so the spinner clears and the device looks healthy

@@ -175,7 +175,7 @@ export const CLIPBOARD_AGENT_WORST_MS =
 /** Why an agent gave up on a `device:boot` it had already started.
  *
  *  **The three ways a boot ends without running, and they are answers rather than silences.** Every
- *  checkpoint in `handleDeviceBoot` used to `return` with nothing sent in either direction, so the caller
+ *  checkpoint in ios-agent's `DeviceBoot.boot` used to `return` with nothing sent in either direction, so the caller
  *  learned about it by waiting out its own deadline — 30s for `mcp-server`, 120s for `flow-runner`, and a
  *  spinner that never resolves for a viewer (#526).
  *

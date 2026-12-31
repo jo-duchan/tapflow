@@ -2509,7 +2509,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // says adb can *see* the emulator, which an emulator that is still coming up, or one whose
       // adb server restarted, is not. Skipping the stop there would put a second emulator on the
       // same AVD and race its lock file. iOS widened the same condition for the same reason and
-      // says so at `IOSAgent.ts` (`!== 'shutdown'`, not `=== 'booted'`); this is that widening,
+      // says so in its `DeviceBoot.ts` (`!== 'shutdown'`, not `=== 'booted'`); this is that widening,
       // expressed against the only thing Android's two-valued status cannot tell us.
       // `probeEmulator`, not `findEmulatorPid`: the latter reports "could not look" as "not
       // running", and here that difference is a wiped device versus a lie about one. An

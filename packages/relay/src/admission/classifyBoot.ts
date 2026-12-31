@@ -12,7 +12,7 @@ import type { DeviceBoot, ServiceTier } from '@tapflowio/protocol'
  * sends on every boot, does not.
  *
  * **A running device on another service tier than the boot asks for is cold too**: the agent restarts it onto the
- * tier (`IOSAgent.handleDeviceBoot`, `retier`). Compared only when both sides are known — a boot that asks for
+ * tier (ios-agent's `DeviceBoot.boot`, `retier`). Compared only when both sides are known — a boot that asks for
  * none takes whatever the device has, and a device whose tier is `unsupported` or unreported cannot change.
  */
 export function classifyBoot(

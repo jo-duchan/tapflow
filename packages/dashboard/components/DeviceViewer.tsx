@@ -526,7 +526,7 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
       // **`bootIdsRef` is deliberately not cleared here, and it is the one id set that must not be.**
       // The reasoning above is about records outliving their cycle, which invites adding it — but a boot
       // id has to *span* this message: both agents send `device:booting` before the `device:ready` that
-      // answers the same boot (`IOSAgent.ts:560` → `:639`, `AndroidAgent.ts:863` → `:916`). Clearing it
+      // answers the same boot (ios-agent's `DeviceBoot.boot`, `AndroidAgent.handleDeviceBoot`). Clearing it
       // here rejects every real ready, and the failure is quiet in the worst way: `setDeviceReady(true)`
       // still runs, so the spinner clears and the device looks healthy while the app is never installed.
       // Pinned by the "agent's real boot sequence" case in DeviceViewer.lifecycleCorrelation.test.tsx.

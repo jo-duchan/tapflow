@@ -1,6 +1,6 @@
 import type { BootAbandonReason } from '@tapflowio/agent-core'
 
-/** One boot while it runs. `handleDeviceBoot` holds it from `begin` until it returns. */
+/** One boot while it runs. `DeviceBoot.boot` holds it from `begin` until it returns. */
 export interface RunningBoot {
   /** Whether a newer boot, a shutdown or a relay loss has taken over from this one. */
   isStale(): boolean

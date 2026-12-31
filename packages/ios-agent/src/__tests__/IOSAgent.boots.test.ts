@@ -27,7 +27,7 @@ interface Internals {
   initDeviceStates(sessions: Session[]): void
   applyDevices(added: Session[], removed: Session[]): void
   handleRelayMessage(msg: Record<string, unknown>): void
-  handleDeviceBoot(sessionId: string, deviceId: string, fullErase?: boolean): Promise<void>
+  deviceBoot: { boot(state: State, request: { sessionId: string; deviceId: string; fullErase?: boolean }): Promise<void> }
   frames: { resendTurn(deviceId: string): void }
   networkRequests: { set(request: { sessionId: string; requestId: string; payload: unknown }): Promise<void> }
   captures: {
@@ -71,7 +71,7 @@ describe('IOSAgent: work that waits on a device', () => {
     const s = setup()
     const list = parked<unknown[]>()
     s.simctl.listDevices.mockReturnValueOnce(list.promise as never)
-    const boot = s.internals.handleDeviceBoot('s1', 'dev-1')
+    const boot = s.internals.deviceBoot.boot(s.state, SESSION)
     happen(s)
     list.resolve([s.device])
     await boot
@@ -80,7 +80,7 @@ describe('IOSAgent: work that waits on a device', () => {
 
   it('a boot goes on when nothing happened, and its wait for the device ends once it is stale', async () => {
     const s = setup()
-    void s.internals.handleDeviceBoot('s1', 'dev-1')
+    void s.internals.deviceBoot.boot(s.state, SESSION)
     await vi.waitFor(() => expect(s.simctl.waitUntilBooted).toHaveBeenCalled())
     const { isStale } = s.simctl.waitUntilBooted.mock.calls[0]![1]
     expect(isStale()).toBe(false)
@@ -92,7 +92,7 @@ describe('IOSAgent: work that waits on a device', () => {
     const s = setup()
     const erase = parked<void>()
     s.simctl.erase.mockReturnValueOnce(erase.promise)
-    const boot = s.internals.handleDeviceBoot('s1', 'dev-1', true)
+    const boot = s.internals.deviceBoot.boot(s.state, { ...SESSION, fullErase: true })
     await vi.waitFor(() => expect(s.simctl.erase).toHaveBeenCalled())
     if (shutDown) s.state.boots.retire('shut-down')
     erase.reject(new Error('erase failed'))
@@ -118,6 +118,15 @@ describe('IOSAgent: work that waits on a device', () => {
     const waits: number[] = []
     s.internals.captures.freshRunner = (_udid, _isStale, waitMs) => { waits.push(waitMs); return new Promise(() => {}) }
     s.internals.handleRelayMessage({ type: 'device:run-reset', sessionId: 's1', requestId: 'r1', payload: { apps: [] } })
+    await vi.waitFor(() => expect(waits).toEqual([30_000]))
+  })
+
+  it('a run\'s boot of a running device gives a new tree runner that time too', async () => {
+    const s = setup()
+    s.simctl.waitUntilBooted.mockResolvedValue(s.device)
+    const waits: number[] = []
+    s.internals.captures.freshRunner = (_udid, _isStale, waitMs) => { waits.push(waitMs); return new Promise(() => {}) }
+    s.internals.handleRelayMessage({ type: 'device:boot', sessionId: 's1', requestId: 'b1', payload: { deviceId: 'dev-1', runReset: { clear: [], uninstall: [] } } })
     await vi.waitFor(() => expect(waits).toEqual([30_000]))
   })
 

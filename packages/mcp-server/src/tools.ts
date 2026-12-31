@@ -257,8 +257,8 @@ const RUNNING_BOOT_DEADLINE_MS = 30_000
 /**
  * Starts the screen of a device the agent found running (#1402). The stream starts on a boot, and an agent that joins a
  * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
- * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
- * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
+ * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (ios-agent's
+ * `cold` check in `DeviceBoot.boot`, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
  * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: it
  * learns of a device started or quit outside tapflow from the agent's next device list, up to about 30 s later (#1410;
  * longer on Android while a re-read cannot place every emulator), and until then this boot may start a device that was

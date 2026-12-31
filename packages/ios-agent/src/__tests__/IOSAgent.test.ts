@@ -240,7 +240,7 @@ function mockSimctl(booted: boolean | 'unknown' = false): SimctlWrapper {
     // `.catch` and every boot test ran the failure path without saying so.
     rotate: vi.fn().mockResolvedValue(undefined),
   } as unknown as SimctlWrapper
-  // `handleDeviceBoot` awaits this before it announces readiness (#486). The real one polls
+  // `DeviceBoot.boot` awaits this before it announces readiness (#486). The real one polls
   // `listDevices` until the device reports `booted`, so the double reads the same list — a test that
   // rewrites it (`mockSimctlTwoDevices`, and the per-test `mockResolvedValue` overrides) then gets
   // the device the agent actually asked for rather than a fixture pinned here. It answers `booted`
@@ -3954,8 +3954,14 @@ describe('IOSAgent', () => {
       const ok = vi.fn(async () => {})
       const sim = (agent as unknown as { simctl: Record<string, unknown> }).simctl
       Object.assign(sim, { uninstallAppForReset: ok, clearAppDataIfInstalled: ok, waitForBootStatus: ok, resetKeychain: ok, resetPrivacy: ok, clearLocation: ok })
+      // The frame sent while the helper came up carried the old turn: the run's boot sends it again before its ready.
+      const relit = vi.spyOn(agent as unknown as { applyLitPanel(id: string): void }, 'applyLitPanel')
+      const turned = vi.spyOn((agent as unknown as { rotation: { standUpFoldable(...a: unknown[]): unknown } }).rotation, 'standUpFoldable')
+      const sent = vi.spyOn(agent as unknown as { sendMsg(m: { type: string }): void }, 'sendMsg')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-run', sessionId: agent.sessionId, payload: { deviceId: 'dev-1', runReset: { uninstall: [], clear: [] } } }))
       await waitForType(browser, 'device:ready')
+      const ready = sent.mock.invocationCallOrder[sent.mock.calls.findIndex(([m]) => m.type === 'device:ready')]!
+      expect(relit.mock.invocationCallOrder.some((n) => n > turned.mock.invocationCallOrder[0]! && n < ready)).toBe(true)
       await vi.waitFor(() => expect(world.world.held).toBe('portrait'))
       expect(guest.lines()).toContain('orient portrait')
       // And re-described as upright. The re-send after the turn makes it immediate; the panel poll `turnHeld` re-arms
@@ -4958,8 +4964,8 @@ describe('IOSAgent', () => {
     })
 
     it('stops a helper that input created while a boot was still in flight', async () => {
-      // handleDeviceBoot clears the helper up front and then awaits simctl. An input arriving
-      // inside that window builds a fresh one through SessionInput.ensure, and presentDevice
+      // DeviceBoot.boot clears the helper up front and then awaits simctl. An input arriving
+      // inside that window builds a fresh one through SessionInput.ensure, and DeviceBoot.present
       // later replaces it. That used to leak one child process; now the orphan revives itself
       // for the life of the agent with nothing left holding a reference to stop it.
       const simctl = mockSimctl(false)
@@ -4997,7 +5003,7 @@ describe('IOSAgent', () => {
     it('does not install a helper onto a state that a reconnect has already dropped', async () => {
       // What retiring the boots before `DeviceTeardown.endSession` is actually for. A boot awaiting simctl holds its
       // own reference to the state, and `_scheduleReconnect`'s `deviceStates.clear()` does not
-      // reach it. `presentDevice`'s `!this.ws` guard covers the window only until the reconnect
+      // reach it. `DeviceBoot.present`'s `!this.ws` guard covers the window only until the reconnect
       // completes — after that the socket is live again and the abandoned boot goes on to build a
       // TouchHelper nobody owns, which a self-reviving helper would keep respawning for the life
       // of the agent with nothing left to stop it.
@@ -5828,7 +5834,7 @@ describe('IOSAgent', () => {
       //     than the arrival, and the stream handoff between the two outlasts 30ms;
       //   - releasing the wait as soon as it had been called still ran ahead of the mutated path,
       //     because `SessionStream.open` sits between the mutation site and `device:ready`.
-      // `presentDevice` is the first thing after the wait and it sends `session:deviceInfo`
+      // `DeviceBoot.present` is the first thing after the wait and it sends `session:deviceInfo`
       // synchronously, so with the await gone it arrives with nothing in front of it to hide behind.
       const simctl = mockSimctl(false)
       let releaseWait = (): void => {}
@@ -5854,9 +5860,9 @@ describe('IOSAgent', () => {
       // `device:ready` too, and not only `session:deviceInfo`. The recording is already running, so
       // this reads whatever arrived during the 300ms above rather than waiting again — and without
       // it, moving the `sendMsg({ type: 'device:ready' })` above the wait while leaving
-      // `presentDevice` below it passes this test, which is #486 itself restored.
+      // `DeviceBoot.present` below it passes this test, which is #486 itself restored.
       expect(await waitForTypeOrNull(browser, 'device:ready', 0)).toBeNull()
-      // In-process and hop-free: `presentDevice` constructs the helper synchronously, before either
+      // In-process and hop-free: `DeviceBoot.present` constructs the helper synchronously, before either
       // message goes out, so this holds even if a socket were slower than the deadline above.
       expect(MockTouchHelper.mock.results).toHaveLength(0)
 
@@ -5875,7 +5881,7 @@ describe('IOSAgent', () => {
 
     // ── #526: a boot the agent stops running is answered, not abandoned ───────────────────────
     //
-    // Every checkpoint in `handleDeviceBoot` used to `return` with nothing sent in either direction, so
+    // Every checkpoint in `DeviceBoot.boot` used to `return` with nothing sent in either direction, so
     // the caller learned about it by waiting out its own deadline — 30s for `mcp-server`, and a spinner
     // that never resolves for a viewer. The reply exists so that wait ends now, with a cause.
 
@@ -6004,7 +6010,7 @@ describe('IOSAgent', () => {
       const reach = agent as unknown as {
         ws: unknown
         deviceStates: Map<string, unknown>
-        abandonBoot(state: unknown, boot: unknown, sessionId: string, requestId?: string): void
+        deviceBoot: { abandon(state: unknown, boot: unknown, sessionId: string, requestId?: string): void }
       }
       const sent: string[] = []
       reach.ws = { readyState: WebSocket.OPEN, send: (d: string) => sent.push(d) }
@@ -6017,17 +6023,17 @@ describe('IOSAgent', () => {
       const dropped = retired('relay-lost')
       const held = retired('superseded')
 
-      reach.abandonBoot(dropped.state, dropped.boot, 's-dropped', 'rq-1')
+      reach.deviceBoot.abandon(dropped.state, dropped.boot, 's-dropped', 'rq-1')
       expect(sent, 'answered a session the agent no longer holds').toEqual([])
 
       reach.deviceStates.set('s-held', held.state)
-      reach.abandonBoot(held.state, held.boot, 's-held', 'rq-2')
+      reach.deviceBoot.abandon(held.state, held.boot, 's-held', 'rq-2')
       expect(sent, 'and a session it does hold gets its answer').toHaveLength(1)
       expect(JSON.parse(sent[0]!)).toMatchObject({ type: 'device:boot-error', requestId: 'rq-2' })
     })
 
     it('sends no chrome to a socket that closed while the boot was waiting', async () => {
-      // `presentDevice` gated on the socket being *present*, so a boot that lost it mid-wait pushed the
+      // `DeviceBoot.present` gated on the socket being *present*, so a boot that lost it mid-wait pushed the
       // chrome into a buffer nobody flushes — and its `device:ready` was then dropped by `sendMsg`'s own
       // check, leaving the caller with neither the data nor an answer. Observed through the helper, which
       // that function builds immediately after the guard.
@@ -6108,8 +6114,8 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
 
-      const handler = agent as unknown as { handleDeviceBoot(s: string, d: string): Promise<void> }
-      void handler.handleDeviceBoot(agent.sessionId!, 'dev-1')
+      const handler = agent as unknown as { deviceBoot: { boot(state: unknown, request: { sessionId: string; deviceId: string }): Promise<void> }; deviceStates: Map<string, unknown> }
+      void handler.deviceBoot.boot(handler.deviceStates.get(agent.sessionId!), { sessionId: agent.sessionId!, deviceId: 'dev-1' })
       await vi.waitFor(() => expect(wait.calls()).toBe(1), { timeout: 2000 })
 
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-live', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -8253,7 +8259,7 @@ describe('IOSAgent', () => {
     // A fresh viewer starts portrait, so the simulator has to as well — before the chrome goes out,
     // which constructs the touch helper synchronously.
     //
-    // Mutation: drop the boot reset, or move it after `presentDevice`.
+    // Mutation: drop the boot reset, or move it after `DeviceBoot.present`.
     it('stands the simulator up on boot, before describing it', async () => {
       const { browser, agent, sim } = await setupSession()
       expect(sim.rotate).toHaveBeenCalledWith('dev-1', 'portrait')
