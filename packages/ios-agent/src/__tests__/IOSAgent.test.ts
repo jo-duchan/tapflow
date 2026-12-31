@@ -116,6 +116,7 @@ import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
 import { IOSAgent, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
 import type { OfferedDevices } from '../OfferedDevices'
+import type { ScreenReads } from '../ScreenReads'
 import { SessionBoots } from '../SessionBoots'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
@@ -4399,7 +4400,7 @@ describe('IOSAgent', () => {
     })
 
     // After an external fold in DeviceHub, PanelState keeps the previous panel for `PANEL_HOLD_MS`
-    // while `changing(udid)` is true. `takeScreenshot` must treat that pending switch as unknown
+    // while `changing(udid)` is true. `ScreenReads.screenshot` must treat that pending switch as unknown
     // (failing with the same "not known yet" error without calling `simctl` with the old `screenId`)
     // while leaving `litPanel` untouched for input and orientation.
     it('fails screenshots without invoking simctl while an external panel switch is pending, then captures the new panel once settled', async () => {
@@ -5503,10 +5504,10 @@ describe('IOSAgent', () => {
         let pastes = 0
         const { browser, agent, c, th } = await launchedSession((t) => (
           mode === 'answer' || (mode === 'busy' && t >= busyUntil) ? answer('x'.repeat(pastes)) : { kind: 'silent' }))
-        const observerRead = (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead.bind(agent)
+        const readApp = (d: string) => (agent as unknown as { screen: ScreenReads }).screen.readApp(d)
         th.sendKey.mockImplementation(() => {
           pastes++
-          if (pastes === 1) { mode = 'answer'; void observerRead('dev-1'); mode = 'silent' }
+          if (pastes === 1) { mode = 'answer'; void readApp('dev-1'); mode = 'silent' }
           return true
         })
         const errored = waitForType(browser, 'input:type-error')
@@ -5571,7 +5572,7 @@ describe('IOSAgent', () => {
 
         // Any read the app answers (a Capture field or keyboard read) shows it is observed after all.
         mode = 'answer'
-        await (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead('dev-1')
+        await (agent as unknown as { screen: ScreenReads }).screen.readApp('dev-1')
 
         mode = 'busy'
         busyUntil = c.t + 1_000

@@ -17,7 +17,7 @@ interface Internals {
   sendMsg(msg: AgentControlOutbound): void
   installBuild(...args: unknown[]): Promise<void>
   observeApp(deviceId: string, bundleId: string): Promise<void>
-  observerRead(deviceId: string): Promise<ObserverRead>
+  screen: { readApp(deviceId: string): Promise<ObserverRead> }
   captures: { reinstallWaits(udid: string): boolean; freshRunner(udid: string, isStale: () => boolean, waitMs: number): Promise<boolean> }
   app: { markInstalled(udid: string, bundleId: string): void; current(udid: string): string | null | undefined }
   inApp: { markInstalled(udid: string): void }
@@ -62,7 +62,7 @@ function setup() {
     await settle()
   }
   /** Whether a read with no app named yet is answered as "no app in front", which is what an install in flight means. */
-  const away = async (deviceId = 'dev-1') => (await internals.observerRead(deviceId)).kind === 'away'
+  const away = async (deviceId = 'dev-1') => (await internals.screen.readApp(deviceId)).kind === 'away'
   return { log, sent, internals, observer, builds, state, connect, install, away }
 }
 
