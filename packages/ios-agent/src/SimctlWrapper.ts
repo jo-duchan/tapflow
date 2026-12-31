@@ -314,7 +314,7 @@ export class SimctlWrapper {
    * the deadline a deadline; swallowing the failure is what stops it ending the boot.
    *
    * `isStale` is checked every iteration. This loop outlives the boot that started it — the handler
-   * is fire-and-forget, and its `bootSeq` check runs only once the wait *returns* — so a shutdown
+   * is fire-and-forget, and its stale check runs only once the wait *returns* — so a shutdown
    * arriving mid-wait would otherwise leave a poll spawning a process twice a second for the rest
    * of the deadline, against a device that is now deliberately off and therefore never converges.
    */

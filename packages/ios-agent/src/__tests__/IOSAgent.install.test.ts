@@ -2,13 +2,14 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { AgentControlOutbound } from '@tapflowio/protocol'
 import type { AppObserver, ObserverRead } from '../AppObserver'
 import { IOSAgent } from '../IOSAgent'
+import type { SessionBoots } from '../SessionBoots'
 import type { SimctlWrapper } from '../SimctlWrapper'
 
 // `app:install` through `handleRelayMessage`, with no socket: what is asked in which order, what the agent knows of the
 // app after, and which installs count as in flight. Unpacking and placing the build is `BuildInstaller`'s, in
 // `IOSAgent.test.ts` and `IOSAgent.build.test.ts`, and so is a tree runner really being replaced first.
 
-interface State { bootSeq: number; booted: boolean; appLogs: { stopLaunchStream(): number; refreshWatch(): void } }
+interface State { boots: SessionBoots; appLogs: { stopLaunchStream(): number; refreshWatch(): void } }
 interface Internals {
   deviceStates: Map<string, State>
   initDeviceStates(sessions: Array<{ deviceId: string; sessionId: string }>): void
@@ -47,11 +48,11 @@ function setup() {
   internals.inApp.markInstalled = (udid) => { log.push(`inApp ${udid}`) }
   /** The sessions a relay connection brings, after ending those of the one before as losing it does. */
   const connect = () => {
-    for (const lost of internals.deviceStates.values()) { lost.bootSeq++; lost.booted = false }
+    for (const lost of internals.deviceStates.values()) { lost.boots.retire('relay-lost'); lost.boots.booted = false }
     internals.deviceStates.clear()
     internals.initDeviceStates([{ deviceId: 'dev-1', sessionId: 's1' }, { deviceId: 'dev-2', sessionId: 's2' }])
     const state = internals.deviceStates.get('s1')!
-    state.booted = true
+    state.boots.booted = true
     state.appLogs = { stopLaunchStream: () => { log.push('stop stream'); return 1 }, refreshWatch: () => { log.push('refresh watch') } }
     return state
   }
@@ -233,8 +234,8 @@ describe('IOSAgent install', () => {
     })
 
     it.each<[string, (state: State, s: { connect(): State }) => void]>([
-      ['booted again or shut down', (state) => { state.bootSeq++ }],
-      ['quit outside tapflow', (state) => { state.booted = false }],
+      ['booted again or shut down', (state) => { state.boots.retire('shut-down') }],
+      ['quit outside tapflow', (state) => { state.boots.booted = false }],
       ['without its relay', (_state, s) => { s.connect() }],
     ])('takes the device for gone once it is %s', async (_name, change) => {
       const s = waiting()

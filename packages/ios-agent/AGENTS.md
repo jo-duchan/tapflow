@@ -47,10 +47,10 @@ It also takes **one** simulator off the network and puts it back (#607), which o
     swallowed and retried, and the last is reported with the deadline — but only if it is genuinely the last,
     which is why the success path clears it. Android has always swallowed them; the claim of parity with
     `waitForBoot` was false until this did too.
-  - **`isStale` cancels the poll from inside.** The handler is fire-and-forget and its `bootSeq` check runs
+  - **`isStale` cancels the poll from inside.** The handler is fire-and-forget and its stale check runs
     only once the wait *returns*, so a shutdown mid-wait would otherwise leave a process spawning twice a
     second against a device that is deliberately off. The check after the wait stays as well — it covers the
-    microtask-thin case where the wait has resolved and the seq moves before the handler resumes.
+    microtask-thin case where the wait has resolved and the boot goes stale before the handler resumes.
 
   Closed since, by #549: both relay clients wait `BOOT_DEADLINE_MS`, which clears the slowest agent poll
   (Android's 120s) by a stated margin, and `scripts/__tests__/bootDeadlineOutlivesAgent.test.mjs` holds the
@@ -445,7 +445,7 @@ Five things about it are easy to undo by accident:
   bounds it whatever the lifetime, and it self-clears, so a session that briefly could not start a
   helper is not left without input until the device is rebooted.
 - **A helper must never outlive the reference to it.** `sendChromeData` stops the outgoing helper,
-  and `cleanupDeviceState` bumps `bootSeq` so a boot still awaiting simctl cannot install one onto
+  and `cleanupDeviceState`'s callers `retire` the session's boots (`SessionBoots`) so a boot still awaiting simctl cannot install one onto
   a state that reconnect has already dropped. Both used to leak a single child process; a
   self-reviving one would respawn for the life of the agent with nothing left to stop it.
 

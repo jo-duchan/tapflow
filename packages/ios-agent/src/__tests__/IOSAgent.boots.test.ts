@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
+
+// What asks `SessionBoots` whether it is stale, for the askers no other test holds. No socket: each piece of work is parked
+// at its wait, something happens to the device, and the wait is let go.
+
+const audio = vi.hoisted(() => ({ listening: null as ((port: number) => void) | null, stop: vi.fn() }))
+vi.mock('../AudioCaptureStreamer', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../AudioCaptureStreamer')>(),
+  AudioCaptureStreamer: vi.fn(function () {
+    return { listen: () => new Promise<number>((r) => { audio.listening = r }), frames: () => new ReadableStream({}), updatePids: vi.fn(), stop: audio.stop }
+  }),
+}))
+
+import { IOSAgent } from '../IOSAgent'
+import type { SessionBoots } from '../SessionBoots'
+import type { SimctlWrapper } from '../SimctlWrapper'
+import type { SimulatorNetwork } from '../SimulatorNetwork'
+
+type Session = { deviceId: string; sessionId: string }
+interface State { boots: SessionBoots; loadedChrome: unknown; sentRotation: unknown; audioStreamer: unknown }
+interface Internals {
+  ws: unknown
+  deviceStates: Map<string, State>
+  initDeviceStates(sessions: Session[]): void
+  applyDevices(added: Session[], removed: Session[]): void
+  handleRelayMessage(msg: Record<string, unknown>): void
+  handleDeviceBoot(sessionId: string, deviceId: string, fullErase?: boolean): Promise<void>
+  resendTurn(deviceId: string): void
+  startAudioCapture(state: State, streamWs: unknown, udid: string): void
+  handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void>
+  captures: {
+    change(udid: string, on: boolean, isStale: () => boolean, apply: () => unknown): unknown
+    reinstallWaits(udid: string): boolean
+    freshRunner(udid: string, isStale: () => boolean, waitMs: number): Promise<boolean>
+  }
+}
+
+const SESSION: Session = { deviceId: 'dev-1', sessionId: 's1' }
+const settle = () => new Promise((r) => setImmediate(r))
+function parked<T>() {
+  let resolve!: (value: T) => void, reject!: (e: unknown) => void
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b })
+  return { promise, resolve, reject }
+}
+
+function setup() {
+  const device = { id: 'dev-1', name: 'iPhone', status: 'booted', osVersion: '26.5' }
+  const simctl = {
+    listDevices: vi.fn(async () => [device]), boot: vi.fn(async () => {}), shutdown: vi.fn(async () => {}), erase: vi.fn(async () => {}),
+    waitUntilBooted: vi.fn((_id: string, _opts: { isStale(): boolean }) => new Promise(() => {})),
+    clearAppData: vi.fn(async () => {}), stopKeyboardDaemon: vi.fn(),
+  }
+  const network = { forget: vi.fn(async () => {}), arm: vi.fn(async () => {}), setEnforcementLostHandler: vi.fn(), setOffline: vi.fn(async () => {}), dispose: vi.fn() }
+  const agent = new IOSAgent({ network: network as unknown as SimulatorNetwork }, simctl as unknown as SimctlWrapper)
+  const internals = agent as unknown as Internals
+  const sent: Array<{ type: string }> = []
+  internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d)) }, close: () => {} }
+  internals.initDeviceStates([SESSION])
+  return { agent, internals, simctl, network, device, sent, state: internals.deviceStates.get('s1')! }
+}
+
+describe('IOSAgent: work that waits on a device', () => {
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+  afterEach(() => { vi.restoreAllMocks(); audio.stop.mockClear() })
+
+  it.each([
+    ['its device leaves', (s: ReturnType<typeof setup>) => s.internals.applyDevices([], [SESSION])],
+    ['the agent disconnects', (s: ReturnType<typeof setup>) => s.agent.disconnect()],
+  ])('a boot goes no further once %s', async (_what, happen) => {
+    const s = setup()
+    const list = parked<unknown[]>()
+    s.simctl.listDevices.mockReturnValueOnce(list.promise as never)
+    const boot = s.internals.handleDeviceBoot('s1', 'dev-1')
+    happen(s)
+    list.resolve([s.device])
+    await boot
+    expect(s.simctl.boot).not.toHaveBeenCalled()
+  })
+
+  it('a boot goes on when nothing happened, and its wait for the device ends once it is stale', async () => {
+    const s = setup()
+    void s.internals.handleDeviceBoot('s1', 'dev-1')
+    await vi.waitFor(() => expect(s.simctl.waitUntilBooted).toHaveBeenCalled())
+    const { isStale } = s.simctl.waitUntilBooted.mock.calls[0]![1]
+    expect(isStale()).toBe(false)
+    s.state.boots.retire('shut-down')
+    expect(isStale()).toBe(true)
+  })
+
+  it.each([[false, 1], [true, 0]])('a failed erase puts the device back up unless it was shut down meanwhile (%s)', async (shutDown, boots) => {
+    const s = setup()
+    const erase = parked<void>()
+    s.simctl.erase.mockReturnValueOnce(erase.promise)
+    const boot = s.internals.handleDeviceBoot('s1', 'dev-1', true)
+    await vi.waitFor(() => expect(s.simctl.erase).toHaveBeenCalled())
+    if (shutDown) s.state.boots.retire('shut-down')
+    erase.reject(new Error('erase failed'))
+    await boot
+    expect(s.simctl.boot).toHaveBeenCalledTimes(boots)
+  })
+
+  it('a data clear that waits is stale once the simulator is quit outside tapflow', async () => {
+    const s = setup()
+    s.state.boots.booted = true
+    s.internals.captures.reinstallWaits = () => true
+    let stale: (() => boolean) | undefined
+    s.internals.captures.freshRunner = (_udid, isStale) => { stale = isStale; return new Promise(() => {}) }
+    s.internals.handleRelayMessage({ type: 'app:clear-state', sessionId: 's1', requestId: 'c1', payload: { bundleId: 'com.example.app' } })
+    expect(stale!()).toBe(false)
+    s.state.boots.booted = false
+    expect(stale!()).toBe(true)
+  })
+
+  // Unlike the clear above, which counts a quit outside tapflow too.
+  it.each([
+    ['an observation change', { type: 'capture:observe', sessionId: 's1', payload: { on: true } }],
+    ['a run reset', { type: 'device:run-reset', sessionId: 's1', requestId: 'r1', payload: { apps: [] } }],
+  ])('%s is not stale for a quit outside tapflow, and is for a shutdown', async (_what, request) => {
+    const s = setup()
+    s.state.boots.booted = true
+    let stale: (() => boolean) | undefined
+    s.internals.captures.change = (_udid, _on, isStale) => { stale = isStale }
+    s.internals.captures.freshRunner = (_udid, isStale) => { stale = isStale; return new Promise(() => {}) }
+    s.internals.handleRelayMessage(request)
+    await vi.waitFor(() => expect(stale).toBeDefined())
+    s.state.boots.booted = false
+    expect(stale!()).toBe(false)
+    s.state.boots.retire('shut-down')
+    expect(stale!()).toBe(true)
+  })
+
+  it.each([[false, 1], [true, 0]])('a network request goes on after a reconnect that restarted nothing (restarted: %s)', async (restarted, switches) => {
+    const s = setup()
+    const list = parked<unknown[]>()
+    s.simctl.listDevices.mockReturnValueOnce(list.promise as never)
+    const set = s.internals.handleNetworkSet('s1', true, 'n1')
+    await vi.waitFor(() => expect(s.simctl.listDevices).toHaveBeenCalled())
+    s.internals.initDeviceStates([SESSION]) // a new state object for the session, at the same number
+    if (restarted) s.internals.deviceStates.get('s1')!.boots.retire('shut-down')
+    list.resolve([s.device])
+    await set
+    expect(s.network.setOffline).toHaveBeenCalledTimes(switches)
+  })
+
+  it('a turn is not sent to a session that is booting', () => {
+    const s = setup()
+    Object.assign(s.state, { loadedChrome: { width: 1, height: 1 }, sentRotation: 90 })
+    const boot = s.state.boots.begin()
+    s.internals.resendTurn('dev-1')
+    expect(s.sent).toEqual([])
+    boot.end()
+    s.internals.resendTurn('dev-1')
+    expect(s.sent.map((m) => m.type)).toEqual(['session:chrome'])
+  })
+
+  it('audio does not start for a device that was shut down while its server was opening', async () => {
+    const s = setup()
+    s.internals.startAudioCapture(s.state, { readyState: WebSocket.OPEN }, 'dev-1')
+    s.state.boots.retire('shut-down')
+    audio.listening!(54321)
+    await settle()
+    expect(audio.stop).toHaveBeenCalledOnce()
+    expect(s.state.audioStreamer).toBeNull()
+  })
+})

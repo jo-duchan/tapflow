@@ -340,7 +340,7 @@ describe('SimctlWrapper', () => {
     })
 
     it('abandons the poll as soon as the boot is superseded', async () => {
-      // The handler is fire-and-forget and its `bootSeq` check runs only once this returns, so
+      // The handler is fire-and-forget and its stale check runs only once this returns, so
       // without the signal a shutdown mid-wait leaves this spawning a process twice a second
       // against a device that is deliberately off and will never converge.
       const runner = transitioningRunner(['Booting'])
