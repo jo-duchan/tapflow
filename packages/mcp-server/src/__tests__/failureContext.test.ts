@@ -94,6 +94,9 @@ describe('AppLogBuffer', () => {
     expect(buffer.snapshot(150)).toEqual({
       seen: true,
       lines: ['partial line', '[App exited (pid 42)]', 'tail without newline'],
+      // The first line began before the window: its first 8 characters are
+      // the pre-window part boundAppLogs removes after redacting the whole.
+      prefixChars: [8, 0, 0],
       droppedLines: 0,
       partial: true,
     })
@@ -200,6 +203,74 @@ describe('AppLogBuffer', () => {
     const snapshot = buffer.snapshot(0)
     expect(snapshot.lines).toEqual(['[App exited (pid 42)]', 'next line'])
     expect(snapshot.droppedLines).toBe(1)
+  })
+
+  it('a started mark ends the old line, so the new run first line is not discarded as its continuation', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)
+    buffer.mark('exited', 42, 200)
+    buffer.mark('started', 43, 250)
+    buffer.append('new process crash reason\nsecond line\n', 300)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toEqual([
+      '[App exited (pid 42)]', '[App started (pid 43)]', 'new process crash reason', 'second line',
+    ])
+    expect(snapshot.droppedLines).toBe(1)
+    // The same boundary without the cap: the flushed head stays unfinished
+    // and the new run text is its own line, not joined onto it.
+    const kept = new AppLogBuffer()
+    kept.append('token pas', 100)
+    kept.mark('exited', 42, 200)
+    kept.mark('running', 43, 250)
+    kept.append('new line\n', 300)
+    expect(kept.snapshot(0).lines).toEqual([
+      'token pas', '[App exited (pid 42)]', '[App running (pid 43)]', 'new line',
+    ])
+  })
+
+  it('text that arrived before the window stays out, however the line finishes inside it', () => {
+    // Finished by a later chunk, with no mark between.
+    const plain = new AppLogBuffer()
+    plain.append('old run typed alpha123', 100)
+    plain.append(' current detail\n', 300)
+    expect(boundAppLogs(plain.snapshot(250))).toEqual({
+      lines: [' current detail'], truncated: false, droppedLines: 0,
+    })
+    expect(plain.snapshot(0).lines).toEqual(['old run typed alpha123 current detail'])
+    // Dropped later, that line still counts against the window its last
+    // text fell in.
+    for (let i = 0; i < 500; i++) plain.append(`line ${i}\n`, 400 + i)
+    expect(plain.snapshot(250).droppedLines).toBe(1)
+    // Finished as a continuation after a lifecycle mark.
+    const marked = new AppLogBuffer()
+    marked.append('old run typed alpha123', 100)
+    marked.mark('exited', 42, 200)
+    marked.append(' current detail\n', 300)
+    const markedLogs = boundAppLogs(marked.snapshot(250))
+    if (!('lines' in markedLogs)) throw new Error('expected lines')
+    expect(markedLogs.lines).toEqual([' current detail'])
+    // Still unfinished when the window is read.
+    const open = new AppLogBuffer()
+    open.append('old run typed alpha123', 100)
+    open.append(' current detail', 300)
+    const openLogs = boundAppLogs(open.snapshot(250))
+    if (!('lines' in openLogs)) throw new Error('expected lines')
+    expect(openLogs.lines).toEqual([' current detail'])
+    // A value split across the window boundary is masked whole: removing
+    // the pre-window part first would leave its second half showing.
+    const split = new AppLogBuffer()
+    split.append('token pas', 100)
+    split.append('sword123 done\n', 300)
+    const splitLogs = boundAppLogs(split.snapshot(250), ['password123'])
+    if (!('lines' in splitLogs)) throw new Error('expected lines')
+    expect(splitLogs.lines).toEqual(['[redacted] done'])
+    // A value wholly before the boundary leaves no placeholder behind.
+    const before = new AppLogBuffer()
+    before.append('token password123', 100)
+    before.append(' done\n', 300)
+    const beforeLogs = boundAppLogs(before.snapshot(250), ['password123'])
+    if (!('lines' in beforeLogs)) throw new Error('expected lines')
+    expect(beforeLogs.lines).toEqual([' done'])
   })
 
   it('a mark flushing a line the cap already cut counts its loss, and both metadata kinds bind', () => {

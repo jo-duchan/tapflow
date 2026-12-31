@@ -110,7 +110,14 @@ function trailingPrefix(text: string, value: string): number {
   return matched
 }
 
-function redact(text: string, values: readonly string[], tail = false): string {
+/**
+ * `cut` drops that many characters from the front, after masking: a line
+ * that began before the window asked for is redacted whole, so a value
+ * split across the boundary is masked whole, and only then is its
+ * pre-window part removed. A masked span reaching past the cut keeps its
+ * placeholder; one wholly before it leaves nothing behind.
+ */
+function redact(text: string, values: readonly string[], tail = false, cut = 0): string {
   const spans: Array<[number, number]> = []
   for (const value of values) {
     for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
@@ -121,7 +128,7 @@ function redact(text: string, values: readonly string[], tail = false): string {
       if (len >= 4) spans.push([text.length - len, text.length])
     }
   }
-  if (spans.length === 0) return text
+  if (spans.length === 0) return text.slice(cut)
   spans.sort((a, b) => a[0] - b[0] || a[1] - b[1])
   const merged: Array<[number, number]> = []
   for (const span of spans) {
@@ -132,10 +139,11 @@ function redact(text: string, values: readonly string[], tail = false): string {
   let out = ''
   let covered = 0
   for (const [start, end] of merged) {
-    out += text.slice(covered, start) + '[redacted]'
+    if (end <= cut) continue
+    out += text.slice(Math.max(covered, cut), start) + '[redacted]'
     covered = end
   }
-  return out + text.slice(covered)
+  return out + text.slice(Math.max(covered, cut))
 }
 
 export interface FailureTree {
@@ -195,13 +203,55 @@ export interface AppLogSnapshot {
    * line's is.
    */
   unfinishedLines?: boolean[]
+  /**
+   * Per line, how many leading characters arrived before the window asked
+   * for. Parallel to `lines`, and absent when no line began before it. The
+   * line itself is kept whole so redaction sees it whole; `boundAppLogs`
+   * removes the prefix after masking, so text from before the window is
+   * never quoted and a value split across its boundary stays masked.
+   */
+  prefixChars?: number[]
   /** A line in `lines` was cut to the buffer's character cap. */
   truncated?: boolean
   /** The last line is unfinished: no newline has ended it yet, so it may end partway through a value. */
   partial?: boolean
 }
 
-type AppLogEntry = { at: number; line: string; cut?: boolean; unfinished?: boolean }
+/** One chunk's retained text within a line: when it arrived, and how much of the line it is. */
+type AppLogSegment = { at: number; len: number }
+
+type AppLogEntry = {
+  /** When the line's first chunk arrived. A line is dated by its start, never by the chunk that finished it. */
+  at: number
+  line: string
+  cut?: boolean
+  unfinished?: boolean
+  segments: AppLogSegment[]
+}
+
+/** The part of `segments` covering characters `[start, end)` of the text they describe. */
+function sliceSegments(segments: readonly AppLogSegment[], start: number, end: number): AppLogSegment[] {
+  const out: AppLogSegment[] = []
+  let at = 0
+  for (const segment of segments) {
+    const segStart = at
+    at += segment.len
+    const from = Math.max(segStart, start)
+    const to = Math.min(at, end)
+    if (to > from) out.push({ at: segment.at, len: to - from })
+  }
+  return out
+}
+
+/** How many leading characters arrived before `since`, from the segments describing a line. */
+function prefixBefore(segments: readonly AppLogSegment[], since: number): number {
+  let prefix = 0
+  for (const segment of segments) {
+    if (segment.at >= since) break
+    prefix += segment.len
+  }
+  return prefix
+}
 
 /**
  * One session's app output as it arrives, held only so a failure can quote
@@ -214,12 +264,15 @@ export class AppLogBuffer {
   private entries: AppLogEntry[] = []
   private partial = ''
   private partialAt = 0
+  private partialSegments: AppLogSegment[] = []
   /** The unfinished line already filled the character cap: the rest of it is discarded as it arrives, until its newline. */
   private partialCut = false
   /**
-   * The unfinished line a lifecycle mark flushed, awaiting the rest of it:
-   * output arriving after the mark can still be that line continuing, so it
-   * joins back onto the flushed head rather than starting a line of its own.
+   * The unfinished line an exited mark flushed, awaiting the rest of it:
+   * output arriving after that mark can still be that line continuing, so
+   * it joins back onto the flushed head rather than starting a line of its
+   * own. A started or running mark ends it: the next stream's text is its
+   * own, never this line's rest.
    * A typed value split across the mark then stays one line for redaction,
    * instead of a head and a tail neither of which matches it whole, and the
    * head keeps its unfinished tail protection until the line ends.
@@ -259,6 +312,7 @@ export class AppLogBuffer {
         // Joined back together when cut, so the kept head does not retain
         // the whole oversized continuation behind it.
         entry.line += kept < end ? [...rest.slice(0, kept)].join('') : rest.slice(0, kept)
+        if (kept > 0) entry.segments.push({ at, len: kept })
         this.chars += kept
         if (kept < end) entry.cut = true
       }
@@ -266,12 +320,7 @@ export class AppLogBuffer {
         this.trim()
         return
       }
-      if (entry) {
-        // The line is finished now, and dated by the chunk that finished
-        // it, like other completed lines.
-        entry.at = at
-        delete entry.unfinished
-      }
+      if (entry) delete entry.unfinished
       this.continued = undefined
       rest = rest.slice(newline + 1)
       if (rest === '') {
@@ -282,8 +331,9 @@ export class AppLogBuffer {
     if (this.partialCut) {
       const newline = rest.indexOf('\n')
       if (newline < 0) return
-      this.push(this.partial, at, true)
+      this.push(this.partial, this.partialAt, true, false, this.partialSegments)
       this.partial = ''
+      this.partialSegments = []
       this.partialCut = false
       rest = rest.slice(newline + 1)
       if (rest === '') {
@@ -291,35 +341,57 @@ export class AppLogBuffer {
         return
       }
     }
-    const hadPartial = this.partial !== ''
+    // Each finished line keeps the segments it arrived in, so a snapshot
+    // can tell which part of it a window covers. The unfinished tail keeps
+    // its own, dated by its first chunk.
+    const segments = [...this.partialSegments, { at, len: rest.length }]
     const pieces = (this.partial + rest).split('\n')
     this.partial = pieces.pop() ?? ''
-    // An unfinished line keeps the moment its first chunk arrived. A chunk
-    // that finishes the line before it and starts this one is this line's
-    // first chunk, whatever was unfinished before it.
-    if (this.partial !== '' && (pieces.length > 0 || !hadPartial)) this.partialAt = at
-    for (const line of pieces) this.push(line.replace(/\r$/, ''), at)
+    let offset = 0
+    for (const piece of pieces) {
+      const line = piece.replace(/\r$/, '')
+      const lineSegments = sliceSegments(segments, offset, offset + line.length)
+      this.push(line, lineSegments[0]?.at ?? at, false, false, lineSegments)
+      offset += piece.length + 1
+    }
+    this.partialSegments = sliceSegments(segments, offset, offset + this.partial.length)
+    this.partialAt = this.partialSegments[0]?.at ?? at
     this.trim()
   }
 
   /** A run boundary, in order with the text around it: a crash is often only this line and silence. */
   mark(event: 'started' | 'running' | 'exited', pid: number, at: number): void {
     this.seen = true
+    // A started or running mark opens a new stream: the text after it is
+    // that run's own, in order after the mark, so it cannot be the rest of
+    // a line the old run left unfinished. Only an exited mark leaves the
+    // flushed line open for a late continuation.
+    const boundary = event !== 'exited'
     if (this.partial !== '') {
       // Flushed by the lifecycle, not ended by its newline: unfinished, and
       // cut only if the cap had already cut it. Kept as `continued`, so
       // output after the mark that is really this line's rest joins back
       // onto it instead of being read as a new line.
-      this.continued = this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut, true)
+      const flushed = this.push(
+        this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut, true,
+        sliceSegments(this.partialSegments, 0, this.partial.replace(/\r$/, '').length),
+      )
+      this.continued = boundary ? undefined : flushed
       this.partial = ''
+      this.partialSegments = []
       this.partialCut = false
+    } else if (boundary) {
+      this.continued = undefined
     }
     const label = event === 'started' ? `App started (pid ${pid})` : event === 'running' ? `App running (pid ${pid})` : `App exited (pid ${pid})`
     this.push(`[${label}]`, at)
     this.trim()
   }
 
-  private push(line: string, at: number, cut = false, unfinished = false): AppLogEntry {
+  private push(
+    line: string, at: number, cut = false, unfinished = false,
+    segments: AppLogSegment[] = [{ at, len: line.length }],
+  ): AppLogEntry {
     // One line past the character cap is kept to the cap and marked cut, so
     // it never reads as the whole line and never holds the buffer open.
     const over = line.length > APP_LOG_BUFFER_MAX_CHARS
@@ -330,6 +402,7 @@ export class AppLogBuffer {
       at, line: stored,
       ...(cut || over ? { cut: true } : {}),
       ...(unfinished ? { unfinished: true } : {}),
+      segments: sliceSegments(segments, 0, stored.length),
     }
     this.entries.push(entry)
     this.chars += stored.length
@@ -347,7 +420,9 @@ export class AppLogBuffer {
       // The flushed head is gone, so its rest can only be discarded: the
       // marker keeps no text, and the cap still bounds what is held.
       if (gone === this.continued) this.continued = 'discard'
-      this.droppedAt.push(gone!.at)
+      // Charged to a window the line's last text fell in, even when it
+      // began before that window: part of what the window asked for is gone.
+      this.droppedAt.push(gone!.segments.at(-1)?.at ?? gone!.at)
       if (this.droppedAt.length > 1_000) {
         const overflowed = this.droppedAt.shift()!
         if (this.droppedOverflow === 0) {
@@ -362,24 +437,38 @@ export class AppLogBuffer {
     }
     if (this.partial.length > APP_LOG_BUFFER_MAX_CHARS) {
       this.partial = [...this.partial.slice(0, APP_LOG_BUFFER_MAX_CHARS)].join('')
+      this.partialSegments = sliceSegments(this.partialSegments, 0, this.partial.length)
       this.partialCut = true
     }
   }
 
-  /** The lines from `since` on, plus an unfinished last line begun in that window. */
+  /**
+   * The lines with text from `since` on, plus the unfinished last line
+   * when part of it arrived in that window. A line that began before the
+   * window is kept whole with its pre-window prefix counted in
+   * `prefixChars`, for `boundAppLogs` to remove after redaction.
+   */
   snapshot(since: number): AppLogSnapshot {
-    const kept = this.entries.filter((e) => e.at >= since)
+    const kept = this.entries.filter(
+      (e) => e.segments.some((s) => s.at >= since) || (e.segments.length === 0 && e.at >= since),
+    )
     const lines = kept.map((e) => e.line)
     const cutLines = kept.map((e) => e.cut === true)
     const unfinishedLines = kept.map((e) => e.unfinished === true)
+    const prefixChars = kept.map((e) => prefixBefore(e.segments, since))
     const hasUnfinished = unfinishedLines.some(Boolean)
     let truncated = cutLines.some(Boolean)
-    const partial = this.partial !== '' && this.partialAt >= since
+    const partial = this.partial !== ''
+      && this.partialSegments.some((s) => s.at >= since)
     if (partial) {
-      lines.push(this.partial.replace(/\r$/, ''))
+      const tail = this.partial.replace(/\r$/, '')
+      lines.push(tail)
       cutLines.push(this.partialCut)
       // The unfinished last line is `partial` below, not a flushed line.
       unfinishedLines.push(false)
+      prefixChars.push(prefixBefore(
+        sliceSegments(this.partialSegments, 0, tail.length), since,
+      ))
       truncated = truncated || this.partialCut
     }
     let droppedLines = this.droppedAt.filter((at) => at >= since).length
@@ -397,6 +486,7 @@ export class AppLogBuffer {
       ...(droppedLinesEstimated ? { droppedLinesEstimated: true } : {}),
       ...(truncated ? { truncated: true, cutLines } : {}),
       ...(hasUnfinished ? { unfinishedLines } : {}),
+      ...(prefixChars.some((n) => n > 0) ? { prefixChars } : {}),
       ...(partial ? { partial: true } : {}),
     }
   }
@@ -467,11 +557,13 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
   let lines = snapshot.lines
   let cutLines = snapshot.cutLines
   let unfinishedLines = snapshot.unfinishedLines
+  let prefixChars = snapshot.prefixChars
   if (lines.length > FAILURE_LOG_MAX_LINES) {
     droppedLines += lines.length - FAILURE_LOG_MAX_LINES
     lines = lines.slice(-FAILURE_LOG_MAX_LINES)
     cutLines = cutLines?.slice(-FAILURE_LOG_MAX_LINES)
     unfinishedLines = unfinishedLines?.slice(-FAILURE_LOG_MAX_LINES)
+    prefixChars = prefixChars?.slice(-FAILURE_LOG_MAX_LINES)
   }
   const values = prepareRedactions(redactions)
   let lineCut = snapshot.truncated === true
@@ -489,7 +581,7 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
     // Redact the retained prefix first and add the marker after, so the
     // marker can neither hide a split value nor be masked itself. A line
     // also cut here already carries the marker from `bounded`.
-    const result = bounded(redact(line, values, tail), FAILURE_LOG_MAX_LINE_CHARS)
+    const result = bounded(redact(line, values, tail, prefixChars?.[i] ?? 0), FAILURE_LOG_MAX_LINE_CHARS)
     lineCut = lineCut || cutAtBuffer || result.cut
     return cutAtBuffer && !result.cut ? result.text + TRUNCATED : result.text
   })
