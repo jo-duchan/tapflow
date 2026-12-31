@@ -4,21 +4,23 @@ import { WebSocket } from 'ws'
 // What asks `SessionBoots` whether it is stale, for the askers no other test holds. No socket: each piece of work is parked
 // at its wait, something happens to the device, and the wait is let go.
 
-const audio = vi.hoisted(() => ({ listening: null as ((port: number) => void) | null, stop: vi.fn() }))
+const audio = vi.hoisted(() => ({ opened: null as ((port: number) => void) | null, stop: vi.fn() }))
 vi.mock('../AudioCaptureStreamer', async (importOriginal) => ({
   ...await importOriginal<typeof import('../AudioCaptureStreamer')>(),
   AudioCaptureStreamer: vi.fn(function () {
-    return { listen: () => new Promise<number>((r) => { audio.listening = r }), frames: () => new ReadableStream({}), updatePids: vi.fn(), stop: audio.stop }
+    return { listen: () => new Promise<number>((r) => { audio.opened = r }), frames: () => new ReadableStream({}), updatePids: vi.fn(), stop: audio.stop }
   }),
 }))
+vi.mock('@tapflowio/audiotap-helper', () => ({ ensureHelperApp: vi.fn(), launchAudioHelper: vi.fn(), isAudioSupported: () => true }))
 
 import { IOSAgent } from '../IOSAgent'
+import type { SessionAudio } from '../SessionAudio'
 import type { SessionBoots } from '../SessionBoots'
 import type { SimctlWrapper } from '../SimctlWrapper'
 import type { SimulatorNetwork } from '../SimulatorNetwork'
 
 type Session = { deviceId: string; sessionId: string }
-interface State { boots: SessionBoots; loadedChrome: unknown; sentRotation: unknown; audioStreamer: unknown }
+interface State { boots: SessionBoots; audio: SessionAudio; loadedChrome: unknown; sentRotation: unknown }
 interface Internals {
   ws: unknown
   deviceStates: Map<string, State>
@@ -27,7 +29,6 @@ interface Internals {
   handleRelayMessage(msg: Record<string, unknown>): void
   handleDeviceBoot(sessionId: string, deviceId: string, fullErase?: boolean): Promise<void>
   resendTurn(deviceId: string): void
-  startAudioCapture(state: State, streamWs: unknown, udid: string): void
   handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void>
   captures: {
     change(udid: string, on: boolean, isStale: () => boolean, apply: () => unknown): unknown
@@ -37,7 +38,6 @@ interface Internals {
 }
 
 const SESSION: Session = { deviceId: 'dev-1', sessionId: 's1' }
-const settle = () => new Promise((r) => setImmediate(r))
 function parked<T>() {
   let resolve!: (value: T) => void, reject!: (e: unknown) => void
   const promise = new Promise<T>((a, b) => { resolve = a; reject = b })
@@ -62,7 +62,7 @@ function setup() {
 
 describe('IOSAgent: work that waits on a device', () => {
   beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
-  afterEach(() => { vi.restoreAllMocks(); audio.stop.mockClear() })
+  afterEach(() => { vi.restoreAllMocks() })
 
   it.each([
     ['its device leaves', (s: ReturnType<typeof setup>) => s.internals.applyDevices([], [SESSION])],
@@ -154,13 +154,11 @@ describe('IOSAgent: work that waits on a device', () => {
     expect(s.sent.map((m) => m.type)).toEqual(['session:chrome'])
   })
 
-  it('audio does not start for a device that was shut down while its server was opening', async () => {
+  it('audio asks the boots of its own session', async () => {
     const s = setup()
-    s.internals.startAudioCapture(s.state, { readyState: WebSocket.OPEN }, 'dev-1')
+    s.state.audio.start({ readyState: WebSocket.OPEN } as WebSocket)
     s.state.boots.retire('shut-down')
-    audio.listening!(54321)
-    await settle()
-    expect(audio.stop).toHaveBeenCalledOnce()
-    expect(s.state.audioStreamer).toBeNull()
+    audio.opened!(54321)
+    await vi.waitFor(() => expect(audio.stop).toHaveBeenCalledOnce())
   })
 })
