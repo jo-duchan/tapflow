@@ -768,6 +768,17 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
     })
   })
 
+  it('forgets how a single-panel device was held once it is shut down, and only that one\'s', async () => {
+    const physicalOrientation = new PhysicalOrientation({ readOrientation: () => Promise.reject(new Error('no devicectl')) })
+    await connect({ physicalOrientation })
+    await boot(A)
+    await boot(B)
+    expect(physicalOrientation.last(A)).toBe('portrait')
+    await shutdown(A)
+    expect(physicalOrientation.last(A)).toBeNull()
+    expect(physicalOrientation.last(B)).toBe('portrait')
+  })
+
   // A simulator left with it shown comes up with it hidden (iOS 26.5, once it has ever been hidden). Remembered as
   // shown, the first press asked for it to be hidden and nothing happened.
   describe('the soft keyboard, shown', () => {
@@ -897,6 +908,22 @@ describe('IOSAgent state per device: what each event clears and keeps', () => {
       await quitOutside(A)
       expect(procs[0]!.stdin.end).toHaveBeenCalled()
       expect(procs[1]!.stdin.end).not.toHaveBeenCalled()
+    })
+
+    it('is not polled after a reconnect until a session boots it, and has its helper stopped when the agent stops', async () => {
+      const { options, procs, readsOf } = duo()
+      await connect(options)
+      await boot(A)
+      await reconnect()
+      await new Promise((r) => setTimeout(r, 30)) // a read already under way
+      const from = readsOf(A)
+      await new Promise((r) => setTimeout(r, 150))
+      expect(readsOf(A)).toBe(from)
+      await boot(A)
+      await vi.waitFor(() => expect(readsOf(A)).toBeGreaterThan(from + 2), WAIT)
+      expect(procs[0]!.stdin.end).not.toHaveBeenCalled()
+      agent.disconnect()
+      expect(procs[0]!.stdin.end).toHaveBeenCalled()
     })
 
     it('has its helper stopped when the relay removes it', async () => {

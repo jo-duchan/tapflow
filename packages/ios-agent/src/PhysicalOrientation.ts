@@ -29,6 +29,10 @@ export const ORIENTATION_DEGREES: Record<DeviceOrientation, Rotation> = {
 
 const ORDER: DeviceOrientation[] = ['portrait', 'landscapeRight', 'portraitUpsideDown', 'landscapeLeft']
 
+// How long a turn sent through the helper has to show up in `devicectl device orientation get`. M1 read each
+// one back 2.5 s after sending and every one had landed; the wait ends as soon as it does.
+export const ROTATE_SETTLE_MS = 3_000
+
 /** The orientation a quarter turn away. */
 export function turned(from: DeviceOrientation, direction: 'clockwise' | 'counterclockwise'): DeviceOrientation {
   return ORDER[(ORDER.indexOf(from) + (direction === 'clockwise' ? 1 : 3)) % 4]

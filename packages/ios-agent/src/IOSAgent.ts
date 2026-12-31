@@ -210,11 +210,10 @@ import { MjpegStreamer } from './MjpegStreamer.js'
 import { TouchHelper } from './TouchHelper.js'
 import type { InputChannel, LiftHold } from './InputChannel.js'
 import { FoldableInput } from './FoldableInput.js'
-import { GuestHelper, defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
-import { PanelState, FOLD_SETTLE_MS, type PanelReading, type Rotation } from './PanelState.js'
-import { PhysicalOrientation, ORIENTATION_DEGREES, turned, type DeviceOrientation } from './PhysicalOrientation.js'
-import type { GuestOrientation } from './GuestHelper.js'
-import type { IntegratedScreen } from './panels.js'
+import { FoldableDevices } from './FoldableDevices.js'
+import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
+import { PanelState, type Rotation } from './PanelState.js'
+import { PhysicalOrientation, ORIENTATION_DEGREES, ROTATE_SETTLE_MS, turned, type DeviceOrientation } from './PhysicalOrientation.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
 import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
@@ -324,23 +323,6 @@ export interface IOSAgentOptions {
   touchReadyWaitMs?: number
 }
 
-// The postures of a multi-panel device (iPhone Duo), most closed first as the protocol requires. Two, not
-// DeviceHub's three: its `flat` (180°) lights the same panel as `open`, and a step between them would read
-// as a press that did nothing — the reason Android's list leaves out HALF_OPENED's twin. Labels match Android's.
-const FOLDABLE_POSTURES: DevicePosture[] = [{ id: 'closed', label: 'Folded' }, { id: 'open', label: 'Unfolded' }]
-// The angles DeviceHub's pose picker sweeps to (closed reads ≈3° after it). Unfolded is its flat pose, 180°, not
-// its half-open 130°: both light the same panel, and unfolded means opened all the way — 130 left DeviceHub
-// showing the device half open after tapflow unfolded it.
-const POSTURE_DEGREES: Record<string, number> = { closed: 0, open: 180 }
-// devicectl costs ~0.23 s a read, so this is a fold made outside tapflow showing up within a few seconds,
-// not a frame-rate watch. And only while something is moving: each read also costs ~0.2 s of CPU, so a 2 s
-// poll held ~18% of a core for as long as a session was open (measured, 8 GB Mac mini). Once nothing has
-// changed for PANEL_QUIET_MS it reads every PANEL_IDLE_POLL_MS — a fold in DeviceHub on a device left alone
-// shows within 6 s rather than 2 — and the first change it sees, or a fold or turn sent from tapflow, brings
-// it back.
-const PANEL_POLL_MS = 2_000
-const PANEL_IDLE_POLL_MS = 6_000
-const PANEL_QUIET_MS = 30_000
 // How long a boot waits for a multi-panel device's helper. A helper that dies without saying `fatal` is
 // relaunched on a rolling budget for ever, which is right for a session already on the device and wrong for a
 // boot, which would otherwise never answer. Four of the helper's own 15 s start-up deadlines.
@@ -351,17 +333,10 @@ const HELPER_BOOT_READY_MS = 60_000
 // a helper not ready by then is being replaced, and `ready` goes out anyway, leaving the input refused with
 // `channel-starting` as before rather than a device with a picture and no boot answer.
 const TOUCH_READY_WAIT_MS = 5_000
-// How long a turn sent through the helper has to show up in `devicectl device orientation get`. M1 read each
-// one back 2.5 s after sending and every one had landed; the wait ends as soon as it does.
-const ROTATE_SETTLE_MS = 3_000
 // `rotation-helper` takes UIInterfaceOrientation's names, whose landscapes are the device's the other way round:
 // what it calls `landscapeRight` devicectl reads back as `landscapeLeft` (measured, Xcode 27 host, iOS 26.5).
 const PURPLE_ARGS: Record<DeviceOrientation, 'portrait' | 'landscapeLeft' | 'landscapeRight' | 'portraitUpsideDown'> = {
   portrait: 'portrait', landscapeRight: 'landscapeLeft', portraitUpsideDown: 'portraitUpsideDown', landscapeLeft: 'landscapeRight',
-}
-// The helper's labels are the physical orientations' own names, on both of the Duo's panels (measured).
-const ORIENT_LABELS: Record<DeviceOrientation, GuestOrientation> = {
-  portrait: 'portrait', landscapeRight: 'landscape-right', portraitUpsideDown: 'pud', landscapeLeft: 'landscape-left',
 }
 
 
@@ -526,31 +501,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private multiPanelDevices = new Set<string>()
   // Each device's type, from the connect: re-sending a panel's frame after a fold has no boot to read it from.
   private deviceTypeIds = new Map<string, string>()
-  // The guest helper and the panels' display UUIDs are keyed by device and live outside `DeviceState`:
-  // every relay reconnect rebuilds that map, and stopping the helper there would hide the fold control
-  // (no helper, no postures) until something respawned it. They are stopped by the device's own teardown
-  // — `stopGuest` — and nowhere else.
-  private readonly guests = new Map<string, GuestHelper>()
-  private readonly guestScreens = new Map<string, Map<number, IntegratedScreen>>()
-  private readonly panelState: PanelState
+  // Each multi-panel device's helper, panels and folds. Kept across a relay reconnect, unlike `deviceStates`.
+  private readonly foldables: FoldableDevices
   private readonly physical: PhysicalOrientation
   // A multi-panel device type's panels: each one's native turn, and the scale every panel is drawn at.
   private readonly typePanels: TypePanels
   private readonly guestHelperNative: GuestHelperNative
-  private readonly foldSettleMs: number
-  private readonly panelPollMs: number
-  private readonly panelIdlePollMs: number
-  private readonly panelQuietMs: number
   private readonly helperBootReadyMs: number
   private readonly touchReadyWaitMs: number
-  private readonly panelPolls = new Map<string, ReturnType<typeof setTimeout>>()
-  // When each device's panel or orientation last moved, or tapflow last moved it: the poll is fast after that.
-  private readonly panelActivity = new Map<string, number>()
-  private readonly panelRechecks = new Map<string, ReturnType<typeof setTimeout>>()
-  // A posture change in flight per device: a second press during a fold is a double-press, dropped like Android's.
-  private readonly posturing = new Set<string>()
-  // The posture last reported per device, so the poll reports only a change.
-  private readonly reportedPosture = new Map<string, string | null>()
   private readonly uiTreeReader = new XCUITreeReader()
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
@@ -626,20 +584,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // (`filter-unavailable`) instead of a double that could drift from it. Same shape, and the same
     // reason, as `sleepBlocker` below.
     this.lean = options.lean ?? false
-    // Never the host's real store under vitest, for the reason given for `network` just below.
-    this.panelState = options.panelState ?? new PanelState()
     // Never the host's devicectl under vitest: every single-panel boot reads the orientation, and on an Xcode 27
     // host a real call would read whatever simulator the developer has under that udid. A suite gets the
     // Xcode 26 answer — unreadable, so tapflow remembers — unless it injects one.
     this.physical = options.physicalOrientation ?? new PhysicalOrientation(process.env.VITEST
       ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
     this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
-    this.foldSettleMs = options.foldSettleMs ?? FOLD_SETTLE_MS
-    this.panelPollMs = options.panelPollMs ?? PANEL_POLL_MS
-    this.panelIdlePollMs = options.panelIdlePollMs ?? PANEL_IDLE_POLL_MS
-    this.panelQuietMs = options.panelQuietMs ?? PANEL_QUIET_MS
     this.helperBootReadyMs = options.helperBootReadyMs ?? HELPER_BOOT_READY_MS
     this.touchReadyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
+    // Never the host's real store under vitest, for the reason given for `network` just below.
     this.leanStore = options.leanStore ?? new LeanStore(process.env.VITEST ? path.join(tmpdir(), 'tapflow-no-lean-store') : undefined, MANAGED_LABELS)
     this.network = options.network ?? new SimulatorNetwork(
       this.simctl,
@@ -680,6 +633,22 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       ? { run: () => Promise.reject(new Error('no chrome under vitest')) }
       : {})
     this.typePanels = new TypePanels(this.simctl, this.chromeLoader)
+    this.foldables = new FoldableDevices({
+      isMultiPanel: (deviceId) => this.multiPanelDevices.has(deviceId),
+      typeOf: (deviceId) => this.deviceTypeIds.get(deviceId),
+      isWatched: (deviceId) => [...this.deviceStates.values()].some((s) => s.deviceId === deviceId && s.booted),
+      onPanel: (deviceId) => this.applyLitPanel(deviceId),
+      onPosturesChanged: (deviceId) => {
+        for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
+      },
+      screens: (deviceId) => this.simctl.integratedScreens(deviceId),
+      typePanels: this.typePanels,
+      panelState: options.panelState ?? new PanelState(),
+      physical: this.physical,
+      native: this.guestHelperNative,
+    }, {
+      foldSettleMs: options.foldSettleMs, pollMs: options.panelPollMs, idlePollMs: options.panelIdlePollMs, quietMs: options.panelQuietMs,
+    })
     this.deviceFilter = options.deviceFilter
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
@@ -990,7 +959,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.endTouchWatch(deviceId)
       void this.appObserver.stopTouches(deviceId).catch(() => {})
     }
-    for (const deviceId of [...this.guests.keys()]) this.stopGuest(deviceId)
+    for (const deviceId of this.foldables.withHelper()) this.stopGuest(deviceId)
     this.uiTreeReader.stop()
     // The liveness watcher outlives every device it was started for, so it is stopped here with the
     // other things that tick. It is `unref`'d, which is why nobody noticed it had no caller.
@@ -1250,7 +1219,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (this.intervalMs !== undefined) {
       state.captureStreamer = null
       const display = this.multiPanelDevices.has(state.deviceId)
-        ? () => (this.panelState.changing(state.deviceId) ? undefined : this.litPanel(state.deviceId)?.screenId)
+        ? () => (this.foldables.changing(state.deviceId) ? undefined : this.foldables.litPanel(state.deviceId)?.screenId)
         : undefined
       stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs, display).start()
     } else {
@@ -1261,7 +1230,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       })
       // A multi-panel device is captured at its lit panel; a restart re-applies it here, since a stdin switch
       // lives only as long as the helper it was written to.
-      const panel = this.multiPanelDevices.has(state.deviceId) ? this.litPanel(state.deviceId) : null
+      const panel = this.multiPanelDevices.has(state.deviceId) ? this.foldables.litPanel(state.deviceId) : null
       const capture = new ScreenCaptureStreamer(state.deviceId, this.fps, useH264 ? 'h264' : 'jpeg', maxSize,
         panel ? { width: panel.width, height: panel.height } : null)
       state.captureStreamer = capture
@@ -1650,7 +1619,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       //
       // No helper at all is a socket that closed before `sendChromeData` built the channel: the boot carries on
       // as a single-panel one does, and the relay loss that follows retires it — not a refusal to shut down for.
-      const guest = this.multiPanelDevices.has(deviceId) ? this.guests.get(deviceId) : undefined
+      const guest = this.multiPanelDevices.has(deviceId) ? this.foldables.helper(deviceId) : undefined
       if (guest) {
         let limit: ReturnType<typeof setTimeout> | undefined
         const ready = await Promise.race([
@@ -1677,7 +1646,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // nor goes on to open a stream over the newer one's.
         if (runReset) {
           await this.enqueueRotation(deviceId, async () => {
-            if (seq === state.bootSeq) await this.turnHeld(deviceId, undefined, 'portrait', () => seq !== state.bootSeq)
+            if (seq === state.bootSeq) await this.foldables.turnHeld(deviceId, undefined, 'portrait', () => seq !== state.bootSeq)
           })
           if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
           this.applyLitPanel(deviceId)
@@ -2333,56 +2302,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private createInputChannel(deviceId: string): InputChannel {
     if (!this.multiPanelDevices.has(deviceId)) return new TouchHelper(deviceId)
-    this.ensureGuest(deviceId)
+    this.foldables.start(deviceId)
     return new FoldableInput({
-      guest: () => this.guests.get(deviceId) ?? null,
+      guest: () => this.foldables.helper(deviceId) ?? null,
       litScreen: () => this.litScreen(deviceId),
     })
-  }
-
-  private ensureGuest(deviceId: string): void {
-    if (this.guests.has(deviceId)) return
-    const guest = new GuestHelper(
-      deviceId,
-      async () => {
-        const screens = await this.simctl.integratedScreens(deviceId)
-        this.guestScreens.set(deviceId, new Map(screens.map((s) => [s.screenId, s])))
-        const typeId = this.deviceTypeIds.get(deviceId)
-        if (typeId) await this.typePanels.load(typeId)
-        return screens.map((s) => s.uuid)
-      },
-      this.guestHelperNative,
-      {
-        onUnavailable: (reason) => {
-          logger.error(`input for ${deviceId} is unavailable: ${reason}`)
-          // Hide the fold control everywhere, and in the relay's replay cache: a control left up would do nothing.
-          for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
-        },
-        // Back after an outage (the respawn window cleared): show it again, from the device's real posture.
-        onAvailable: () => {
-          for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
-        },
-      },
-    )
-    this.guests.set(deviceId, guest)
-    void guest.start()
-    this.startPanelPoll(deviceId)
-    // Which panel is lit decides where every touch goes and which panel is captured; until a reading arrives
-    // the channel says `starting`. The panels are known once the helper has read them (`whenReady`), and a
-    // stream that started before that captured the largest panel — dark while folded — so it is corrected here.
-    // The way it is held is read alongside, so the first frame a viewer gets after the helper is up is
-    // already turned rather than corrected a poll later.
-    void this.panelState.read(deviceId)
-    void this.physical.read(deviceId)
-    void guest.whenReady()
-      .then((ready) => (ready ? Promise.all([this.panelState.read(deviceId), this.physical.read(deviceId)]) : null))
-      .then(() => this.applyLitPanel(deviceId))
-  }
-
-  /** The lit panel of a multi-panel device, from the last devicectl reading and this boot's panels. */
-  private litPanel(deviceId: string): IntegratedScreen | null {
-    const lit = this.panelState.last(deviceId)?.lit
-    return lit ? this.guestScreens.get(deviceId)?.get(lit.displayId) ?? null : null
   }
 
   /**
@@ -2397,7 +2321,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       return single ? ORIENTATION_DEGREES[single] : undefined
     }
     const held = this.physical.last(deviceId)
-    const panel = this.litPanel(deviceId)
+    const panel = this.foldables.litPanel(deviceId)
     if (!held || !panel) return undefined
     const typeId = this.deviceTypeIds.get(deviceId)
     const native = typeId ? this.typePanels.nativeOrientation(typeId, panel.deviceName) : 0
@@ -2417,13 +2341,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** The lit panel's frame for `DeviceChromeLoader`, or undefined for a single-panel device or an unknown panel. */
   private chromePanel(deviceId: string): ChromePanel | undefined {
     if (!this.multiPanelDevices.has(deviceId)) return undefined
-    const panel = this.litPanel(deviceId)
+    const panel = this.foldables.litPanel(deviceId)
     return panel ? panelFrame(panel) : undefined
   }
 
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
   private applyLitPanel(deviceId: string): void {
-    const panel = this.litPanel(deviceId)
+    const panel = this.foldables.litPanel(deviceId)
     if (!panel) return
     for (const state of this.deviceStates.values()) {
       if (state.deviceId === deviceId) state.captureStreamer?.selectPanel({ width: panel.width, height: panel.height })
@@ -2458,146 +2382,30 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /** The display UUID of the panel a multi-panel device is showing, or null if not known yet. */
   private litScreen(deviceId: string): string | null {
-    return this.litPanel(deviceId)?.uuid ?? null
+    return this.foldables.litPanel(deviceId)?.uuid ?? null
   }
 
-  /**
-   * Follow a fold made outside tapflow (DeviceHub's picker) while a session is on the device: read the lit
-   * panel, re-point the capture and the frame, and report the posture if it moved. Skipped while tapflow's own
-   * fold is in flight, which reports for itself.
-   */
-  private startPanelPoll(deviceId: string): void {
-    if (this.panelPolls.has(deviceId)) return
-    this.panelActivity.set(deviceId, Date.now())
-    this.schedulePanelPoll(deviceId)
-  }
-
-  private schedulePanelPoll(deviceId: string): void {
-    const quiet = Date.now() - (this.panelActivity.get(deviceId) ?? 0) >= this.panelQuietMs
-    // periodic: ios-panel-poll
-    const timer = setTimeout(() => {
-      this.followPanel(deviceId)
-      // Stopped while it ran (`stopGuest`) is stopped for good.
-      if (this.panelPolls.get(deviceId) === timer) this.schedulePanelPoll(deviceId)
-    }, quiet ? this.panelIdlePollMs : this.panelPollMs)
-    timer.unref?.()
-    this.panelPolls.set(deviceId, timer)
-  }
-
-  /** The device's panel or orientation is moving, or about to: the poll goes back to its fast rate now, not
-   *  after the slow wait already scheduled. */
-  private panelMoved(deviceId: string): void {
-    if (!this.panelPolls.has(deviceId)) return
-    this.panelActivity.set(deviceId, Date.now())
-    clearTimeout(this.panelPolls.get(deviceId))
-    this.schedulePanelPoll(deviceId)
-  }
-
-  private followPanel(deviceId: string): void {
-    if (this.posturing.has(deviceId) || this.guests.get(deviceId)?.inputState() !== 'ready') return
-    if (![...this.deviceStates.values()].some((s) => s.deviceId === deviceId && s.booted)) return
-    const pose = () => `${this.panelState.last(deviceId)?.lit?.displayId}:${this.physical.last(deviceId)}`
-    const before = pose()
-    void Promise.all([this.panelState.read(deviceId), this.physical.read(deviceId)]).then(() => {
-      if (pose() !== before) this.panelMoved(deviceId)
-      // The panel it has settled on, not the one just read: one lit only for a moment is not followed.
-      const settled = this.panelState.last(deviceId)
-      if (!settled?.lit || this.posturing.has(deviceId)) return
-      // A new panel is read again once it has had time to hold, rather than at the next poll or two.
-      if (this.panelState.changing(deviceId) && !this.panelRechecks.has(deviceId)) {
-        const recheck = setTimeout(() => { this.panelRechecks.delete(deviceId); this.followPanel(deviceId) }, this.panelState.holdMs)
-        recheck.unref?.()
-        this.panelRechecks.set(deviceId, recheck)
-      }
-      this.applyLitPanel(deviceId)
-      const posture = this.postureOf(deviceId, settled)
-      if (posture !== this.reportedPosture.get(deviceId)) {
-        for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
-      }
-    })
-  }
-
-  /** The device's teardown: shut down, erased, or the agent leaving. Not a relay reconnect — see `guests`. */
+  /** The device's teardown, never a relay reconnect's — see `FoldableDevices`. Folding or not, so the way a single-panel
+   *  one was held is forgotten too; when the agent leaves, only for the devices with a helper. */
   private stopGuest(deviceId: string): void {
-    clearTimeout(this.panelPolls.get(deviceId))
-    this.panelPolls.delete(deviceId)
-    this.panelActivity.delete(deviceId)
-    clearTimeout(this.panelRechecks.get(deviceId))
-    this.panelRechecks.delete(deviceId)
-    this.reportedPosture.delete(deviceId)
-    this.guests.get(deviceId)?.stop()
-    this.guests.delete(deviceId)
-    this.guestScreens.delete(deviceId)
-    this.panelState.forget(deviceId)
+    this.foldables.forget(deviceId)
     this.physical.forget(deviceId)
   }
 
   // ── PosturableAgent ────────────────────────────────────────────────────────
   // A multi-panel device (iPhone Duo) folds through its in-simulator helper's hinge, and which panel is lit
-  // is read back from devicectl — never inferred from the angle sent.
+  // is read back from devicectl — never inferred from the angle sent. All of it is `FoldableDevices`'s.
 
   async listPostures(deviceId: string): Promise<DevicePosture[]> {
-    // The list's length is the capability's real gate: a device that cannot fold, or whose helper is not up
-    // to fold it, answers none, and the viewer shows no control.
-    return this.multiPanelDevices.has(deviceId) && this.guests.get(deviceId)?.inputState() === 'ready' ? FOLDABLE_POSTURES : []
+    return this.foldables.listPostures(deviceId)
   }
 
   async getPosture(deviceId: string): Promise<DevicePosture | null> {
-    if ((await this.listPostures(deviceId)).length === 0) return null
-    const reading = (await this.panelState.read(deviceId)) ?? this.panelState.last(deviceId)
-    const id = reading ? this.postureOf(deviceId, reading) : null
-    return FOLDABLE_POSTURES.find((p) => p.id === id) ?? null
+    return this.foldables.getPosture(deviceId)
   }
 
   async setPosture(deviceId: string, postureId: string): Promise<void> {
-    if (!(await this.listPostures(deviceId)).some((p) => p.id === postureId)) {
-      throw new PlatformError(`Unknown posture "${postureId}" for ${deviceId}`)
-    }
-    const guest = this.guests.get(deviceId)!
-    this.panelMoved(deviceId)
-    const target = [...(this.guestScreens.get(deviceId)?.values() ?? [])]
-      .find((s) => s.deviceName === (postureId === 'closed' ? 'primary' : 'primary-1'))
-    if (!target) throw new PlatformError(`${deviceId} has no ${postureId === 'closed' ? 'cover' : 'unfolded'} panel`)
-    const from = POSTURE_DEGREES[(await this.getPosture(deviceId))?.id ?? (postureId === 'closed' ? 'open' : 'closed')]
-    // **The panel is the answer, not the helper's.** The sweep ending is not the panel changing — measured, the
-    // new panel lights 4–6 s after the command — and on a loaded Mac the helper's answer came after the panel
-    // had lit. So both are watched at once, and a lit panel is success however late the answer.
-    const swept = guest.hinge(from, POSTURE_DEGREES[postureId], 800)
-    const settled = await this.panelState.awaitLit(deviceId, (r) => r.lit?.displayId === target.screenId, this.foldSettleMs)
-    if (!settled) {
-      if (!(await swept)) throw new PlatformError('the hinge did not move')
-      throw new PlatformError(`the ${postureId === 'closed' ? 'cover' : 'unfolded panel'} did not light within ${this.foldSettleMs}ms`)
-    }
-    // Nothing is turned: a fold does not change the way the device is held (measured), so only the frame and
-    // the lit panel's native turn change — which is what DeviceHub shows.
-    this.applyLitPanel(deviceId)
-  }
-
-  /**
-   * Turn a multi-panel device the way it is held, through the helper (Purple and `devicectl orientation set`
-   * do nothing on the Duo — measured). From the orientation read back now, never one remembered: a quarter
-   * turn `direction`, or an older viewer's `target` — where either landscape meets landscape, so asking for
-   * it never flips one into the other, and portrait means upright. Then waits for devicectl to say so, which
-   * is what the re-sent chrome reports; a turn that does not land is logged and the chrome says where the
-   * device really is.
-   */
-  private async turnHeld(deviceId: string, direction?: 'clockwise' | 'counterclockwise', target?: 'portrait' | 'landscape', isStale?: () => boolean): Promise<void> {
-    const guest = this.guests.get(deviceId)
-    this.panelMoved(deviceId)
-    const held = (await this.physical.read(deviceId)) ?? this.physical.last(deviceId)
-    // The read takes a moment, and a caller whose boot was superseded in it must not turn the shared device.
-    if (isStale?.()) return
-    if (!guest || !held) { logger.warn(`rotate ${deviceId}: ${guest ? 'its orientation could not be read' : 'no helper'}, not turning`); return }
-    const landscape = held === 'landscapeLeft' || held === 'landscapeRight'
-    const want: DeviceOrientation | null = direction ? turned(held, direction)
-      : target === 'portrait' ? (held === 'portrait' ? null : 'portrait')
-      : target === 'landscape' ? (landscape ? null : 'landscapeRight')
-      : (landscape ? 'portrait' : 'landscapeRight')
-    if (!want) return
-    if (!(await guest.orient(ORIENT_LABELS[want]))) { logger.warn(`rotate ${deviceId}: the helper did not take ${want}`); return }
-    if (!(await this.physical.await(deviceId, (o) => o === want, ROTATE_SETTLE_MS))) {
-      logger.warn(`rotate ${deviceId}: asked for ${want}, still ${this.physical.last(deviceId) ?? 'unread'} after ${ROTATE_SETTLE_MS}ms`)
-    }
+    await this.foldables.setPosture(deviceId, postureId)
   }
 
   /**
@@ -2620,7 +2428,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (isStale()) return
       try {
         if (this.multiPanelDevices.has(deviceId)) {
-          await this.turnHeld(deviceId, undefined, 'portrait', isStale)
+          await this.foldables.turnHeld(deviceId, undefined, 'portrait', isStale)
           this.applyLitPanel(deviceId)
         } else {
           await this.turnSingle(deviceId, undefined, 'portrait')
@@ -2679,19 +2487,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  /** `closed` while the cover is lit, `open` while the unfolded panel is. */
-  private postureOf(deviceId: string, reading: PanelReading): string | null {
-    const lit = reading.lit && this.guestScreens.get(deviceId)?.get(reading.lit.displayId)
-    if (!lit) return null
-    return lit.deviceName === 'primary' ? 'closed' : 'open'
-  }
-
   /** Tell the viewer which postures exist and which one the device is in — read from the device, so a fold
    *  made outside tapflow shows too. Sent at boot, after a change (failed or not), and on the helper dying. */
   private async sendPostures(state: DeviceState): Promise<void> {
-    const [postures, current] = await Promise.all([this.listPostures(state.deviceId), this.getPosture(state.deviceId)])
-    this.reportedPosture.set(state.deviceId, current?.id ?? null)
-    this.sendMsg({ type: 'device:postures', sessionId: state.sessionId, payload: { postures, currentId: current?.id ?? null } })
+    const payload = await this.foldables.postureReport(state.deviceId)
+    this.sendMsg({ type: 'device:postures', sessionId: state.sessionId, payload })
   }
 
   // Clipboard work parks a sentinel on the device while it waits, so two operations on the same
@@ -3244,7 +3044,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         void this.enqueueRotation(state.deviceId, async () => {
           const live = this.deviceStates.get(sessionId) ?? state
           if (this.multiPanelDevices.has(live.deviceId)) {
-            await this.turnHeld(live.deviceId, payload?.direction, target)
+            await this.foldables.turnHeld(live.deviceId, payload?.direction, target)
             this.applyLitPanel(live.deviceId)
             return
           }
@@ -3259,15 +3059,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const { postureId } = msg.payload as { postureId: string }
         // No ack by declaration (like `input:rotate`): a fold that fails is reported by the posture list that
         // follows saying where the device really is. One at a time per device, like Android's.
-        if (this.posturing.has(state.deviceId)) {
-          logger.info(`posture ${postureId}: a change is already in flight, ignoring`)
-          break
-        }
-        this.posturing.add(state.deviceId)
-        void this.setPosture(state.deviceId, postureId)
-          .catch((e: unknown) => logger.warn(`setPosture(${postureId}): ${(e as Error).message}`))
-          .then(() => this.sendPostures(state))
-          .finally(() => this.posturing.delete(state.deviceId))
+        this.foldables.fold(state.deviceId, postureId, () => this.sendPostures(state))
         break
       }
       case 'stream:request-idr': {
@@ -4483,7 +4275,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         ? this.simctl.screenshot(deviceId)
         : this.simctl.screenshot(deviceId, format)
     }
-    const panel = this.panelState.changing(deviceId) ? null : this.litPanel(deviceId)
+    const panel = this.foldables.changing(deviceId) ? null : this.foldables.litPanel(deviceId)
     if (!panel) {
       throw new PlatformError(
         `Active display for ${deviceId} is not known yet — try again once the device has settled`,
