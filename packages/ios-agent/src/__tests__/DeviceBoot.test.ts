@@ -131,16 +131,29 @@ describe('DeviceBoot', () => {
     expect(other.sent.at(-1)).toEqual(error('busy'))
   })
 
-  it.each(['list', 'boot', 'booted', 'prepare observer', 'turn', 'frame', 'open stream'])('gives up when a newer boot starts at "%s", and answers it', async (at) => {
+  // The step after it, which must not run.
+  it.each([
+    ['list', 'stop helper'], ['boot', 'booted'], ['booted', 'forget in-app'], ['prepare observer', 'arm in-app'], ['observation', 'capture booted'],
+    ['turn', 'input'], ['frame', 'touch ready'], ['touch ready', 'start stream'], ['open stream', 'start stream'],
+  ])('gives up when a newer boot starts at "%s", before "%s", and answers it once', async (at, next) => {
     const s = setup()
     let newer: { end(): void } | undefined
     s.world.at[at] = () => { newer ??= s.boots.begin() }
     await s.run()
     expect(newer).toBeDefined()
-    expect(s.sent.filter((m) => m.type === 'device:ready')).toEqual([])
+    expect(s.did).not.toContain(next)
+    expect(s.sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error')).toEqual([error(bootAbandonMessage('superseded'))])
+    // A socket that opened for it is closed.
+    expect(s.did.filter((x) => x === 'stream closed')).toHaveLength(s.did.includes('open stream') ? 1 : 0)
+  })
+
+  it.each(['an erase', 'a change of tier'])('leaves the device to a newer boot that starts while it is taken down for %s', async (what) => {
+    const s = setup('booted')
+    s.world.retier = what === 'a change of tier'
+    s.world.at.shutdown = () => { s.boots.begin() }
+    await s.run({ fullErase: what === 'an erase', serviceTier: { name: 'lean' } as never })
+    expect(s.did.slice(s.did.indexOf('shutdown'))).toEqual(['shutdown', 'device:boot-error'])
     expect(s.sent.at(-1)).toEqual(error(bootAbandonMessage('superseded')))
-    expect(s.did).not.toContain('start stream')
-    expect(s.did.includes('stream closed')).toBe(at === 'open stream')
   })
 
   it('leaves in-app reads off for a boot overtaken while they were prepared', async () => {
@@ -185,6 +198,17 @@ describe('DeviceBoot', () => {
     running.world.helperReady = Promise.resolve(false)
     await running.run()
     expect(running.did.slice(running.did.indexOf('frame'))).toEqual(['frame', 'stop helper', 'device:boot-error'])
+  })
+
+  it('leaves the device to a newer boot that starts while its helper comes up, ready or not', async () => {
+    for (const ready of [true, false]) {
+      const s = setup()
+      s.world.folds = true
+      s.world.helperReady = new Promise((resolve) => { s.world.at.frame = () => { setTimeout(() => { s.boots.begin(); resolve(ready) }, 0) } })
+      await s.run()
+      expect(s.did.slice(s.did.indexOf('frame'))).toEqual(['frame', 'device:boot-error'])
+      expect(s.sent.at(-1)).toEqual(error(bootAbandonMessage('superseded')))
+    }
   })
 
   it('stands a folding device up for a run once its helper is up, and reports its posture', async () => {
