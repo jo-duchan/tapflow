@@ -1,13 +1,10 @@
 import os from 'os'
-import fs from 'fs'
 import path from 'path'
 import { tmpdir } from 'os'
-import { randomUUID } from 'crypto'
-import { spawn } from 'child_process'
 import { WebSocket } from 'ws'
 import type { BootAbandonReason, Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
@@ -155,6 +152,7 @@ import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStream
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
 import { AppLauncher } from './AppLauncher.js'
+import { BuildInstaller, type RemoteBuild } from './BuildInstaller.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -464,6 +462,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly launchAccessibilityWaitMs: number
   private readonly installer: AppInstaller<DeviceState>
   private readonly launcher: AppLauncher
+  private readonly builds: BuildInstaller
   // Devices whose app reports each touch-down, while a person is recorded on a relay that keeps them (record-time
   // observation): the gestures sent there, newest last, and the reports not yet paired with one.
   private readonly touchWatch = new Map<string, TouchWatch>()
@@ -576,6 +575,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       send: (message) => this.sendMsg(message),
       canSend: () => this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < APP_LOG_SOCKET_BUFFER_LIMIT,
     }
+    this.builds = new BuildInstaller({ simctl: this.simctl, relayUrl: () => this.relayUrl })
     this.installer = new AppInstaller<DeviceState>({
       captures: this.captures,
       app: this.app,
@@ -3180,101 +3180,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return out as ReachResult[]
   }
 
-  /**
-   * .app.zip / .tar.gz(.tgz) 이면 임시 디렉토리에 풀어 .app 경로로 설치, 그 외(.apk 등)는
-   * 직접 설치. tar 추출은 실행 비트·심볼릭 링크를 보존하고(재압축이 아니라 네이티브 보관),
-   * macOS tar(libarchive)가 path traversal·symlink 탈출을 기본 차단한다. 완료 후 임시 정리.
-   */
-  private async installBuild(
+  private installBuild(
     udid: string,
     filePath: string,
     bundleId?: string | null,
-    remote?: { buildTicket?: string; buildName?: string; buildBytes?: number },
+    remote?: RemoteBuild,
   ): Promise<void> {
-    const tmpDir = path.join(tmpdir(), `tapflow-install-${randomUUID()}`)
-    fs.mkdirSync(tmpDir, { recursive: true })
-    try {
-      // **The relay's `filePath` is only usable when we share its filesystem**, which is false for a
-      // relay in a container or on another host — and that is exactly what it looks like when it
-      // fails: `unzip` answers `cannot find or open`, which this used to report as a bad archive.
-      // A ticket means the relay can hand us the bytes instead, so take that whenever it is offered
-      // and fall back only for a relay that predates it.
-      //
-      // The download keeps the upload's filename, because **the extension decides the branch
-      // below** — a random temp name would send a zip straight to `simctl` unopened.
-      let source = filePath
-      if (remote?.buildTicket && this.relayUrl) {
-        source = path.join(tmpDir, path.basename(remote.buildName ?? path.basename(filePath)))
-        await downloadBuild({
-          relayUrl: this.relayUrl,
-          ticket: remote.buildTicket,
-          destPath: source,
-          expectedBytes: remote.buildBytes ?? 0,
-        })
-      }
-      // **The uninstall waits until there is an app to put back.** It used to run first, and a network
-      // transfer then sat in the gap: an expired ticket, a dropped link, a timeout or a short transfer
-      // left the simulator with the old app gone and no new one, so a tester lost the build they were
-      // using to an install that never had a chance of finishing. The extraction is in the gap's place
-      // for the same reason: an archive that does not extract, or holds no usable `.app`, is refused
-      // with the old app still there.
-      const appPath = await this.appToInstall(source, tmpDir)
-      if (bundleId) {
-        await this.simctl.uninstallApp(udid, bundleId).catch(() => { /* 미설치 상태면 무시 */ })
-      }
-      await this.simctl.installApp(udid, appPath)
-    } finally {
-      // Async for the same reason as the extraction: a large .app is a lot of files to unlink.
-      await fs.promises.rm(tmpDir, { recursive: true, force: true })
-    }
-  }
-
-  /** What `simctl install` is given for a file this machine can open: the `.app` extracted from an archive into
-   *  `tmpDir`, or the file itself. */
-  private async appToInstall(filePath: string, tmpDir: string): Promise<string> {
-    const lower = filePath.toLowerCase()
-    const isTar = lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
-    const isZip = lower.endsWith('.zip')
-    if (!isTar && !isZip) return filePath
-
-    // A subdirectory of the caller's, which owns the cleanup: a downloaded archive already sits in
-    // `tmpDir`, and extracting beside it would put the two in one listing.
-    const outDir = path.join(tmpDir, 'x')
-    fs.mkdirSync(outDir, { recursive: true })
-    // **Not `spawnSync`.** It held the event loop for as long as the extraction ran, which on a large build
-    // or a busy Mac was long enough for the relay's heartbeat to end this agent's connection — and every
-    // other session on the Mac froze with it.
-    const result = isTar
-      ? await runExtractor('tar', ['-xzf', filePath, '-C', outDir])
-      : await runExtractor('unzip', ['-q', '-o', filePath, '-d', outDir])
-    // 실행 자체 실패(tar/unzip 부재=ENOENT 등)는 아카이브 무효와 구분한다.
-    if (result.error) {
-      const code = (result.error as NodeJS.ErrnoException).code ?? result.error.message
-      throw new Error(`archive extraction failed to run (${isTar ? 'tar' : 'unzip'}: ${code})`)
-    }
-    if (result.status !== 0) {
-      // **The tool's own words go in the message.** This used to name a likely cause and throw the
-      // evidence away, so a build that was fine read as corrupt — `unzip` had said
-      // `cannot find or open`, which names a missing file rather than a bad archive, and nobody
-      // could see it. Trimmed because the whole thing reaches a browser toast.
-      const detail = result.stderr.trim().split('\n')[0]?.slice(0, 300)
-      throw new ValidationError(
-        (isTar
-          ? 'Could not extract the .tar.gz. Upload a simulator .tar.gz with no path escapes or symlinks.'
-          : 'Could not extract the .app.zip. Upload a simulator .app.zip.')
-        + (detail ? ` (${isTar ? 'tar' : 'unzip'}: ${detail})` : ''),
-      )
-    }
-
-    // `lstat`, not `stat`: a top-level `Foo.app` that is a symlink would hand `simctl` a folder outside the extraction.
-    // The relay refuses links in uploads, and this holds for builds stored before it did (GHSA-qf34).
-    const entries = fs.readdirSync(outDir)
-    const appDir = entries.find(e => e.endsWith('.app') && fs.lstatSync(path.join(outDir, e)).isDirectory())
-    if (!appDir) {
-      throw new ValidationError('No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.')
-    }
-
-    return path.join(outDir, appDir)
+    return this.builds.install(udid, filePath, bundleId, remote)
   }
 
   // DeviceAgent interface — delegate to SimctlWrapper
@@ -3686,24 +3598,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     await this.accessibilityBeforeLaunch(deviceId)
     return this.simctl.openUrl(deviceId, url)
   }
-}
-
-/**
- * Runs an archive tool without blocking, in the shape `spawnSync` returned: a spawn failure (the tool is
- * missing) in `error`, otherwise the exit `status` and what it wrote to stderr. stdout is discarded — the
- * tools run quiet, and nothing reads it.
- */
-function runExtractor(cmd: string, args: string[]): Promise<{ error?: Error; status: number | null; stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] })
-    let stderr = ''
-    // Decoded by the stream, not per chunk: a chunk boundary inside a multibyte character (a Korean file
-    // name in unzip's message) would otherwise turn into replacement characters.
-    child.stderr?.setEncoding('utf8')
-    child.stderr?.on('data', (chunk: string) => { if (stderr.length < 64 * 1024) stderr += chunk })
-    child.once('error', (error) => resolve({ error, status: null, stderr }))
-    child.once('close', (status) => resolve({ status, stderr }))
-  })
 }
 
 /**
