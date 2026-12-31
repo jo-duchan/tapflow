@@ -176,7 +176,7 @@ How accounts are matched:
 - A person with no account gets one, with the role in `TAPFLOW_OIDC_DEFAULT_ROLE` (`Viewer` unless you choose `QA` or `Developer`) and no password. An Admin can change the role afterwards on the Team page. `Admin` is not an allowed default.
 - After the first sign-in, the provider identity (issuer and subject) is what signs the person in, so an email change at the provider keeps landing on the same account.
 - An email the provider has not verified is refused. Matching an account on an unverified address would let whoever registers that address at the provider take the account over.
-- With `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` set, only those domains may sign in. Set it when the provider is a public one such as Google, where anyone can hold a verified address: without it, any verified address can create a `Viewer` account. A provider restricted to your own organization, such as a private Keycloak realm, already limits who can sign in.
+- With `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` set, only those domains may sign in. Set it when the provider is a public one such as Google, where anyone can hold a verified address: without it, any verified address can create an account with the configured default role (`Viewer` by default). A provider restricted to your own organization, such as a private Keycloak realm, already limits who can sign in.
 
 Security notes:
 

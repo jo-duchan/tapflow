@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import net from 'net'
 import type { JsonWebKey } from 'crypto'
 import { createLogger } from '@tapflowio/agent-core'
 import { getDb } from '../db.js'
@@ -36,7 +37,9 @@ const REQUIRED = [
 
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  return host === 'localhost' || host === '::1' || /^127\./.test(host)
+  // The 127. prefix alone is not loopback: 127.evil.example is a DNS name anyone can
+  // register, so the host must be an IPv4 address before the prefix means anything.
+  return host === 'localhost' || host === '::1' || (net.isIPv4(host) && host.startsWith('127.'))
 }
 
 /** An https URL, or http on loopback for a local provider. Anything else would send codes or tokens in clear text. */
@@ -305,10 +308,11 @@ export class OidcClient {
       const userinfoEmail = typeof info.email === 'string' && info.email !== '' ? info.email : null
       if (!idTokenEmail && userinfoEmail) {
         // The address and its verification arrive together, so both describe the same email.
+        // Replace the flag outright, undefined included: a verified flag the ID token carried
+        // beside no address says nothing about this one, and keeping it would sign in an
+        // address userinfo left unverified.
         claims.email = userinfoEmail
-        if (claims.email_verified === undefined && info.email_verified !== undefined) {
-          claims.email_verified = info.email_verified
-        }
+        claims.email_verified = info.email_verified
       } else if (idTokenEmail && claims.email_verified === undefined && userinfoEmail
         && normalizeEmail(userinfoEmail) === normalizeEmail(idTokenEmail)
         && info.email_verified !== undefined) {

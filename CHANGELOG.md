@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **The team can sign in with an OpenID Connect provider instead of a tapflow password.** Set `TAPFLOW_OIDC_ISSUER`, `TAPFLOW_OIDC_CLIENT_ID`, `TAPFLOW_OIDC_CLIENT_SECRET` and `TAPFLOW_OIDC_REDIRECT_URI` on the relay, and the login page gains a "Continue with" button for providers such as Google Workspace, Microsoft Entra ID, Okta and Keycloak. A verified email that matches an existing account signs in to that account, with its role and password unchanged. A new person gets an account with the role in `TAPFLOW_OIDC_DEFAULT_ROLE`, which is `Viewer` unless you choose `QA` or `Developer`. Password sign-in stays as it was. The provider setup, the account matching rules and the security notes are in the configuration reference, under "OIDC single sign-on".
+- **The team can sign in with an OpenID Connect provider instead of a tapflow password.** Set `TAPFLOW_OIDC_ISSUER`, `TAPFLOW_OIDC_CLIENT_ID`, `TAPFLOW_OIDC_CLIENT_SECRET` and `TAPFLOW_OIDC_REDIRECT_URI` on the relay, and the login page gains a "Continue with" button for providers such as Google Workspace, Okta and Keycloak. A verified email that matches an existing account signs in to that account, with its role and password unchanged. A new person gets an account with the role in `TAPFLOW_OIDC_DEFAULT_ROLE`, which is `Viewer` unless you choose `QA` or `Developer`. Password sign-in stays as it was. The provider setup, the account matching rules and the security notes are in the configuration reference, under "OIDC single sign-on".
 
 ### Fixed
 

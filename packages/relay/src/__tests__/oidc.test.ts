@@ -242,6 +242,24 @@ describe('OIDC configuration', () => {
     expect(readOidcConfig({ ...base, TAPFLOW_OIDC_ISSUER: 'http://idp.example.com' }).config).toBeNull()
     expect(readOidcConfig({ ...base, TAPFLOW_OIDC_REDIRECT_URI: 'https://tapflow.example.com/callback' }).config).toBeNull()
   })
+
+  it('allows http only on a real loopback host, not a DNS name starting with 127.', () => {
+    const base = {
+      TAPFLOW_OIDC_ISSUER: ISSUER,
+      TAPFLOW_OIDC_CLIENT_ID: 'tapflow-client',
+      TAPFLOW_OIDC_CLIENT_SECRET: 'secret',
+      TAPFLOW_OIDC_REDIRECT_URI: CONFIG.redirectUri,
+    }
+    // 127.evil.example is a name anyone can register, so clear text there is not local.
+    expect(readOidcConfig({ ...base, TAPFLOW_OIDC_ISSUER: 'http://127.evil.example' }).config).toBeNull()
+    expect(readOidcConfig({
+      ...base,
+      TAPFLOW_OIDC_REDIRECT_URI: 'http://127.evil.example/api/v1/auth/oidc/callback',
+    }).config).toBeNull()
+    for (const issuer of ['http://127.0.0.1:8080', 'http://localhost:8080', 'http://[::1]:8080']) {
+      expect(readOidcConfig({ ...base, TAPFLOW_OIDC_ISSUER: issuer }).config).not.toBeNull()
+    }
+  })
 })
 
 describe('OIDC login redirect', () => {
@@ -394,6 +412,27 @@ describe('OIDC callback', () => {
     const result = await runFlow(idp)
     expect(result.headers.Location).toBe('/app-center')
     expect(users().find((user) => user.email === 'alice@example.com')).toBeTruthy()
+  })
+
+  it('does not keep the ID token verified flag for a userinfo email userinfo calls unverified', async () => {
+    const idp = new MockIdp()
+    // No address in the ID token, but a verified flag beside where it would have been.
+    idp.claimOverrides = { email: undefined, email_verified: true }
+    idp.userinfoClaims = { email_verified: false }
+    const result = await runFlow(idp)
+    expect(result.headers.Location).toBe('/login?error=oidc')
+    expect(users()).toHaveLength(1)
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM oidc_identities').get()).toEqual({ n: 0 })
+  })
+
+  it('does not keep the ID token verified flag for a userinfo email with no flag of its own', async () => {
+    const idp = new MockIdp()
+    idp.claimOverrides = { email: undefined, email_verified: true }
+    idp.userinfoClaims = { email_verified: undefined }
+    const result = await runFlow(idp)
+    expect(result.headers.Location).toBe('/login?error=oidc')
+    expect(users()).toHaveLength(1)
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM oidc_identities').get()).toEqual({ n: 0 })
   })
 
   it('refuses to create the first account, so setup stays open for the first Admin', async () => {
