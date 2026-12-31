@@ -1,4 +1,5 @@
-import type { UIElement } from '@tapflowio/protocol'
+import type { UIElement, UIElementFrame } from '@tapflowio/protocol'
+import { toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import { secretPieces } from '@tapflowio/flow-runner/browser'
 
 /**
@@ -10,7 +11,8 @@ import { secretPieces } from '@tapflowio/flow-runner/browser'
  * Both halves are bounded hard, because they land in a model's context. The
  * tree is a flat element list, so the caps are a count and a per-field length
  * rather than a depth: at most 150 elements, each text field cut to 160
- * characters. The logs keep the newest 100 lines and at most 16,384
+ * characters, and its frames turned into the failure screenshot's space, as
+ * `query_ui_tree` turns them, so the two halves line up on a turned app. The logs keep the newest 100 lines and at most 16,384
  * characters in all, each line cut to 500. Anything cut says so, with
  * `truncated` and a count of what was left out, so a short answer is never
  * read as the whole screen or the whole log.
@@ -70,10 +72,35 @@ function wholeToken(text: string, at: number, value: string): boolean {
  * Mask every value in `text`. Each value is matched against the original
  * text and the spans are merged, so masking a shorter value first cannot
  * hide a longer one it overlaps ("pass" inside "password123" left
- * "word123" showing). `tail` is an unfinished last log line: it may end
- * partway through a value the next chunk would complete, so a trailing
- * prefix of four or more characters is masked as the value itself would be.
+ * "word123" showing). `tail` is a log line whose rest is missing, unfinished
+ * or cut at a cap: it may end partway through a value the missing rest would
+ * complete, so a trailing prefix of four or more characters is masked as the
+ * value itself would be.
  */
+/**
+ * How much of `value`'s start `text` ends with, short of the whole value:
+ * the part of a value an unfinished or cut line may already hold. KMP over
+ * the value, fed only the text's last `value.length - 1` characters, since a
+ * longer suffix cannot be a proper prefix of the value. Trying every length
+ * against the suffix instead is quadratic in the value, and a typed value
+ * can be long.
+ */
+function trailingPrefix(text: string, value: string): number {
+  if (value.length <= 4) return 0
+  const fallback = new Array<number>(value.length).fill(0)
+  for (let i = 1, len = 0; i < value.length; i++) {
+    while (len > 0 && value[i] !== value[len]) len = fallback[len - 1]!
+    if (value[i] === value[len]) len++
+    fallback[i] = len
+  }
+  let matched = 0
+  for (let i = Math.max(0, text.length - (value.length - 1)); i < text.length; i++) {
+    while (matched > 0 && text[i] !== value[matched]) matched = fallback[matched - 1]!
+    if (text[i] === value[matched]) matched++
+  }
+  return matched
+}
+
 function redact(text: string, values: readonly string[], tail = false): string {
   const spans: Array<[number, number]> = []
   for (const value of values) {
@@ -81,12 +108,8 @@ function redact(text: string, values: readonly string[], tail = false): string {
       if (value.length >= 4 || wholeToken(text, at, value)) spans.push([at, at + value.length])
     }
     if (tail) {
-      for (let len = Math.min(value.length - 1, text.length); len >= 4; len--) {
-        if (text.endsWith(value.slice(0, len))) {
-          spans.push([text.length - len, text.length])
-          break
-        }
-      }
+      const len = trailingPrefix(text, value)
+      if (len >= 4) spans.push([text.length - len, text.length])
     }
   }
   if (spans.length === 0) return text
@@ -132,10 +155,20 @@ export interface FailureContext {
 export interface AppLogSnapshot {
   /** Whether any app log frame has arrived for the session since it was joined. False means no stream reached this client. */
   seen: boolean
+  /** The retained text of each line, with no truncation marker: the marker is added after redaction, in `boundAppLogs`. */
   lines: string[]
   /** Lines the buffer itself dropped before this snapshot was taken. */
   droppedLines: number
-  /** A line in `lines` was cut to the buffer's character cap and carries the truncation marker. */
+  /**
+   * Per line, whether it was cut to the buffer's character cap, so its rest
+   * is missing. Parallel to `lines`, and absent when no line was cut. The
+   * metadata travels beside the text rather than as a marker inside it, so
+   * redaction sees the retained prefix exactly as the app wrote it: a marker
+   * appended first would hide a value the cut split, and could itself be
+   * masked or complete a value the app never wrote.
+   */
+  cutLines?: boolean[]
+  /** A line in `lines` was cut to the buffer's character cap. */
   truncated?: boolean
   /** The last line is unfinished: no newline has ended it yet, so it may end partway through a value. */
   partial?: boolean
@@ -234,24 +267,41 @@ export class AppLogBuffer {
   /** The lines from `since` on, plus an unfinished last line begun in that window. */
   snapshot(since: number): AppLogSnapshot {
     const kept = this.entries.filter((e) => e.at >= since)
-    const lines = kept.map((e) => (e.cut ? e.line + TRUNCATED : e.line))
-    let truncated = kept.some((e) => e.cut)
+    const lines = kept.map((e) => e.line)
+    const cutLines = kept.map((e) => e.cut === true)
+    let truncated = cutLines.some(Boolean)
     const partial = this.partial !== '' && this.partialAt >= since
     if (partial) {
-      lines.push(this.partial.replace(/\r$/, '') + (this.partialCut ? TRUNCATED : ''))
+      lines.push(this.partial.replace(/\r$/, ''))
+      cutLines.push(this.partialCut)
       truncated = truncated || this.partialCut
     }
     const droppedLines = this.droppedAt.filter((at) => at >= since).length
       + (this.droppedOverflowUntil >= since ? this.droppedOverflow : 0)
     return {
       seen: this.seen, lines, droppedLines,
-      ...(truncated ? { truncated: true } : {}),
+      ...(truncated ? { truncated: true, cutLines } : {}),
       ...(partial ? { partial: true } : {}),
     }
   }
 }
 
-function boundedElement(element: UIElement, values: readonly string[]): { element: UIElement; cut: boolean } {
+/** An app-space frame in the portrait framebuffer's space, as `query_ui_tree` returns it (#1119): the failure screenshot's space. */
+function toFrameRect(turn: InterfaceTurn | undefined, frame: UIElementFrame): UIElementFrame {
+  if (!turn) return frame
+  const [x1, y1] = toFramePoint(turn, [frame.x, frame.y])
+  const [x2, y2] = toFramePoint(turn, [frame.x + frame.width, frame.y + frame.height])
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1),
+  }
+}
+
+function boundedElement(
+  element: UIElement, values: readonly string[], turn: InterfaceTurn | undefined,
+): { element: UIElement; cut: boolean } {
   // A secure field's label can hold what was typed, and an input whose agent
   // did not say is treated as secure, as everywhere a typed value could be
   // written down. The placeholder is the hint, not the value, and stays.
@@ -264,6 +314,7 @@ function boundedElement(element: UIElement, values: readonly string[]): { elemen
   }
   const out = {
     ...element,
+    frame: toFrameRect(turn, element.frame),
     label: secret && element.label !== '' ? '[secure field]' : field(element.label),
     ...(element.identifier !== undefined ? { identifier: field(element.identifier) } : {}),
     ...(element.placeholder !== undefined ? { placeholder: field(element.placeholder) } : {}),
@@ -273,9 +324,17 @@ function boundedElement(element: UIElement, values: readonly string[]): { elemen
   return { element: out, cut: wasCut }
 }
 
-export function boundUITree(elements: UIElement[], redactions: readonly string[] = []): FailureTree {
+/**
+ * The tree as the failure result carries it. `interfaceTurn` is the read's
+ * own turn: the elements arrive in the app's space, and their frames are
+ * returned in the screenshot's, so a frame center multiplied by the failure
+ * screenshot's size lands on the element. Absent or 0 leaves them as read.
+ */
+export function boundUITree(
+  elements: UIElement[], redactions: readonly string[] = [], interfaceTurn?: InterfaceTurn,
+): FailureTree {
   const values = prepareRedactions(redactions)
-  const results = elements.slice(0, FAILURE_TREE_MAX_ELEMENTS).map((e) => boundedElement(e, values))
+  const results = elements.slice(0, FAILURE_TREE_MAX_ELEMENTS).map((e) => boundedElement(e, values, interfaceTurn))
   return {
     count: elements.length,
     shown: results.length,
@@ -290,20 +349,28 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
   }
   let droppedLines = snapshot.droppedLines
   let lines = snapshot.lines
+  let cutLines = snapshot.cutLines
   if (lines.length > FAILURE_LOG_MAX_LINES) {
     droppedLines += lines.length - FAILURE_LOG_MAX_LINES
     lines = lines.slice(-FAILURE_LOG_MAX_LINES)
+    cutLines = cutLines?.slice(-FAILURE_LOG_MAX_LINES)
   }
   const values = prepareRedactions(redactions)
   let lineCut = snapshot.truncated === true
   lines = lines.map((line, i) => {
-    // The unfinished last line may end partway through a value: its tail is
-    // masked as the whole value would be. A finished line ending the same
-    // way is the app's own text and stays.
-    const tail = snapshot.partial === true && i === lines.length - 1
+    // A line whose rest is missing may end partway through a value: the
+    // unfinished last line, which the next chunk would complete, and a line
+    // cut at the buffer's cap, whose rest was discarded. Either tail is
+    // masked as the whole value would be. A finished, uncut line ending the
+    // same way is the app's own text and stays.
+    const cutAtBuffer = cutLines?.[i] === true
+    const tail = cutAtBuffer || (snapshot.partial === true && i === lines.length - 1)
+    // Redact the retained prefix first and add the marker after, so the
+    // marker can neither hide a split value nor be masked itself. A line
+    // also cut here already carries the marker from `bounded`.
     const result = bounded(redact(line, values, tail), FAILURE_LOG_MAX_LINE_CHARS)
-    lineCut = lineCut || result.cut
-    return result.text
+    lineCut = lineCut || cutAtBuffer || result.cut
+    return cutAtBuffer && !result.cut ? result.text + TRUNCATED : result.text
   })
   let chars = lines.reduce((sum, line) => sum + line.length, 0)
   while (lines.length > 1 && chars > FAILURE_LOG_MAX_CHARS) {
@@ -316,7 +383,9 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
 
 /** Where a capture reads from: the client's tree read and its log buffer. */
 export interface FailureContextSource {
-  queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[] }>
+  queryUITreeWithTurn(
+    sessionId: string, signal?: AbortSignal,
+  ): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn }>
   appLogsSince?(sessionId: string, since: number): AppLogSnapshot
 }
 
@@ -352,7 +421,7 @@ export class FailureContextCapture {
     this.tree = (async (): Promise<FailureContextPart<FailureTree>> => {
       try {
         const read = await this.source.queryUITreeWithTurn(this.sessionId, AbortSignal.timeout(FAILURE_TREE_TIMEOUT_MS))
-        return boundUITree(read.elements, this.redactions)
+        return boundUITree(read.elements, this.redactions, read.interfaceTurn)
       } catch (e) {
         return { unavailable: cut(e instanceof Error ? e.message : String(e), 300) }
       }

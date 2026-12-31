@@ -26,6 +26,23 @@ describe('boundUITree', () => {
     expect(tree.elements.map((e) => e.label)).toEqual(['Home', 'Settings'])
   })
 
+  it('turns frames into the failure screenshot space, as query_ui_tree does', () => {
+    // Dyadic fractions, so the turned frames compare exactly. The turns
+    // themselves are the ones tools.query-ui-tree.test.ts pins (#1119).
+    const button = element('Play', { frame: { x: 0.125, y: 0.25, width: 0.375, height: 0.125 } })
+    expect(boundUITree([button], [], 270).elements[0]!.frame)
+      .toEqual({ x: 0.625, y: 0.125, width: 0.125, height: 0.375 })
+    expect(boundUITree([button], [], 90).elements[0]!.frame)
+      .toEqual({ x: 0.25, y: 0.5, width: 0.125, height: 0.375 })
+    expect(boundUITree([button], [], 180).elements[0]!.frame)
+      .toEqual({ x: 0.5, y: 0.625, width: 0.375, height: 0.125 })
+    expect(boundUITree([button], [], 0).elements[0]!.frame).toEqual(button.frame)
+    expect(boundUITree([button]).elements[0]!.frame).toEqual(button.frame)
+    // Turning is not truncation, and the read's own element is left alone.
+    expect(boundUITree([button], [], 270).truncated).toBe(false)
+    expect(button.frame).toEqual({ x: 0.125, y: 0.25, width: 0.375, height: 0.125 })
+  })
+
   it('never quotes a secure or unstated input label, and redacts typed values', () => {
     const tree = boundUITree([
       element('hunter2', { role: 'input', secure: true, placeholder: 'Password' }),
@@ -108,6 +125,19 @@ describe('FailureContextCapture', () => {
     expect(order).toEqual(['tree', 'logs'])
     expect(context.uiTree).toMatchObject({ count: 1, truncated: false })
     expect(context.appLogs).toMatchObject({ lines: ['boom'], truncated: false })
+  })
+
+  it('carries the tree read turn into the frames it returns', async () => {
+    const capture = new FailureContextCapture({
+      queryUITreeWithTurn: vi.fn(async () => ({
+        elements: [element('Play', { frame: { x: 0.125, y: 0.25, width: 0.375, height: 0.125 } })],
+        interfaceTurn: 270 as const,
+      })),
+      appLogsSince: vi.fn(() => ({ seen: true, lines: [], droppedLines: 0 })),
+    }, 's1', 0)
+    const context = await capture.result()
+    if (!('elements' in context.uiTree)) throw new Error('expected a tree')
+    expect(context.uiTree.elements[0]!.frame).toEqual({ x: 0.625, y: 0.125, width: 0.125, height: 0.375 })
   })
 
   it('a capture that fails says unavailable and never throws over the original failure', async () => {
@@ -195,6 +225,74 @@ describe('redaction', () => {
     if (!('lines' in masked)) throw new Error('expected lines')
     expect(masked.lines).toEqual(['token [redacted]'])
   })
+
+  it('masks the longest trailing prefix, including self-overlapping values', () => {
+    const tail = (line: string, value: string): string => {
+      const logs = boundAppLogs({ seen: true, lines: [line], droppedLines: 0, partial: true }, [value])
+      if (!('lines' in logs)) throw new Error('expected lines')
+      return logs.lines[0]!
+    }
+    // Longest wins: "abab" of "ababab", not the shorter "ab" inside it.
+    expect(tail('xxabab', 'ababab')).toBe('xx[redacted]')
+    expect(tail('xxababa', 'ababab')).toBe('xx[redacted]')
+    // A repeated character falls back through itself rather than restarting.
+    expect(tail('xxaaaa', 'aaaaab')).toBe('xx[redacted]')
+    expect(tail('xxaaa', 'aaaaab')).toBe('xxaaa')
+    expect(tail('token abcab', 'abcababcx')).toBe('token [redacted]')
+    expect(tail('token aabaa', 'aabaaab')).toBe('token [redacted]')
+    // Only a suffix counts, and under four characters of prefix stays.
+    expect(tail('pass word', 'password123')).toBe('pass word')
+    expect(tail('token pas', 'password123')).toBe('token pas')
+    // A long repetitive value is matched whole, not length by length.
+    expect(tail(`x${'a'.repeat(4_999)}`, `${'a'.repeat(5_000)}b`)).toBe('x[redacted]')
+  })
+
+  it('redacts a cut line retained prefix before its truncation marker is added', () => {
+    // The buffer cap split the value: the retained prefix ends partway
+    // through it, wherever the cut line sits, not only on the last line.
+    const logs = boundAppLogs({
+      seen: true,
+      lines: ['token passwo', 'after'],
+      cutLines: [true, false],
+      truncated: true,
+      droppedLines: 0,
+    }, ['password123'])
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['token [redacted] [truncated]', 'after'])
+    expect(logs.truncated).toBe(true)
+    // The unfinished line the cap also cut is the same case.
+    const partial = boundAppLogs({
+      seen: true, lines: ['token passwo'], cutLines: [true], truncated: true, partial: true, droppedLines: 0,
+    }, ['password123'])
+    if (!('lines' in partial)) throw new Error('expected lines')
+    expect(partial.lines).toEqual(['token [redacted] [truncated]'])
+    // The marker is not app text: it is neither masked as a value nor the
+    // rest of one the app only started.
+    const marker = boundAppLogs({
+      seen: true, lines: ['boom', 'x'], cutLines: [true, true], truncated: true, droppedLines: 0,
+    }, ['[truncated]', 'x [truncated]'])
+    if (!('lines' in marker)) throw new Error('expected lines')
+    expect(marker.lines).toEqual(['boom [truncated]', 'x [truncated]'])
+    // A cut line also cut to the result cap carries one marker, not two.
+    const long = boundAppLogs({
+      seen: true, lines: ['y'.repeat(600)], cutLines: [true], truncated: true, droppedLines: 0,
+    })
+    if (!('lines' in long)) throw new Error('expected lines')
+    expect(long.lines[0]).toBe(`${'y'.repeat(500)} [truncated]`)
+  })
+
+  it('keeps cut metadata aligned when older lines are dropped for the caps', () => {
+    const lines = Array.from({ length: 150 }, (_, i) => (i === 149 ? 'token passwo' : `log ${i}`))
+    const cutLines = lines.map((_, i) => i === 0 || i === 149)
+    const logs = boundAppLogs(
+      { seen: true, lines, cutLines, truncated: true, droppedLines: 0 }, ['password123'],
+    )
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toHaveLength(100)
+    expect(logs.lines[0]).toBe('log 50')
+    expect(logs.lines.at(-1)).toBe('token [redacted] [truncated]')
+    expect(logs).toMatchObject({ truncated: true, droppedLines: 50 })
+  })
 })
 
 describe('AppLogBuffer caps and timing', () => {
@@ -211,12 +309,15 @@ describe('AppLogBuffer caps and timing', () => {
     buffer.append(`${'x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10)}\n`, 100)
     const snapshot = buffer.snapshot(0)
     expect(snapshot.lines).toHaveLength(1)
-    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS + ' [truncated]'.length)
-    expect(snapshot.lines[0]!.endsWith(' [truncated]')).toBe(true)
+    // The snapshot keeps the retained text raw and says beside it that the
+    // line was cut; the marker is boundAppLogs to add, after redaction.
+    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS)
+    expect(snapshot.cutLines).toEqual([true])
     expect(snapshot.truncated).toBe(true)
     expect(snapshot.droppedLines).toBe(0)
     const logs = boundAppLogs(snapshot)
     if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines[0]!.endsWith(' [truncated]')).toBe(true)
     expect(logs.truncated).toBe(true)
   })
 
@@ -224,7 +325,8 @@ describe('AppLogBuffer caps and timing', () => {
     const buffer = new AppLogBuffer()
     buffer.append('y'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)
     const snapshot = buffer.snapshot(0)
-    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS + ' [truncated]'.length)
+    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS)
+    expect(snapshot.cutLines).toEqual([true])
     expect(snapshot).toMatchObject({ truncated: true, partial: true, droppedLines: 0 })
     buffer.append('more of the same line\nnext line\n', 200)
     const after = buffer.snapshot(0)
