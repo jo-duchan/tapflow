@@ -10,7 +10,7 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
+  AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 // Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
@@ -153,6 +153,7 @@ import {
 import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer.js'
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
+import { AppInstaller } from './AppInstaller.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -460,9 +461,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly inApp: InAppReader
   private readonly appAccessibility: AppAccessibility
   private readonly launchAccessibilityWaitMs: number
-  // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
-  // which a read with no app named yet then says.
-  private readonly installing = new Map<string, Map<string, number>>()
+  private readonly installer: AppInstaller<DeviceState>
   // Devices whose app reports each touch-down, while a person is recorded on a relay that keeps them (record-time
   // observation): the gestures sent there, newest last, and the reports not yet paired with one.
   private readonly touchWatch = new Map<string, TouchWatch>()
@@ -575,6 +574,17 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       send: (message) => this.sendMsg(message),
       canSend: () => this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < APP_LOG_SOCKET_BUFFER_LIMIT,
     }
+    this.installer = new AppInstaller<DeviceState>({
+      captures: this.captures,
+      app: this.app,
+      inApp: this.inApp,
+      runnerWaitMs: this.runnerReplaceWaitMs.reinstall,
+      send: (reply) => this.sendMsg(reply),
+      installBuild: (deviceId, { filePath, bundleId, buildTicket, buildName, buildBytes }) =>
+        this.installBuild(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
+      observeApp: (deviceId, bundleId) => this.observeApp(deviceId, bundleId),
+      staleFor,
+    })
     this.launchAccessibilityWaitMs = options.launchAccessibilityWaitMs ?? LAUNCH_ACCESSIBILITY_WAIT_MS
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
       this.simctl, process.env.VITEST ? path.join(tmpdir(), 'tapflow-test-app-accessibility') : undefined,
@@ -1663,7 +1673,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    */
   private observerRead(deviceId: string): Promise<ObserverRead> {
     const bundle = this.app.current(deviceId)
-    if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
+    if (!bundle && this.installer.isInstalling(deviceId)) return Promise.resolve({ kind: 'away' })
     const read = this.appObserver.read(deviceId, bundle ?? '')
     if (bundle) {
       void read.then((r) => { if (r.kind === 'answer') this.app.markAnswered(deviceId) }, () => undefined)
@@ -2547,61 +2557,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'app:install': {
-        const { filePath, bundleId, buildTicket, buildName, buildBytes } = msg.payload as {
-          filePath: string; bundleId?: string
-          buildTicket?: string; buildName?: string; buildBytes?: number
-        }
-        const sessionId = msg.sessionId
-        const { requestId } = msg
-        if (typeof requestId !== 'string' || requestId === '') {
+        if (typeof msg.requestId !== 'string' || msg.requestId === '') {
           console.warn('[tapflow] app:install without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // `...body` first: with the ids last, a body *variable* carrying one would override the real
-        // correlator, because excess-property checking does not fire on variables. See `open-url`.
-        const respond = (body: AppInstallReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const installState = this.deviceStates.get(sessionId!)
-        if (!installState) {
-          respond({ type: 'app:install-error', message: 'No booted device' })
-          break
-        }
-        installState.appLogs.stopLaunchStream()
-        const installingHere = this.installing.get(installState.deviceId) ?? new Map<string, number>()
-        if (bundleId) {
-          installingHere.set(bundleId, (installingHere.get(bundleId) ?? 0) + 1)
-          this.installing.set(installState.deviceId, installingHere)
-        }
-        const install = () => this.installBuild(installState.deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes })
-        ;(this.captures.reinstallWaits(installState.deviceId)
-          ? this.captures.freshRunner(installState.deviceId, staleFor(installState), this.runnerReplaceWaitMs.reinstall).then((fresh) => {
-            if (!fresh) throw new Error('The device was shut down or booted again while the install waited')
-            return install()
-          })
-          : install())
-          .finally(() => {
-            if (!bundleId) return
-            const left = (installingHere.get(bundleId) ?? 1) - 1
-            if (left > 0) installingHere.set(bundleId, left)
-            else installingHere.delete(bundleId)
-            if (installingHere.size === 0 && this.installing.get(installState.deviceId) === installingHere) this.installing.delete(installState.deviceId)
-          })
-          .then(async () => {
-            // A person may open the app from its home-screen icon rather than with Launch (measured, flow-runner
-            // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
-            if (bundleId) {
-              this.app.markInstalled(installState.deviceId, bundleId)
-              this.inApp.markInstalled(installState.deviceId)
-              // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
-              // only if it was named before it started.
-              await this.observeApp(installState.deviceId, bundleId)
-            }
-            respond({ type: 'app:install-done' })
-            installState.appLogs.refreshWatch()
-          })
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'app:install-error', message })
-          })
+        this.installer.install(this.deviceStates.get(msg.sessionId), msg as unknown as AppInstallToAgent)
         break
       }
       case 'app:launch': {
@@ -3262,7 +3222,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async installBuild(
     udid: string,
     filePath: string,
-    bundleId?: string,
+    bundleId?: string | null,
     remote?: { buildTicket?: string; buildName?: string; buildBytes?: number },
   ): Promise<void> {
     const tmpDir = path.join(tmpdir(), `tapflow-install-${randomUUID()}`)
