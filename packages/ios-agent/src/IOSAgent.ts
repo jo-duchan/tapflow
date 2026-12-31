@@ -19,10 +19,6 @@ import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflo
 import { IOS_BUTTON_ALIASES } from '@tapflowio/protocol/buttons'
 
 const logger = createLogger('ios-agent')
-/** A failed read of the watched app's path, asked again this many times this far apart. */
-export const APP_LOG_WATCH_REFRESH_RETRIES = 3
-export const APP_LOG_WATCH_REFRESH_RETRY_MS = 1_000
-
 /** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
  *  and an app launched without it is read by the tree runner, not refused. */
 const LAUNCH_ACCESSIBILITY_WAIT_MS = 3_000
@@ -155,8 +151,9 @@ import {
   type AgentCapability,
 } from '@tapflowio/agent-core'
 import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer.js'
-import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
-import { AppLogWatch, defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
+import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
+import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
+import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
 import { enumerateSimPids } from './SimProcessTree.js'
@@ -326,17 +323,7 @@ interface DeviceState {
   // Device-booted flag for truthful input acks — set on device:boot, cleared on shutdown; false after a reconnect until the ack path re-verifies once via simctl.
   booted: boolean
   streamWs: WebSocket | null
-  appLogStream: AppLogStream | null
-  appLogGeneration: number
-  /** The app the relay asked to watch (`app:logs:watch`): wanted state, kept while the stream is down (a boot, a
-   *  shutdown) and raised again when the device is ready. */
-  appLogWatch: { watchId: string; bundleId: string } | null
-  appLogWatcher: AppLogWatch | null
-  appLogWatchGeneration: number
-  /** The run the last stream of this watch left unfinished, handed to the next so it says `exited` first. */
-  appLogWatchRun: { watchId: string; pid: number } | null
-  /** Bumped by each raise, so only the latest one in flight starts a stream. */
-  appLogWatchRaise: number
+  appLogs: SessionAppLogs
   streamReader: ReadableStreamDefaultReader<StreamFrame> | null
   // Current capture streamer (ScreenCaptureStreamer path only) — lets the relay
   // request an on-demand IDR for drop-to-keyframe recovery. null on the MjpegStreamer path.
@@ -486,9 +473,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
   private readonly touchClock: () => number
-  private readonly appLogStreamDeps: AppLogStreamDeps
-  private readonly appLogWatchDeps: AppLogWatchDeps
-  private readonly appLogWatchRefreshRetryMs: number
+  private readonly appLogsDeps: SessionAppLogsDeps
   // Holds a macOS power assertion while connected so the host doesn't idle-throttle the
   // simulator capture/encode when the Mac is unattended. No-op off macOS.
   private readonly sleepBlocker: SleepBlocker
@@ -582,9 +567,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
     this.runnerReplaceWaitMs = options.runnerReplaceWaitMs ?? { reinstall: REINSTALL_RUNNER_WAIT_MS, clear: CLEAR_RUNNER_WAIT_MS }
     this.touchClock = options.touchClock ?? Date.now
-    this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
-    this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
-    this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
+    this.appLogsDeps = {
+      simctl: this.simctl,
+      stream: options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps),
+      watch: options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps),
+      watchRefreshRetryMs: options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS,
+      send: (message) => this.sendMsg(message),
+      canSend: () => this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < APP_LOG_SOCKET_BUFFER_LIMIT,
+    }
     this.launchAccessibilityWaitMs = options.launchAccessibilityWaitMs ?? LAUNCH_ACCESSIBILITY_WAIT_MS
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
       this.simctl, process.env.VITEST ? path.join(tmpdir(), 'tapflow-test-app-accessibility') : undefined,
@@ -873,20 +863,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     registeredSessions: Array<{ deviceId: string; sessionId: string }>,
   ): void {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
-      this.deviceStates.set(sessionId, {
+      const state: DeviceState = {
         sessionId,
         deviceId,
         touchHelper: null,
         stillSince: null,
         booted: false,
         streamWs: null,
-        appLogStream: null,
-        appLogGeneration: 0,
-        appLogWatch: null,
-        appLogWatcher: null,
-        appLogWatchGeneration: 0,
-        appLogWatchRun: null,
-        appLogWatchRaise: 0,
+        appLogs: new SessionAppLogs({
+          sessionId, deviceId, booted: () => state.booted, current: () => this.deviceStates.get(sessionId) === state,
+        }, this.appLogsDeps),
         streamReader: null,
         captureStreamer: null,
         bootSeq: 0,
@@ -905,7 +891,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         audioPoll: null,
         audioPids: null,
         audioVolume: 1,
-      })
+      }
+      this.deviceStates.set(sessionId, state)
     })
   }
 
@@ -1017,8 +1004,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   private cleanupDeviceState(state: DeviceState): void {
-    this.stopAppLogStream(state)
-    this.stopAppLogWatcher(state)
+    state.appLogs.stop()
     // Nobody records this device's touches once its session is gone: reports off, and what is on disk removed.
     if (this.endTouchWatch(state.deviceId)) void this.appObserver.stopTouches(state.deviceId).catch(() => {})
     // Drop this device out of the filter rule. The rule lives on the host and is keyed only by udid,
@@ -1038,75 +1024,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.booted = false
     state.streamWs?.close()
     state.streamWs = null
-  }
-
-  /** Takes the watch's stream down and keeps the watch: `raiseAppLogWatch` brings it back. */
-  private stopAppLogWatcher(state: DeviceState): number {
-    const generation = ++state.appLogWatchGeneration
-    const watchId = state.appLogWatch?.watchId
-    const pid = state.appLogWatcher?.stop() ?? null
-    if (pid !== null && watchId) state.appLogWatchRun = { watchId, pid }
-    state.appLogWatcher = null
-    return generation
-  }
-
-  /**
-   * (Re)starts the stream for the session's watch, when there is one and the device is up. Called on the watch itself,
-   * when the device is ready, and after an install or a run reset (`refresh`). The stream is filtered by the app's
-   * executable path, which names its container: a reinstall moves it (measured), and two apps can share an executable
-   * name (every Flutter app is `Runner.app/Runner`), so after an install the path is read again and a stream on the old
-   * one is replaced. A stream already on the right path is left as it is, across every run of the app.
-   */
-  private raiseAppLogWatch(state: DeviceState, refresh = false, attempt = 0): void {
-    const wanted = state.appLogWatch
-    if (!wanted || !state.booted || (state.appLogWatcher && !refresh)) return
-    const raise = ++state.appLogWatchRaise
-    const generation = state.appLogWatchGeneration
-    const current = () =>
-      state.appLogWatchRaise === raise && state.appLogWatchGeneration === generation && state.appLogWatch === wanted && this.deviceStates.get(state.sessionId) === state
-    void Promise.resolve()
-      .then(() => this.simctl.getAppExecutablePath(state.deviceId, wanted.bundleId))
-      .then((processImagePath) => {
-        if (!current() || state.appLogWatcher?.processImagePath === processImagePath) return
-        this.stopAppLogWatcher(state)
-        const sessionId = state.sessionId
-        // A per-launch stream on this device would be taken for an orphan by the watch's sweep: ended here instead.
-        this.stopAppLogStream(state)
-        const previous = state.appLogWatchRun?.watchId === wanted.watchId ? state.appLogWatchRun.pid : null
-        state.appLogWatchRun = null
-        const watcher: AppLogWatch = new AppLogWatch(
-          state.deviceId,
-          processImagePath,
-          (item) => {
-            if (state.appLogWatcher !== watcher || this.deviceStates.get(sessionId) !== state) return true
-            if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT) return false
-            if (item.kind === 'text') this.sendMsg({ type: 'app:log', sessionId, watchId: wanted.watchId, text: item.text })
-            else this.sendMsg({ type: 'app:log:run', sessionId, watchId: wanted.watchId, event: item.event, pid: item.pid })
-            return true
-          },
-          (error) => logger.warn('app log watch:', error.message),
-          this.appLogWatchDeps,
-          Date.now,
-          previous,
-        )
-        state.appLogWatcher = watcher
-        return watcher.start()
-      })
-      .catch((error: unknown) => {
-        // Not installed yet, most often, and the install's own call raises it once the app is there. But a read can fail
-        // with the app there (the watch of a first install arrives after its install-done), and then nothing else would
-        // ask again: a few more tries, whichever call this was.
-        logger.debug('app log watch not started:', (error as Error).message)
-        if (attempt >= APP_LOG_WATCH_REFRESH_RETRIES || !current()) return
-        setTimeout(() => { if (current()) this.raiseAppLogWatch(state, refresh, attempt + 1) }, this.appLogWatchRefreshRetryMs).unref()
-      })
-  }
-
-  private stopAppLogStream(state: DeviceState): number {
-    const generation = ++state.appLogGeneration
-    state.appLogStream?.stop()
-    state.appLogStream = null
-    return generation
   }
 
   private stopAudioCapture(state: DeviceState): void {
@@ -1386,8 +1303,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.acceptH264 = acceptH264
     if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
     const seq = this.bumpBootSeq(state, 'superseded')
-    this.stopAppLogStream(state)
-    this.stopAppLogWatcher(state)
+    state.appLogs.stop()
     state.bootsInFlight.add(seq)
 
     // **The teardown runs inside the try, and that is a fix rather than tidying.** It ran before it, so a
@@ -1645,7 +1561,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // that device unowned and put the resolvers back to refusing between two live simulators.
       this.ownedDevices.add(deviceId)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId, cold, serviceTier: this.reportedTier(target), ...(runResetReport ? { runReset: runResetReport } : {}) } })
-      this.raiseAppLogWatch(state)
+      state.appLogs.resumeWatch()
       // The unsolicited report the protocol names on `device:ready`. It follows the ready rather than
       // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
       // a boot that armed nothing still has to say so rather than leaving the control blank.
@@ -2086,8 +2002,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
 
     this.bumpBootSeq(state, 'shut-down')
-    this.stopAppLogStream(state)
-    this.stopAppLogWatcher(state)
+    state.appLogs.stop()
     // **Said here as well as in `cleanupDeviceState`, because this path does not go through it.**
     // The teardown below is a copy of that method's, and the copy is older than the network rule —
     // so a device shut down from the dashboard while offline kept its udid in the host filter for
@@ -2582,8 +2497,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
     this.uiTreeReader.stopIfDevice(deviceId)
-    this.stopAppLogStream(state)
-    this.stopAppLogWatcher(state)
+    state.appLogs.stop()
     if (this.endTouchWatch(deviceId)) void this.appObserver.stopTouches(deviceId).catch(() => {})
     this.inApp.forget(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
@@ -2651,7 +2565,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'app:install-error', message: 'No booted device' })
           break
         }
-        this.stopAppLogStream(installState)
+        installState.appLogs.stopLaunchStream()
         const installingHere = this.installing.get(installState.deviceId) ?? new Map<string, number>()
         if (bundleId) {
           installingHere.set(bundleId, (installingHere.get(bundleId) ?? 0) + 1)
@@ -2682,7 +2596,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
               await this.observeApp(installState.deviceId, bundleId)
             }
             respond({ type: 'app:install-done' })
-            this.raiseAppLogWatch(installState, true)
+            installState.appLogs.refreshWatch()
           })
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -2714,7 +2628,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           break
         }
         const options = compactLaunchOptions({ arguments: args, env, restart })
-        const appLogGeneration = this.stopAppLogStream(launchState)
+        const appLogGeneration = launchState.appLogs.stopLaunchStream()
         // The target is named BEFORE the launch, and the order is the whole point: dyld reads the
         // environment when the process starts, so naming it afterwards arms the next launch and leaves
         // this one unhooked while `available` would still say true.
@@ -2732,65 +2646,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.app.markLaunched(launchState.deviceId, bundleId)
             this.inApp.markLaunched(launchState.deviceId, bundleId, pid)
-            if (
-              this.relayFeatures.includes('app-logs') &&
-              // A watched app's output comes from the watch, whichever way the app was opened.
-              launchState.appLogWatch?.bundleId !== bundleId &&
-              typeof pid === 'number' &&
-              Number.isSafeInteger(pid) &&
-              pid > 0 &&
-              launchState.appLogGeneration === appLogGeneration &&
-              this.deviceStates.get(sessionId!) === launchState
-            ) {
-              // This setup is optional and must not turn a successful launch into an error. Starting
-              // with Promise.resolve also captures a synchronous throw from an older/test SimctlWrapper.
-              void Promise.resolve()
-                .then(() => this.simctl.getAppExecutablePath(launchState.deviceId, bundleId))
-                .then(async (processImagePath) => {
-                  // A stream an earlier agent left in this simulator would otherwise run until it shuts down (#1235).
-                  // Not for a launch already superseded: the sweep cannot tell a newer launch's live stream from an orphan.
-                  const current = () =>
-                    launchState.appLogGeneration === appLogGeneration && this.deviceStates.get(sessionId!) === launchState
-                  if (!current()) return processImagePath
-                  const orphans = await this.appLogStreamDeps.findOrphans(launchState.deviceId)
-                  for (const orphan of orphans) {
-                    if (!current()) break
-                    logger.warn(`killing a leftover app log stream (pid ${orphan}) for ${launchState.deviceId}`)
-                    this.appLogStreamDeps.killPid(orphan)
-                  }
-                  return processImagePath
-                })
-                .then((processImagePath) => {
-                  if (
-                    launchState.appLogGeneration !== appLogGeneration ||
-                    this.deviceStates.get(sessionId!) !== launchState
-                  ) return
-                  launchState.appLogStream?.stop()
-                  launchState.appLogStream = new AppLogStream(
-                    launchState.deviceId,
-                    pid,
-                    processImagePath,
-                    (text) => {
-                      if (
-                        launchState.appLogGeneration !== appLogGeneration ||
-                        this.deviceStates.get(sessionId!) !== launchState
-                      )
-                        return true
-                      if (
-                        !this.ws ||
-                        this.ws.readyState !== WebSocket.OPEN ||
-                        this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT
-                      )
-                        return false
-                      this.sendMsg({ type: 'app:log', sessionId: sessionId!, launchId: requestId, text })
-                      return true
-                    },
-                    (error) => logger.warn('app log stream failed:', error.message),
-                    this.appLogStreamDeps.spawn
-                  )
-                })
-                .catch((error: unknown) => logger.warn('could not resolve app log process image:', (error as Error).message))
-            }
+            if (this.relayFeatures.includes('app-logs')) launchState.appLogs.streamLaunch(appLogGeneration, bundleId, pid, requestId)
             // Audio: the whole-sim tap's poll picks up the launched app process within one interval;
             // no per-launch helper needed.
             respond(options ? { type: 'app:launch-done', applied: appliedKeys(options) } : { type: 'app:launch-done' })
@@ -3210,7 +3066,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.sendMsg({ ...body, sessionId, requestId })
             // A run reset reinstalls in place, which moves the app's container.
             const state = this.deviceStates.get(sessionId)
-            if (state && body.type === 'device:run-reset-done') this.raiseAppLogWatch(state, true)
+            if (state && body.type === 'device:run-reset-done') state.appLogs.refreshWatch()
           })
         break
       }
@@ -3231,21 +3087,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const { watchId, bundleId } = msg as unknown as Partial<AppLogsWatch>
         const state = this.deviceStates.get(msg.sessionId)
         if (!state || typeof watchId !== 'string' || !watchId || typeof bundleId !== 'string' || !bundleId) break
-        const same = state.appLogWatch?.watchId === watchId && state.appLogWatch?.bundleId === bundleId
-        if (same && state.appLogWatcher) break
-        if (!same) {
-          this.stopAppLogWatcher(state)
-          state.appLogWatch = { watchId, bundleId }
-        }
-        this.raiseAppLogWatch(state)
+        state.appLogs.watch(watchId, bundleId)
         break
       }
       case 'app:logs:unwatch': {
         const { watchId } = msg as unknown as Partial<AppLogsUnwatch>
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state || state.appLogWatch?.watchId !== watchId) break
-        state.appLogWatch = null
-        this.stopAppLogWatcher(state)
+        this.deviceStates.get(msg.sessionId)?.appLogs.unwatch(watchId)
         break
       }
       case 'device:keyboard-reset': {
