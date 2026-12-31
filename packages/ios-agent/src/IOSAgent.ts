@@ -7,7 +7,7 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 
@@ -70,6 +70,7 @@ import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
+import { SimulatorKeyboards } from './SimulatorKeyboards.js'
 import { AppDataClear } from './AppDataClear.js'
 import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
@@ -272,10 +273,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly ownedDevices = new Set<string>()
   // Kept across a relay reconnect, unlike `deviceStates`: the app goes on running in the simulator.
   private readonly app = new AppUnderTest()
-  /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
-  private keyboardSyncs = new Map<string, Promise<void>>()
-  /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
-  private keyboardResetsPending = new Set<string>()
   // Each multi-panel device's helper, panels and folds. Kept across a relay reconnect, unlike `deviceStates`.
   private readonly foldables: FoldableDevices
   private readonly physical: PhysicalOrientation
@@ -292,6 +289,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly installer: AppInstaller<DeviceState>
   private readonly launcher: AppLauncher
   private readonly dataClear: AppDataClear
+  private readonly keyboards: SimulatorKeyboards
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
   private readonly rotation: DeviceRotation
@@ -412,6 +410,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.builds.install(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
       observeApp: (deviceId, bundleId) => this.observation.nameApp(deviceId, bundleId),
       staleFor: (state) => state.boots.staleAfterRestartOrQuit(),
+    })
+    this.keyboards = new SimulatorKeyboards({
+      simctl: this.simctl,
+      deviceFor: (sessionId) => this.deviceFor(sessionId),
+      replayPrep: this.replayPrep,
+      send: (reply) => this.sendMsg(reply),
     })
     this.dataClear = new AppDataClear({
       simctl: this.simctl,
@@ -1309,11 +1313,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // Sync AppleKeyboards after ready — fire-and-forget so streaming isn't delayed.
       // hw=Automatic lets the hardware layout follow the active input source on LANG1/CapsLock.
       // By the time the user navigates to a text field the sync has already completed.
-      const sync = this.simctl.syncKeyboardsFromLanguages(deviceId).catch((e) => {
-        logger.error('syncKeyboardsFromLanguages failed:', e)
-      })
-      this.keyboardSyncs.set(deviceId, sync)
-      if (this.keyboardResetsPending.delete(sessionId)) void this.resetKeyboard(deviceId)
+      this.keyboards.afterBoot(state)
 
     } catch (e) {
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
@@ -1383,7 +1383,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamWs?.close()
     state.streamWs = null
     this.app.forget(deviceId)
-    this.keyboardSyncs.delete(deviceId)
+    this.keyboards.forget(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
 
@@ -1600,7 +1600,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.input.stop()
     this.stopGuest(deviceId)
     this.app.forget(deviceId)
-    this.keyboardSyncs.delete(deviceId)
+    this.keyboards.forget(deviceId)
     this.uiTreeReader.stopIfDevice(deviceId)
     state.appLogs.stop()
     this.touches.stop(deviceId)
@@ -1798,15 +1798,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'device:keyboard-set': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        const sessionId = msg.sessionId
-        const respond = (body: DeviceKeyboardSetReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
         const keyboard = (msg.payload as { keyboard?: unknown } | undefined)?.keyboard
-        // `deviceFor`, not the `booted` flag: a relay reconnect clears the flag while the simulator runs on, and a
-        // replay would then start without the recorded keyboard.
-        // Behind a run reset in flight on the device: its own keyboard reset would otherwise land after this and undo it.
-        void this.deviceFor(sessionId).then((deviceId): Promise<DeviceKeyboardSetReplyBody> | DeviceKeyboardSetReplyBody => (deviceId === undefined
-          ? { type: 'device:keyboard-set-error', reason: 'failed', message: 'No booted device' }
-          : this.replayPrep(deviceId, () => this.setKeyboard(deviceId, typeof keyboard === 'string' ? keyboard : undefined)))).then(respond)
+        void this.keyboards.set({ sessionId: msg.sessionId, requestId, keyboard: typeof keyboard === 'string' ? keyboard : undefined })
         break
       }
       case 'capture:observe': {
@@ -1851,9 +1844,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
       case 'device:keyboard-reset': {
         if (!msg.sessionId) break
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state?.boots.booted) { this.keyboardResetsPending.add(msg.sessionId); break }
-        void this.resetKeyboard(state.deviceId)
+        this.keyboards.reset(msg.sessionId, this.deviceStates.get(msg.sessionId))
         break
       }
       case 'ui:tree:request':
@@ -1888,32 +1879,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         return { type: 'device:run-reset-error', message: firstLine(e) }
       }
     })
-  }
-
-  /**
-   * Put the device's keyboard in a replay's starting language (#1135), after the boot's keyboard sync has written the
-   * list it is chosen from. Answered once the daemon has restarted; the app takes it when it is next launched, which a
-   * replay does after this (measured: a running app keeps its language).
-   */
-  private async setKeyboard(deviceId: string, keyboard: string | undefined): Promise<DeviceKeyboardSetReplyBody> {
-    await this.keyboardSyncs.get(deviceId)
-    try {
-      if (await this.simctl.setKeyboardLanguage(deviceId, keyboard)) return { type: 'device:keyboard-set-done' }
-      return {
-        type: 'device:keyboard-set-error', reason: 'failed',
-        message: keyboard === undefined ? 'The device lists no keyboard' : `The device has no keyboard ${keyboard}`,
-      }
-    } catch (e) {
-      // `firstLine`: a failed `simctl spawn` echoes the udid and its whole argv, and this reaches the dashboard.
-      return { type: 'device:keyboard-set-error', reason: 'failed', message: firstLine(e) }
-    }
-  }
-
-  /** Put the device's keyboard back to its first language, after the boot's keyboard sync has written the list it
-   *  reads from. A running app keeps its language until it is launched again (measured). */
-  private async resetKeyboard(deviceId: string): Promise<void> {
-    await this.keyboardSyncs.get(deviceId)
-    await this.simctl.resetKeyboardLanguage(deviceId).catch((e) => logger.error('resetKeyboardLanguage failed:', e))
   }
 
   // DeviceAgent interface — delegate to SimctlWrapper
