@@ -114,8 +114,8 @@ import type { InputChannel, LiftHold } from './InputChannel.js'
 import { FoldableInput } from './FoldableInput.js'
 import { FoldableDevices } from './FoldableDevices.js'
 import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
-import { PanelState, type Rotation } from './PanelState.js'
-import { PhysicalOrientation, ORIENTATION_DEGREES, ROTATE_SETTLE_MS, turned, type DeviceOrientation } from './PhysicalOrientation.js'
+import { PanelState } from './PanelState.js'
+import { PhysicalOrientation, ROTATE_SETTLE_MS, turned, type DeviceOrientation } from './PhysicalOrientation.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
 import { AppObserver } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
@@ -128,8 +128,9 @@ import { InAppReader } from './InAppReader.js'
 import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { TouchRecorder } from './TouchRecorder.js'
-import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
-import { TypePanels, panelFrame } from './TypePanels.js'
+import { DeviceFrames, noFrameYet, type SessionFrame } from './DeviceFrames.js'
+import { DeviceChromeLoader } from './DeviceChromeLoader.js'
+import { TypePanels } from './TypePanels.js'
 import { KEY_CODE_MAP } from './KeyCodeMap.js'
 
 /** Bound on `simctl list` during a reconnect attempt only; see `connectOnce`. */
@@ -243,14 +244,8 @@ interface DeviceState {
   // Current capture streamer (ScreenCaptureStreamer path only) — lets the relay
   // request an on-demand IDR for drop-to-keyframe recovery. null on the MjpegStreamer path.
   captureStreamer: ScreenCaptureStreamer | null
-  loadedChrome: ChromeData | null
-  /** The boot's first frame load has finished, whatever it returned — `resendChrome`'s gate. Not `loadedChrome`:
-   *  a model frame that failed to load left it null, and the lit panel's frame was then never sent. */
-  chromeSettled: boolean
-  /** The `streamRotation` the last `session:chrome` carried — a turn within one panel re-sends the same frame. */
-  sentRotation: ChromeData['streamRotation']
-  /** The `scaleBasis` the last `session:chrome` carried. */
-  sentBasis: number | undefined
+  /** The device frame its viewer has. */
+  frame: SessionFrame
   // tracks whether the software keyboard is currently visible so we can send ⌘K
   // in the correct direction. reset to false on any hardware key event because
   // iOS auto-hides the software keyboard whenever a hardware key is pressed.
@@ -270,7 +265,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly fps: number
   private readonly intervalMs: number | undefined
   private readonly reconnectDelays: number[]
-  private readonly chromeLoader: DeviceChromeLoader
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
   private ws: WebSocket | null = null
@@ -343,8 +337,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // Each multi-panel device's helper, panels and folds. Kept across a relay reconnect, unlike `deviceStates`.
   private readonly foldables: FoldableDevices
   private readonly physical: PhysicalOrientation
-  // A multi-panel device type's panels: each one's native turn, and the scale every panel is drawn at.
-  private readonly typePanels: TypePanels
   private readonly guestHelperNative: GuestHelperNative
   private readonly helperBootReadyMs: number
   private readonly touchReadyWaitMs: number
@@ -358,6 +350,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly installer: AppInstaller<DeviceState>
   private readonly launcher: AppLauncher
   private readonly builds: BuildInstaller
+  private readonly frames: DeviceFrames
   private readonly touches: TouchRecorder
   private readonly observation: AppObservation
   // Kept across a relay reconnect and a shutdown: see its comment.
@@ -504,10 +497,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.fps = options.fps ?? 30
     this.intervalMs = options.intervalMs
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
-    this.chromeLoader = options.chromeLoader ?? new DeviceChromeLoader(process.env.VITEST
+    const chromeLoader = options.chromeLoader ?? new DeviceChromeLoader(process.env.VITEST
       ? { run: () => Promise.reject(new Error('no chrome under vitest')) }
       : {})
-    this.typePanels = new TypePanels(this.simctl, this.chromeLoader)
+    const typePanels = new TypePanels(this.simctl, chromeLoader)
     this.foldables = new FoldableDevices({
       isMultiPanel: (deviceId) => this.offeredDevices.isMultiPanel(deviceId),
       typeOf: (deviceId) => this.offeredDevices.typeOf(deviceId),
@@ -517,12 +510,22 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         for (const state of this.deviceStates.values()) if (state.deviceId === deviceId) void this.sendPostures(state)
       },
       screens: (deviceId) => this.simctl.integratedScreens(deviceId),
-      typePanels: this.typePanels,
+      typePanels,
       panelState: options.panelState ?? new PanelState(),
       physical: this.physical,
       native: this.guestHelperNative,
     }, {
       foldSettleMs: options.foldSettleMs, pollMs: options.panelPollMs, idlePollMs: options.panelIdlePollMs, quietMs: options.panelQuietMs,
+    })
+    this.frames = new DeviceFrames({
+      chromeLoader,
+      typePanels,
+      devices: this.offeredDevices,
+      foldables: this.foldables,
+      physical: this.physical,
+      sessions: () => this.deviceStates.values(),
+      connected: () => this.ws?.readyState === WebSocket.OPEN,
+      send: (message) => this.sendMsg(message),
     })
     this.screen = new ScreenReads({
       simctl: this.simctl,
@@ -726,10 +729,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }, this.appLogsDeps),
         streamReader: null,
         captureStreamer: null,
-        loadedChrome: null,
-        chromeSettled: false,
-        sentRotation: undefined,
-        sentBasis: undefined,
+        frame: noFrameYet(),
         softKeyboardVisible: false,
         acceptH264: false,
         secureContext: false,
@@ -870,7 +870,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** Resolves `false` when a newer boot or a relay loss retired this one during the chrome load, in which case
    *  nothing was stored and the caller abandons the boot. A closed socket alone continues as it always did —
    *  the relay loss that follows makes the boot stale. */
-  private async sendChromeData(state: DeviceState, device: Device, isStale: () => boolean): Promise<boolean> {
+  private async presentDevice(state: DeviceState, device: Device, isStale: () => boolean): Promise<boolean> {
     // `readyState`, not presence: this runs mid-boot, and a socket that closed since the entry guard
     // takes the payload into a buffer nobody flushes while `device:ready` is dropped by `sendMsg`'s own
     // check — leaving the caller with neither the data nor an answer.
@@ -889,39 +889,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         osVersion: device.osVersion ?? '',
       },
     })
-    // Awaited where it used to block: a cold load is seconds of swift renders. A newer boot or a shutdown can
-    // land meanwhile, so the result is stored only if the boot is still current — otherwise a slow stale load
-    // would overwrite the chrome a faster newer boot already set, and the button path reads it.
-    // A multi-panel device shows its lit panel's frame; until the panels are known it gets the model's, and
-    // `applyLitPanel` replaces it once they are.
-    // A multi-panel device's scale comes with its first frame, from its type, so a viewer sizes it once.
-    const multiPanel = this.offeredDevices.isMultiPanel(device.id) && device.typeId
-    const [chrome, basis] = await Promise.all([
-      this.chromeLoader.load(device.typeId ?? device.name, this.chromePanel(device.id)),
-      multiPanel ? this.typePanels.scaleBasis(multiPanel) : undefined,
-    ])
-    if (isStale()) return false
-    const ws = this.ws
-    if (ws?.readyState !== WebSocket.OPEN) return true
-    state.loadedChrome = chrome
-    state.chromeSettled = true
-    if (!chrome) {
-      // The model's frame did not load; the lit panel's has its own and may.
-      if (this.offeredDevices.isMultiPanel(device.id)) void this.resendChrome(device.id)
-      return true
-    }
-    state.sentRotation = this.chromeRotation(device.id)
-    state.sentBasis = basis
-    this.sendOn(ws, {
-      type: 'session:chrome',
-      sessionId: state.sessionId,
-      payload: this.forViewer(chrome, state.sentRotation, state.sentBasis),
-    })
-    // A multi-panel device's panels can become known while the load above was running — the helper reads them
-    // in parallel with the boot — and the frame just sent may be the model's. Settled here, from whichever
-    // side finishes last: `resendChrome` replaces it only if the lit panel's frame differs.
-    if (this.offeredDevices.isMultiPanel(device.id)) void this.resendChrome(device.id)
-    return true
+    return this.frames.sendFirst(state, device, isStale)
   }
 
   /** `failures` counts the frameless runs before this one; only the restart in `pump` passes it, so a new
@@ -1293,23 +1261,23 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           if (runReset || !(await this.heldSingle(deviceId))) await this.standUp(deviceId)
         })
       }
-      // Another await — a multi-second one — and `sendChromeData` below starts a helper process. A
+      // Another await — a multi-second one — and `presentDevice` below starts a helper process. A
       // shutdown or a newer boot arriving in this gap would otherwise get a helper installed for the
       // device it is taking down — and one that revives itself, so the stale reference outlives the
       // boot that returns just below.
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      if (!(await this.sendChromeData(state, bootedDevice, boot.isStale))) { this.abandonBoot(state, boot, sessionId, requestId); return }
+      if (!(await this.presentDevice(state, bootedDevice, boot.isStale))) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // **A session with no frame cannot be told the turn**: no `session:chrome` goes out, and its viewer draws
       // the device upright, as one always started. So that device is stood up, the old guarantee for the one
       // viewer that still relies on it (review finding).
-      if (!this.offeredDevices.isMultiPanel(deviceId) && !state.loadedChrome && this.physical.last(deviceId) !== 'portrait') {
+      if (!this.offeredDevices.isMultiPanel(deviceId) && !state.frame.chrome && this.physical.last(deviceId) !== 'portrait') {
         await this.enqueueRotation(deviceId, async () => { await this.standUp(deviceId) })
       }
       // **A multi-panel device is usable only through its helper**, so the boot is not ready until the helper
       // is, and a runtime that refuses it fails the boot with the reason. The device is shut down only if this
       // boot brought it up: one that was already running (DeviceHub, another session) is left as it was found.
       //
-      // No helper at all is a socket that closed before `sendChromeData` built the channel: the boot carries on
+      // No helper at all is a socket that closed before `presentDevice` built the channel: the boot carries on
       // as a single-panel one does, and the relay loss that follows retires it — not a refusal to shut down for.
       const guest = this.offeredDevices.isMultiPanel(deviceId) ? this.foldables.helper(deviceId) : undefined
       if (guest) {
@@ -1346,7 +1314,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
 
       // **`device:ready` means a client can act on the device**, so a single-panel device's touch helper — started
-      // by `sendChromeData` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
+      // by `presentDevice` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
       // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
       const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : this.awaitTouchReady(state)
       const streamWs = await this.openStreamWs(state)
@@ -1637,42 +1605,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     })
   }
 
-  /**
-   * How far the viewer turns a multi-panel device (`ChromeData.streamRotation`): the way it is held, plus the
-   * lit panel's own native turn — the Duo's unfolded panel is drawn turned 270, so a device held upright
-   * shows it turned 90 (measured: portrait → rot90 … landscapeLeft → rot0). Undefined for a single-panel
-   * device, and until both the orientation and the lit panel have been read.
-   */
-  private chromeRotation(deviceId: string): ChromeData['streamRotation'] {
-    if (!this.offeredDevices.isMultiPanel(deviceId)) {
-      const single = this.physical.last(deviceId)
-      return single ? ORIENTATION_DEGREES[single] : undefined
-    }
-    const held = this.physical.last(deviceId)
-    const panel = this.foldables.litPanel(deviceId)
-    if (!held || !panel) return undefined
-    const typeId = this.offeredDevices.typeOf(deviceId)
-    const native = typeId ? this.typePanels.nativeOrientation(typeId, panel.deviceName) : 0
-    return ((ORIENTATION_DEGREES[held] + 360 - native) % 360) as Rotation
-  }
-
-  /** The cached frame with this send's turn and scale — never written into the loader's shared object. */
-  private forViewer(chrome: ChromeData, streamRotation: ChromeData['streamRotation'], scaleBasis?: number): ChromeData {
-    if (streamRotation === undefined && scaleBasis === undefined) return chrome
-    return {
-      ...chrome,
-      ...(streamRotation === undefined ? {} : { streamRotation }),
-      ...(scaleBasis === undefined ? {} : { scaleBasis }),
-    }
-  }
-
-  /** The lit panel's frame for `DeviceChromeLoader`, or undefined for a single-panel device or an unknown panel. */
-  private chromePanel(deviceId: string): ChromePanel | undefined {
-    if (!this.offeredDevices.isMultiPanel(deviceId)) return undefined
-    const panel = this.foldables.litPanel(deviceId)
-    return panel ? panelFrame(panel) : undefined
-  }
-
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
   private applyLitPanel(deviceId: string): void {
     const panel = this.foldables.litPanel(deviceId)
@@ -1680,32 +1612,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     for (const state of this.deviceStates.values()) {
       if (state.deviceId === deviceId) state.captureStreamer?.selectPanel({ width: panel.width, height: panel.height })
     }
-    void this.resendChrome(deviceId)
-  }
-
-  /**
-   * Load the lit panel's frame and send it as `session:chrome` to every session on this device whose frame
-   * it is not already. `session:chrome` is re-sendable by contract (protocol `InputPosture`), and the relay
-   * caches the last one for a re-joining viewer.
-   */
-  private async resendChrome(deviceId: string): Promise<void> {
-    const typeId = this.offeredDevices.typeOf(deviceId)
-    const panel = this.chromePanel(deviceId)
-    if (!typeId || !panel) return
-    const [chrome, basis] = await Promise.all([this.chromeLoader.load(typeId, panel), this.typePanels.scaleBasis(typeId)])
-    const ws = this.ws
-    if (!chrome || ws?.readyState !== WebSocket.OPEN) return
-    for (const state of this.deviceStates.values()) {
-      // Only a session whose boot has finished loading its first frame: one still loading gets the lit panel's
-      // frame from the tail of `sendChromeData`, and sending it here first would be overwritten by the model's.
-      const rotation = this.chromeRotation(deviceId)
-      if (state.deviceId !== deviceId || !state.chromeSettled) continue
-      if (state.loadedChrome === chrome && state.sentRotation === rotation && state.sentBasis === basis) continue
-      state.loadedChrome = chrome
-      state.sentRotation = rotation
-      state.sentBasis = basis
-      this.sendOn(ws, { type: 'session:chrome', sessionId: state.sessionId, payload: this.forViewer(chrome, rotation, basis) })
-    }
+    void this.frames.resend(deviceId)
   }
 
   /** The display UUID of the panel a multi-panel device is showing, or null if not known yet. */
@@ -1760,7 +1667,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           this.applyLitPanel(deviceId)
         } else {
           await this.turnSingle(deviceId, undefined, 'portrait')
-          this.resendTurn(deviceId)
+          this.frames.resendTurn(deviceId)
         }
         // Read back: both turns only log a turn that did not take (no helper, a refusal, no settle), and the report
         // would then call a device still on its side upright (pre-PR review of #1139).
@@ -1799,19 +1706,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!back) { this.physical.note(deviceId, want); return }
     if (back !== want && !(await this.physical.await(deviceId, (o) => o === want, ROTATE_SETTLE_MS))) {
       logger.warn(`rotate ${deviceId}: asked for ${want}, still ${this.physical.last(deviceId) ?? 'unread'} after ${ROTATE_SETTLE_MS}ms`)
-    }
-  }
-
-  /** Re-send the frame each session on this device already has, with the turn it is held at now. */
-  private resendTurn(deviceId: string): void {
-    const ws = this.ws
-    if (ws?.readyState !== WebSocket.OPEN) return
-    const rotation = this.chromeRotation(deviceId)
-    for (const state of this.deviceStates.values()) {
-      // Not to a session whose boot is still running: its frame is the last boot's, and that boot sends its own.
-      if (state.deviceId !== deviceId || !state.loadedChrome || state.boots.booting || state.sentRotation === rotation) continue
-      state.sentRotation = rotation
-      this.sendOn(ws, { type: 'session:chrome', sessionId: state.sessionId, payload: this.forViewer(state.loadedChrome, rotation, state.sentBasis) })
     }
   }
 
@@ -2101,7 +1995,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             return
           }
           await this.turnSingle(live.deviceId, payload?.direction, target)
-          this.resendTurn(live.deviceId)
+          this.frames.resendTurn(live.deviceId)
         })
         break
       }
@@ -2212,7 +2106,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           // (or on a phase-less legacy message) so a down+up pair doesn't fire it twice.
           if (phase !== 'down') outcome = wrote(btnHelper?.pressLegacyButton(0) ?? false)
         } else {
-          const btn = state.loadedChrome?.buttons.find((b) => b.name === chromeName)
+          const btn = state.frame.chrome?.buttons.find((b) => b.name === chromeName)
           if (btn && btn.usagePage > 0 && btn.usage > 0) {
             if (phase === 'down') outcome = wrote(btnHelper?.pressButtonDown(btn.usagePage, btn.usage) ?? false)
             else if (phase === 'up') outcome = wrote(btnHelper?.pressButtonUp(btn.usagePage, btn.usage) ?? false)

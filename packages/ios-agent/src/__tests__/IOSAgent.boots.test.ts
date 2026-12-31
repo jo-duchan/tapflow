@@ -20,7 +20,7 @@ import type { SimctlWrapper } from '../SimctlWrapper'
 import type { SimulatorNetwork } from '../SimulatorNetwork'
 
 type Session = { deviceId: string; sessionId: string }
-interface State { boots: SessionBoots; audio: SessionAudio; loadedChrome: unknown; sentRotation: unknown }
+interface State { boots: SessionBoots; audio: SessionAudio; frame: { rotation: unknown } }
 interface Internals {
   ws: unknown
   deviceStates: Map<string, State>
@@ -28,7 +28,7 @@ interface Internals {
   applyDevices(added: Session[], removed: Session[]): void
   handleRelayMessage(msg: Record<string, unknown>): void
   handleDeviceBoot(sessionId: string, deviceId: string, fullErase?: boolean): Promise<void>
-  resendTurn(deviceId: string): void
+  frames: { resendTurn(deviceId: string): void }
   handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void>
   captures: {
     change(udid: string, on: boolean, isStale: () => boolean, apply: () => unknown): unknown
@@ -145,12 +145,12 @@ describe('IOSAgent: work that waits on a device', () => {
 
   it('a turn is not sent to a session that is booting', () => {
     const s = setup()
-    Object.assign(s.state, { loadedChrome: { width: 1, height: 1 }, sentRotation: 90 })
+    Object.assign(s.state.frame, { chrome: { width: 1, height: 1 }, rotation: 90 })
     const boot = s.state.boots.begin()
-    s.internals.resendTurn('dev-1')
+    s.internals.frames.resendTurn('dev-1')
     expect(s.sent).toEqual([])
     boot.end()
-    s.internals.resendTurn('dev-1')
+    s.internals.frames.resendTurn('dev-1')
     expect(s.sent.map((m) => m.type)).toEqual(['session:chrome'])
   })
 

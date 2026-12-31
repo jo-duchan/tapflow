@@ -195,7 +195,7 @@ describe('SimctlWrapper', () => {
     // A step of `throw` is a failed reading, which is a different thing from a reading of a failure.
     //
     // `deviceTypeIdentifier` is in the fixture because it is the field a re-assembled return value
-    // loses most quietly: `sendChromeData` falls back to `chromeLoader.load(device.name)` when
+    // loses most quietly: `DeviceFrames.sendFirst` falls back to `chromeLoader.load(device.name)` when
     // `typeId` is missing, which is the name-based lookup this package's AGENTS.md marks ❌, and the
     // only symptom is that every boot loses its device chrome.
     function transitioningRunner(script: Array<string | 'throw'>): SimctlRunner {
