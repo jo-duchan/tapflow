@@ -3,18 +3,15 @@ import path from 'path'
 import { tmpdir } from 'os'
 import { WebSocket } from 'ws'
 import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
-import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, ServiceTier, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 
 const logger = createLogger('ios-agent')
 
-/** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
-const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // How long an install, a run reset or a boot's reset waits for a tree runner left from a capture to be replaced (#1297): a
 // new one answered in 10–21 s on iOS 27, and those requests' clients wait 120 s and more. A data clear's clients give it
 // 30 s in all, so it waits less and leaves the rest of the start to the steps after it.
@@ -45,9 +42,6 @@ import {
   type RelayLoss,
   type SleepBlocker,
   getMachineId,
-  resetApps,
-  runResetSteps,
-  RUN_RESET_BUDGET_MS,
   isLocalhostWss,
   DEFAULT_BACKPRESSURE_BYTES,
   writeEnvelopeHeader,
@@ -70,6 +64,7 @@ import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
+import { RunReset } from './RunReset.js'
 import { SimulatorKeyboards } from './SimulatorKeyboards.js'
 import { AppDataClear } from './AppDataClear.js'
 import { AppLauncher } from './AppLauncher.js'
@@ -290,6 +285,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly launcher: AppLauncher
   private readonly dataClear: AppDataClear
   private readonly keyboards: SimulatorKeyboards
+  private readonly runReset: RunReset
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
   private readonly rotation: DeviceRotation
@@ -506,6 +502,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       foldables: this.foldables,
       onFoldableTurned: (deviceId) => this.applyLitPanel(deviceId),
       onSingleTurned: (deviceId) => this.frames.resendTurn(deviceId),
+    })
+    this.runReset = new RunReset({
+      simctl: this.simctl,
+      network: this.network,
+      clipboard: this.clipboard,
+      captures: this.captures,
+      rotation: this.rotation,
+      session: (sessionId) => this.deviceStates.get(sessionId),
+      deviceFor: (sessionId) => this.deviceFor(sessionId),
+      replayPrep: this.replayPrep,
+      runnerWaitMs: this.runnerReplaceWaitMs.reinstall,
+      send: (message) => this.sendMsg(message),
     })
     this.screen = new ScreenReads({
       simctl: this.simctl,
@@ -1189,7 +1197,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // which then marks nothing (CodeRabbit, #1425): marked here, before this boot's reset reinstalls.
       if (!cold && !observed) this.captures.markEnded(deviceId)
       if (runReset && !cold) await this.captures.freshRunner(deviceId, boot.isStale, this.runnerReplaceWaitMs.reinstall)
-      const runResetReport = runReset ? await this.resetForRun(deviceId, runReset, boot.isStale) : undefined
+      const runResetReport = runReset ? await this.runReset.reset(deviceId, runReset, boot.isStale) : undefined
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // Arm the network injection while nothing is running on the device yet — dyld reads the
       // environment at process start, so anything launched before this is unhooked for its whole life.
@@ -1423,90 +1431,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         message: `The simulator did not shut down, and its stream has been stopped: ${message}`,
       })
     }
-  }
-
-  /**
-   * What `flow run` asks reset before a run, carried out on a booted device. Only the agent's report says it happened.
-   * It waits for the system services first: `Booted` shows before tccd and securityd serve, and not only on a boot this
-   * agent started — a device someone else just booted reads `booted` too. On a settled device the wait returns at once.
-   * The wait does not watch `isStale`; a shutdown meanwhile holds this boot's abandonment until its deadline.
-   *
-   * `held`: the same reset on a device a session already holds (`device:run-reset`, #1139), where the boot's own steps
-   * have not just run. Its apps are reinstalled in place, since no build install follows to drop what clearing leaves,
-   * and it puts the network back online and the device upright, which every boot and a run's boot do outside this.
-   */
-  private async resetForRun(
-    deviceId: string, request: RunResetRequest, isStale: () => boolean, held?: { sessionId: string; reinstall: string[] },
-  ): Promise<RunResetReport> {
-    // One budget for the wait and the steps: a device whose services never come up spends it waiting, and the steps
-    // that would have failed against it are reported failed instead of each running out its own timeout.
-    const deadline = Date.now() + RUN_RESET_BUDGET_MS
-    const stop = () => isStale() || Date.now() >= deadline
-    await this.simctl.waitForBootStatus(deviceId).catch((e: unknown) => logger.warn(`run reset: boot status unknown: ${firstLine(e)}`))
-    const steps: RunResetStep[] = []
-    if (request.uninstall.length > 0) {
-      steps.push({ item: 'app-uninstall', run: () => resetApps(request.uninstall, (id) => this.simctl.uninstallAppForReset(deviceId, id), stop) })
-    }
-    if (request.clear.length > 0) {
-      steps.push({ item: 'app-files', run: () => resetApps(request.clear, (id) => this.simctl.clearAppDataIfInstalled(deviceId, id), stop) })
-    }
-    if (held && held.reinstall.length > 0) {
-      steps.push({ item: 'app-reinstall', run: () => resetApps(held.reinstall, (id) => this.simctl.reinstallAppInPlace(deviceId, id), stop) })
-    }
-    steps.push(
-      { item: 'keychain', run: () => this.simctl.resetKeychain(deviceId) },
-      { item: 'privacy-services', run: () => this.simctl.resetPrivacy(deviceId) },
-      // Through the clipboard queue: a clipboard read in flight parks a sentinel on this pasteboard.
-      { item: 'pasteboard', run: () => this.clearPasteboardQueued(deviceId, stop) },
-      { item: 'location', run: () => this.simctl.clearLocation(deviceId) },
-    )
-    if (held) {
-      steps.push(
-        {
-          item: 'network',
-          run: async () => {
-            // Only a device taken offline is touched: going online runs the filter's host, which a Mac without it
-            // answers `filter-unavailable`, and an online device has nothing to undo. Told to the session unasked,
-            // as a boot's re-arm is: the viewer's toggle shows offline until it hears.
-            if (!this.network.state(deviceId).offline) return
-            const payload = await this.network.setOffline(deviceId, false)
-            this.sendMsg({ type: 'network:state', sessionId: held.sessionId, payload })
-            if (payload.offline) throw new PlatformError(`the device stayed offline${'reason' in payload ? `: ${payload.reason}` : ''}`)
-          },
-        },
-        { item: 'orientation', run: () => this.rotation.standUpHeld(deviceId, isStale) },
-      )
-    }
-    const report = await runResetSteps(steps, isStale, (item, e) => logger.warn(`run reset: ${item} failed: ${firstLine(e)}`), deadline)
-    // The keyboard in its first language, so a run types where Flow Capture's replay does (#1135). Before the ready, since
-    // an app launched first keeps the language it started with (measured). Not a reported item: the request does not
-    // name it, and a run's text goes in by paste, which no language changes.
-    // Bounded by what is left of the reset's budget, as the steps above are: a hung `defaults` would hold the ready.
-    if (!stop()) {
-      await this.simctl.resetKeyboardLanguage(deviceId, Math.max(1, deadline - Date.now()))
-        .catch((e: unknown) => logger.warn(`run reset: keyboard failed: ${firstLine(e)}`))
-    }
-    return report
-  }
-
-  /**
-   * The pasteboard step of a run reset. The queue can be held by a clipboard operation already running, so the wait for
-   * it is bounded too; a clear that reaches the front after the step gave up does nothing, because by then the run may
-   * have put something of its own there.
-   */
-  private clearPasteboardQueued(deviceId: string, stop: () => boolean): Promise<void> {
-    let abandoned = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const queued = this.clipboard.exclusive(deviceId, async () => {
-      if (abandoned || stop()) throw new PlatformError('the clipboard was busy for the whole reset')
-      // Its tries while the pasteboard service starts stop too, once the step has given up.
-      await this.simctl.setPasteboard(deviceId, '', () => !abandoned && !stop())
-    })
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { abandoned = true; reject(new PlatformError('pasteboard clear timed out')) }, RUN_RESET_PASTEBOARD_TIMEOUT_MS)
-    })
-    queued.catch(() => {})
-    return Promise.race([queued, late]).finally(() => clearTimeout(timer))
   }
 
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
@@ -1815,7 +1739,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (requestId === null) break
         const sessionId = msg.sessionId
         const apps = (msg.payload as { apps?: unknown } | undefined)?.apps
-        void this.runResetHeld(sessionId, Array.isArray(apps) ? apps.filter((a): a is string => typeof a === 'string') : [])
+        void this.runReset.resetHeld(sessionId, Array.isArray(apps) ? apps.filter((a): a is string => typeof a === 'string') : [])
           .then((body) => {
             this.sendMsg({ ...body, sessionId, requestId })
             // A run reset reinstalls in place, which moves the app's container.
@@ -1851,34 +1775,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.screen.answerTree(this.deviceStates.get(msg.sessionId), msg as unknown as UiTreeRequest)
         break
     }
-  }
-
-  /**
-   * `device:run-reset` (#1139): `resetForRun` on the device the session holds. Stale is the boot's own test — a shutdown or
-   * a newer boot since it began, or the session's device state was replaced — and a stale reset is an error, never a
-   * `-done` with what happened to run before it: the dialog would take a partial report for a reset device.
-   */
-  private async runResetHeld(sessionId: string, apps: string[]): Promise<DeviceRunResetReplyBody> {
-    const state = this.deviceStates.get(sessionId)
-    const deviceId = state ? await this.deviceFor(sessionId) : undefined
-    if (!state || deviceId === undefined) return { type: 'device:run-reset-error', message: 'No booted device' }
-    // A boot of its own runs its own reset and install; one held reset racing them could remove the app it installs.
-    if (state.boots.booting) return { type: 'device:run-reset-error', message: 'The device is still booting' }
-    const restarted = state.boots.staleAfterRestart()
-    const isStale = () => restarted() || this.deviceStates.get(sessionId) !== state
-    // Inside the replay queue, not before it: a keyboard set for a later replay must not get ahead of this reset.
-    return this.replayPrep(deviceId, async (): Promise<DeviceRunResetReplyBody> => {
-      if (!(await this.captures.freshRunner(deviceId, isStale, this.runnerReplaceWaitMs.reinstall))) {
-        return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
-      }
-      try {
-        const report = await this.resetForRun(deviceId, { uninstall: [], clear: [] }, isStale, { sessionId, reinstall: apps })
-        if (isStale()) return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
-        return { type: 'device:run-reset-done', report }
-      } catch (e) {
-        return { type: 'device:run-reset-error', message: firstLine(e) }
-      }
-    })
   }
 
   // DeviceAgent interface — delegate to SimctlWrapper

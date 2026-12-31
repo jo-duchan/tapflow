@@ -176,7 +176,7 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
     const steps = [
       command,
       valueOf({ file: 'packages/android-agent/src/AndroidAgent.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
-      valueOf({ file: 'packages/ios-agent/src/IOSAgent.ts', pattern: /RUN_RESET_PASTEBOARD_TIMEOUT_MS = ([\d_]+)/ }),
+      valueOf({ file: 'packages/ios-agent/src/RunReset.ts', pattern: /RUN_RESET_PASTEBOARD_TIMEOUT_MS = ([\d_]+)/ }),
     ]
     for (const v of [budget, install, ...steps]) expect(v).toBeGreaterThan(0)
     // The reinstall is iOS's alone, and the network step Android's, so each platform has a longest case of its own.
