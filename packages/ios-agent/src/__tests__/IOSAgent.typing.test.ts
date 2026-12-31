@@ -12,12 +12,12 @@ import type { SimctlWrapper } from '../SimctlWrapper'
 // `IOSAgent.test.ts`; this is the input channel, the soft keyboard, the waits and what one type leaves for the next.
 
 interface Channel { sendKey: (usage: number, modifiers?: number) => boolean }
-interface State { sessionId: string; deviceId: string; touchHelper: Channel | null; softKeyboardVisible: boolean }
+interface Input { deviceId: string; touchHelper: Channel | null; softKeyboardVisible: boolean; ensure(): void }
+interface State { sessionId: string; deviceId: string; input: Input }
 interface Internals {
   deviceStates: Map<string, State>
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
-  ensureTouchHelper(state: State): void
   app: AppUnderTest
   inApp: { insertArmed: Set<string>; markLaunched: InAppReader['markLaunched'] }
 }
@@ -56,7 +56,7 @@ function setup() {
   const sent: AgentControlOutbound[] = []
   internals.sendMsg = (msg) => { sent.push(msg) }
   const channel = { sendKey: vi.fn((usage: number) => { log.push(`key ${usage}`); return true }) }
-  const state: State = { sessionId: 's1', deviceId: 'dev-1', touchHelper: channel, softKeyboardVisible: false }
+  const state: State = { sessionId: 's1', deviceId: 'dev-1', input: { deviceId: 'dev-1', touchHelper: channel, softKeyboardVisible: false, ensure: () => {} } }
   internals.deviceStates.set('s1', state)
   return {
     clock, log, box, simctl, observer, internals, sent, channel, state,
@@ -82,8 +82,7 @@ describe('IOSAgent typing', () => {
 
   it('answers for a device whose input channel does not start, touching nothing', async () => {
     const s = setup()
-    s.state.touchHelper = null
-    s.internals.ensureTouchHelper = () => {}
+    s.state.input.touchHelper = null
     expect(await s.type()).toEqual({ type: 'input:type-error', sessionId: 's1', requestId: 'r0', message: 'No booted device' })
     expect(s.simctl.getPasteboard).not.toHaveBeenCalled()
     expect(s.log).toEqual([])
@@ -91,8 +90,8 @@ describe('IOSAgent typing', () => {
 
   it('starts the input channel a reconnect left the device without', async () => {
     const s = setup()
-    s.state.touchHelper = null
-    s.internals.ensureTouchHelper = (state) => { state.touchHelper ??= s.channel }
+    s.state.input.touchHelper = null
+    s.state.input.ensure = () => { s.state.input.touchHelper ??= s.channel }
     expect((await s.type()).type).toBe('input:type-done')
     expect(s.channel.sendKey).toHaveBeenCalledExactlyOnceWith(V, 0x08)
   })
@@ -139,7 +138,7 @@ describe('IOSAgent typing', () => {
   ])('hides the soft keyboard once, before the key of %s, and goes on when hiding fails', async (_name, inserts, usage) => {
     const s = setup()
     if (inserts) { s.launch(); s.observer.read.mockResolvedValue(field('', true)) }
-    s.state.softKeyboardVisible = true
+    s.state.input.softKeyboardVisible = true
     s.simctl.hideSoftwareKeyboard.mockImplementation(async () => { s.log.push('hide'); throw new PlatformError('hide failed') })
     expect((await s.type()).type).toBe('input:type-done')
     expect((await s.type()).type).toBe('input:type-done')

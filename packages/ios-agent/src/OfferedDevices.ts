@@ -24,7 +24,7 @@ export interface OfferedDevicesDeps {
  */
 export class OfferedDevices {
   // **A multi-panel device (iPhone Duo) is known per device id, from the connect, not from a boot.** A
-  // reconnect re-seeds sessions with no `device:boot`, and `ensureTouchHelper` then builds the channel with
+  // reconnect re-seeds sessions with no `device:boot`, and `SessionInput.ensure` then builds the channel with
   // nothing else to go on — so the answer must already be here, or an agent restart would hand the Duo an
   // Indigo channel that answers success and lands nowhere.
   private multiPanel = new Set<string>()

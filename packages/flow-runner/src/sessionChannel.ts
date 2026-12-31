@@ -987,7 +987,7 @@ export abstract class SessionChannel {
    * makes that decision possible at all; today it is not even visible.
    *
    * **Silence fails the step, but it is never reported as a drop.** A draft said silence "means an agent older
-   * than the ack contract"; that is false and the repo already records why. `IOSAgent.ackInput` awaits an
+   * than the ack contract"; that is false and the repo already records why. `SessionInput.ackInput` awaits an
    * `isBooted` verify — an untimed `simctl list` — on the first input after a boot or reconnect, on the same
    * Mac the relay gates at 80% CPU, so **an ack past this window can belong to an input that did land.**
    * `mcp-server` answers that with "could not confirm" and never with "dropped" (#457), and the reasoning

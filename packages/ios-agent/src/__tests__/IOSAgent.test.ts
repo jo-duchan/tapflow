@@ -1585,9 +1585,9 @@ describe('IOSAgent', () => {
     it('asks the app about the switch under a tap before lifting it, and not under a drag', async () => {
       const wait = vi.spyOn(AppObserver.prototype, 'awaitSwitch').mockResolvedValue('held')
       const { agent, browser, internals } = await bootedAgent(mockSimctl(true), true, { touchClock: () => 5_000 })
-      const state = [...(agent as unknown as { deviceStates: Map<string, { touchHelper: object }> }).deviceStates.values()][0]!
+      const state = [...(agent as unknown as { deviceStates: Map<string, { input: { touchHelper: object } }> }).deviceStates.values()][0]!
       const holds: Array<((stillDown: () => boolean) => Promise<unknown>) | undefined> = []
-      state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: (hold?: (stillDown: () => boolean) => Promise<unknown>) => { holds.push(hold); return Promise.resolve(true) } } }) as object
+      state.input.touchHelper = Object.create(state.input.touchHelper, { touchEndAfterMinContact: { value: (hold?: (stillDown: () => boolean) => Promise<unknown>) => { holds.push(hold); return Promise.resolve(true) } } }) as object
       const touch = (type: string, requestId?: string) => internals.handleRelayMessage({ type: `input:touch:${type}`, sessionId: agent.sessionId!, requestId, payload: { x: 0.4, y: 0.5 } } as never)
       internals.app.lastBundleIds.set('dev-1', 'com.app')
       touch('start'); touch('end', 'tap')
@@ -1607,9 +1607,9 @@ describe('IOSAgent', () => {
     it('says a recorded touch went up when its lift was written, not when the client asked for it', async () => {
       let clock = 1_000
       const { agent, browser, internals } = await bootedAgent(mockSimctl(true), true, { touchClock: () => clock })
-      const state = [...(agent as unknown as { deviceStates: Map<string, { touchHelper: object }> }).deviceStates.values()][0]!
+      const state = [...(agent as unknown as { deviceStates: Map<string, { input: { touchHelper: object } }> }).deviceStates.values()][0]!
       let lifted!: (sent: boolean) => void
-      state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: () => new Promise<boolean>((r) => { lifted = r }) } }) as object
+      state.input.touchHelper = Object.create(state.input.touchHelper, { touchEndAfterMinContact: { value: () => new Promise<boolean>((r) => { lifted = r }) } }) as object
       const watch = { starts: [] as Array<{ down: number; up?: number }> }
       internals.touches.watches.set('dev-1', watch)
       vi.spyOn(TouchRecorder.prototype, 'record').mockReturnValue()
@@ -4587,9 +4587,24 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // As after a relay reconnect: this agent has not booted the device, and simctl says it runs.
+    it('delivers an input to a running device it did not boot', async () => {
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
+      await waitForOpen(browser)
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
+      await waitForType(browser, 'session:joined')
+      const done = waitForType(browser, 'input:done')
+      browser.send(JSON.stringify({ type: 'input:key', requestId: 'rq-in7', sessionId: agent.sessionId, payload: { code: 'KeyA' } }))
+      expect((await done).requestId).toBe('rq-in7')
+      agent.disconnect()
+      browser.close()
+    })
+
     // A terminal input naming a session this agent holds no state for. Nothing used to answer it —
     // `if (!state) break` — so the caller waited out its own timeout, which its fallback then
-    // reported as success. Reachability is genuinely disputed (see `ackNoSession`'s comment), which
+    // reported as success. Reachability is genuinely disputed (see `noSessionAnswer`'s comment), which
     // is why the state is manufactured here rather than driven through a relay sequence: the only
     // shape that produces it needs the relay to hold two sessions for one device, and this suite
     // cannot stand that up. What the test pins is the answer, not the route to it.
@@ -4640,7 +4655,7 @@ describe('IOSAgent', () => {
           expect(acks).toHaveLength(1)
           expect(acks[0]!.sessionId).toBe(sessionId)
           expect(acks[0]!.reason).toBe('channel-unavailable')
-          // `ackNoSession` is the one reply path with no `state` to hang anything on, so the correlator has
+          // `noSessionAnswer` is the one reply path with no `state` to hang anything on, so the correlator has
           // to arrive as an argument. A literal there survived the whole suite in the mutation round.
           expect(acks[0]!.requestId).toBe('rq-gone')
 
@@ -4666,7 +4681,7 @@ describe('IOSAgent', () => {
   })
 
   // #482: the helper process dies, the session keeps streaming, and every input is dropped.
-  // The agent used to ack on `state.touchHelper !== null` — the wrapper object, which is still
+  // The agent used to ack on `touchHelper !== null` — the wrapper object, which is still
   // there — so the caller was told each dropped input had been delivered.
   describe('input acks when the helper process has died (#482)', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
@@ -4941,7 +4956,7 @@ describe('IOSAgent', () => {
 
     it('stops a helper that input created while a boot was still in flight', async () => {
       // handleDeviceBoot clears the helper up front and then awaits simctl. An input arriving
-      // inside that window builds a fresh one through ensureTouchHelper, and presentDevice
+      // inside that window builds a fresh one through SessionInput.ensure, and presentDevice
       // later replaces it. That used to leak one child process; now the orphan revives itself
       // for the life of the agent with nothing left holding a reference to stop it.
       const simctl = mockSimctl(false)

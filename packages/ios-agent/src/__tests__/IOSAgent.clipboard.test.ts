@@ -12,18 +12,23 @@ interface MockTouchHelper {
   sendKey: ReturnType<typeof vi.fn<(usage: number, modifiers?: number) => boolean>>
 }
 
-interface TestDeviceState {
-  sessionId: string
+interface TestInput {
   deviceId: string
   touchHelper: MockTouchHelper | null
   softKeyboardVisible: boolean
+  ensure(): void
+}
+
+interface TestDeviceState {
+  sessionId: string
+  deviceId: string
+  input: TestInput
 }
 
 interface AgentInternals {
   deviceStates: Map<string, TestDeviceState>
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
-  ensureTouchHelper(state: TestDeviceState): void
 }
 
 function makeHarness(opts: { initialPasteboard?: string; touchHelper?: MockTouchHelper | null; softKeyboardVisible?: boolean } = {}) {
@@ -51,8 +56,7 @@ function makeHarness(opts: { initialPasteboard?: string; touchHelper?: MockTouch
   const state: TestDeviceState = {
     sessionId: 's1',
     deviceId: 'dev-1',
-    touchHelper,
-    softKeyboardVisible: opts.softKeyboardVisible ?? false,
+    input: { deviceId: 'dev-1', touchHelper, softKeyboardVisible: opts.softKeyboardVisible ?? false, ensure: () => {} },
   }
   internals.deviceStates.set('s1', state)
 
@@ -199,8 +203,7 @@ describe('IOSAgent clipboard fallback in queue (#421)', () => {
     h.internals.deviceStates.set('s2', {
       sessionId: 's2',
       deviceId: 'dev-1',
-      touchHelper: h.touchHelper,
-      softKeyboardVisible: false,
+      input: { deviceId: 'dev-1', touchHelper: h.touchHelper, softKeyboardVisible: false, ensure: () => {} },
     })
     h.dispatch({ type: 'clipboard:read', sessionId: 's2', requestId: 'op2', payload: { press: 'copy' } })
     await vi.advanceTimersByTimeAsync(100)
@@ -259,7 +262,6 @@ describe('IOSAgent clipboard fallback in queue (#421)', () => {
 
   it('reports errors without sentinelParked when no device or no input channel exists, and on write errors', async () => {
     const h = makeHarness({ touchHelper: null })
-    h.internals.ensureTouchHelper = () => {}
 
     h.dispatch({ type: 'clipboard:read', sessionId: 'missing', requestId: 'no-dev', payload: { press: 'copy' } })
     h.dispatch({ type: 'clipboard:read', sessionId: 's1', requestId: 'no-ch', payload: { press: 'copy' } })
@@ -290,7 +292,7 @@ describe('IOSAgent clipboard requests', () => {
     const channel: MockTouchHelper = {
       sendKey: vi.fn((usage: number) => { if (usage === 0x06) h.writePasteboard('COPIED'); return true }),
     }
-    if (opts.touchHelper === undefined) h.state.touchHelper = channel
+    if (opts.touchHelper === undefined) h.state.input.touchHelper = channel
     return { ...h, channel }
   }
 
@@ -309,7 +311,7 @@ describe('IOSAgent clipboard requests', () => {
     ['paste', paste, 'clipboard:write-done', 0x19],
   ])('starts the input channel a reconnect left the device without: %s', async (_name, request, answer, usage) => {
     const h = copying({ touchHelper: null })
-    h.internals.ensureTouchHelper = (state) => { state.touchHelper ??= h.channel }
+    h.state.input.ensure = () => { h.state.input.touchHelper ??= h.channel }
     h.dispatch(request)
     await settled(h)
     expect(h.sent[0]!.type).toBe(answer)
@@ -318,7 +320,6 @@ describe('IOSAgent clipboard requests', () => {
 
   it('does not hide the soft keyboard for a paste it has no channel to press', async () => {
     const h = makeHarness({ touchHelper: null, softKeyboardVisible: true })
-    h.internals.ensureTouchHelper = () => {}
     h.dispatch(paste)
     await settled(h)
     expect(h.errors()[0]!.message).toBe('Cannot press paste — no input channel to the device')

@@ -6,14 +6,10 @@ import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, Netw
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
+  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
-// Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
-// vocabulary uses underscores. Names not listed (incl. the raw chrome names the dashboard sends) pass through. In
-// protocol so flow-runner refuses, before a run, exactly the names this handler would answer with a no-op.
-import { IOS_BUTTON_ALIASES } from '@tapflowio/protocol/buttons'
 
 const logger = createLogger('ios-agent')
 
@@ -36,31 +32,6 @@ const CLEAR_PREP_BUDGET_MS = 25_000
 // protocol documents. Added last, after the handler and the boot-time arming, because the string on
 // its own is what puts a control on screen.
 const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'launch-restart', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
-
-// Human prose for each reason. Not in `@tapflowio/protocol`: that package's main entry must stay
-// runtime-free so it erases under `import type` and never reaches the dashboard bundle — a lookup
-// table is a runtime value. The `reason` on the wire is the machine-readable half; this is only what
-// a human reads, and each agent owns its own wording.
-const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
-  'not-booted': 'device not booted',
-  'channel-unavailable': 'input channel not ready',
-  'channel-starting': 'the input channel is still starting — retry in a moment',
-  'dispatch-failed': 'the device rejected the input',
-  unsupported: 'this input is not supported on the active connection to the device',
-  malformed: 'this input does not fit what the device is doing',
-  'no-gesture': 'no gesture is in progress to complete — start a new one',
-  // The relay is the only producer of this one — an agent has no way to know which socket asked. Present
-  // because the map is exhaustive, which is what makes a new reason a decision rather than an omission.
-  'not-session-owner': 'this input was addressed to a session the sender does not hold',
-  // Sent only on `input:type-error`, whose wording is the paste's own (`TextTyper`); here for exhaustiveness.
-  unconfirmed: 'the input was sent and could not be confirmed; it may still land',
-  // Android's (#1126): iOS presses every key on the shared list, with any modifiers. Here for exhaustiveness.
-  'device-lacks': 'this device cannot press that key or combination',
-  // Sent only on `input:type-error`, whose wording is `TextTyper`'s; here for exhaustiveness.
-  'field-refused': 'the focused field refuses this input; nothing was sent',
-  // Sent only on `input:type-error`, whose wording is `TextTyper`'s; here for exhaustiveness.
-  'input-rejected': 'the app refused this input; nothing was typed',
-}
 
 import {
   createResourceSampler,
@@ -108,10 +79,7 @@ import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { SessionAudio } from './SessionAudio.js'
 import { MjpegStreamer } from './MjpegStreamer.js'
-import { TouchHelper } from './TouchHelper.js'
 import { TextTyper } from './TextTyper.js'
-import type { InputChannel, LiftHold } from './InputChannel.js'
-import { FoldableInput } from './FoldableInput.js'
 import { FoldableDevices } from './FoldableDevices.js'
 import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
 import { PanelState } from './PanelState.js'
@@ -129,11 +97,11 @@ import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { TouchRecorder } from './TouchRecorder.js'
 import { DeviceFrames, noFrameYet, type SessionFrame } from './DeviceFrames.js'
+import { noSessionAnswer, openInputChannel, SessionInput, TOUCH_READY_WAIT_MS, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { FoldPostures } from './FoldPostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { DeviceChromeLoader } from './DeviceChromeLoader.js'
 import { TypePanels } from './TypePanels.js'
-import { KEY_CODE_MAP } from './KeyCodeMap.js'
 
 /** Bound on `simctl list` during a reconnect attempt only; see `connectOnce`. */
 const RECONNECT_LIST_TIMEOUT_MS = 10_000
@@ -220,20 +188,10 @@ export interface IOSAgentOptions {
 // relaunched on a rolling budget for ever, which is right for a session already on the device and wrong for a
 // boot, which would otherwise never answer. Four of the helper's own 15 s start-up deadlines.
 const HELPER_BOOT_READY_MS = 60_000
-// How long a boot holds `device:ready` for a single-panel device's touch helper (#1114). The helper is replaced on every
-// boot and drops what it is sent until it says it is ready — 180–250ms when measured, at a boot and after a death — so a
-// client that acts on `ready` at once was refused its first input. The same as `TouchHelper`'s own start-up deadline:
-// a helper not ready by then is being replaced, and `ready` goes out anyway, leaving the input refused with
-// `channel-starting` as before rather than a device with a picture and no boot answer.
-const TOUCH_READY_WAIT_MS = 5_000
 
 interface DeviceState {
   sessionId: string
   deviceId: string
-  /** The device's input channel — `TouchHelper` or `FoldableInput`, chosen in `createInputChannel` only. */
-  touchHelper: InputChannel | null
-  /** When the finger now down, or last down, went down, while it has not moved. */
-  stillSince: number | null
   boots: SessionBoots
   streamWs: WebSocket | null
   appLogs: SessionAppLogs
@@ -243,10 +201,7 @@ interface DeviceState {
   captureStreamer: ScreenCaptureStreamer | null
   /** The device frame its viewer has. */
   frame: SessionFrame
-  // tracks whether the software keyboard is currently visible so we can send ⌘K
-  // in the correct direction. reset to false on any hardware key event because
-  // iOS auto-hides the software keyboard whenever a hardware key is pressed.
-  softKeyboardVisible: boolean
+  input: SessionInput
   // Browser-reported H.264 decode capability from device:boot. false (default) =
   // stream JPEG. Persisted so a stream reconnect re-picks the same codec.
   acceptH264: boolean
@@ -328,7 +283,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly physical: PhysicalOrientation
   private readonly guestHelperNative: GuestHelperNative
   private readonly helperBootReadyMs: number
-  private readonly touchReadyWaitMs: number
+  private readonly inputDeps: SessionInputDeps
   private readonly uiTreeReader = new XCUITreeReader()
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
@@ -384,7 +339,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
     this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
     this.helperBootReadyMs = options.helperBootReadyMs ?? HELPER_BOOT_READY_MS
-    this.touchReadyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
+    const readyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
     // Never the host's real store under vitest, for the reason given for `network` just below.
     this.tiers = new DeviceTiers(options.lean ?? false, options.leanStore
       ?? new LeanStore(process.env.VITEST ? path.join(tmpdir(), 'tapflow-no-lean-store') : undefined, MANAGED_LABELS))
@@ -413,12 +368,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       process.env.VITEST ? { root: path.join(tmpdir(), 'tapflow-test-observe') } : {},
     )
     this.inApp = new InAppReader(this.appObserver)
-    this.clipboard = new DeviceClipboard<DeviceState>({
+    this.clipboard = new DeviceClipboard<SessionInput>({
       simctl: this.simctl,
       send: (reply) => this.sendMsg(reply),
-      ensureInput: (state) => this.ensureTouchHelper(state),
+      ensureInput: (input) => input.ensure(),
     })
-    this.typer = new TextTyper<DeviceState>({
+    this.typer = new TextTyper<SessionInput>({
       simctl: this.simctl,
       clipboard: this.clipboard,
       app: this.app,
@@ -426,7 +381,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       readApp: (deviceId) => this.screen.readApp(deviceId),
       launchedPid: (deviceId, bundleId) => this.inApp.launchedPid(deviceId, bundleId),
       send: (reply) => this.sendMsg(reply),
-      ensureInput: (state) => this.ensureTouchHelper(state),
+      ensureInput: (input) => input.ensure(),
     }, options.pasteTiming ?? { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) })
     this.runnerReplaceWaitMs = options.runnerReplaceWaitMs ?? { reinstall: REINSTALL_RUNNER_WAIT_MS, clear: CLEAR_RUNNER_WAIT_MS }
     this.touchClock = options.touchClock ?? Date.now
@@ -523,6 +478,17 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       sessions: () => this.deviceStates.values(),
       send: (message) => this.sendMsg(message),
     })
+    this.inputDeps = {
+      simctl: this.simctl,
+      app: this.app,
+      appObserver: this.appObserver,
+      touches: this.touches,
+      openChannel: (deviceId) => openInputChannel(deviceId, { devices: this.offeredDevices, foldables: this.foldables }),
+      isBooted: (deviceId) => this.isBooted(deviceId),
+      clock: this.touchClock,
+      readyWaitMs,
+      send: (message) => this.sendMsg(message),
+    }
     this.rotation = new DeviceRotation({
       simctl: this.simctl,
       physical: this.physical,
@@ -721,11 +687,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   ): void {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
       const boots = new SessionBoots()
+      const frame = noFrameYet()
       const state: DeviceState = {
         sessionId,
         deviceId,
-        touchHelper: null,
-        stillSince: null,
         boots,
         streamWs: null,
         appLogs: new SessionAppLogs({
@@ -733,8 +698,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }, this.appLogsDeps),
         streamReader: null,
         captureStreamer: null,
-        frame: noFrameYet(),
-        softKeyboardVisible: false,
+        frame,
+        input: new SessionInput({ sessionId, deviceId, boots, frame }, this.inputDeps),
         acceptH264: false,
         secureContext: false,
         external: false,
@@ -743,7 +708,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.deviceStates.set(sessionId, state)
     })
   }
-
 
   disconnect(): void {
     this.relayFeatures = []
@@ -864,8 +828,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamReader = null
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
     state.audio.stop()
-    state.touchHelper?.stop()
-    state.touchHelper = null
+    state.input.stop()
     state.boots.booted = false
     state.streamWs?.close()
     state.streamWs = null
@@ -879,12 +842,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // takes the payload into a buffer nobody flushes while `device:ready` is dropped by `sendMsg`'s own
     // check — leaving the caller with neither the data nor an answer.
     if (this.ws?.readyState !== WebSocket.OPEN) return true
-    // Stop the outgoing helper before dropping the reference. This used to leak a child process;
-    // now that a helper revives itself on death, an orphan would also keep respawning with
-    // nobody left holding a reference to stop it.
-    state.touchHelper?.stop()
-    state.touchHelper = this.createInputChannel(device.id)
-    state.touchHelper.start()
+    state.input.restart()
     this.sendOn(this.ws, {
       type: 'session:deviceInfo',
       sessionId: state.sessionId,
@@ -1098,8 +1056,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // A boot of a device that is already running starts its own capture below. Without stopping the
       // last one here, every re-boot orphaned an audiotap-helper and left its poll running.
       state.audio.stop()
-      state.touchHelper?.stop()
-      state.touchHelper = null
+      state.input.stop()
       state.boots.booted = false
       state.streamWs?.close()
       state.streamWs = null
@@ -1124,7 +1081,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // shown, the first press of the keyboard button asked to hide it, and nothing happened. A new simulator comes up
       // with it shown until then, and there the first press changes nothing either way (measured with both). A device
       // still up is taken down below, and forgotten there once it is: a shutdown that fails leaves the keyboard shown.
-      if (target.status !== 'booted') state.softKeyboardVisible = false
+      if (target.status !== 'booted') state.input.softKeyboardVisible = false
 
       if (fullErase) {
         // `simctl erase` only accepts a shut-down device, and a device is often already running —
@@ -1146,7 +1103,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.app.forget(deviceId)
         this.uiTreeReader.stopIfDevice(deviceId)
         if (target.status !== 'shutdown') await this.simctl.shutdown(deviceId)
-        state.softKeyboardVisible = false // before the stale check: a newer boot may find the device up already
+        state.input.softKeyboardVisible = false // before the stale check: a newer boot may find the device up already
         // The shutdown is an await, so a newer boot for this device may have overtaken us while it
         // ran. Without this check the superseded boot goes on to erase a device the tester has
         // since re-picked with the toggle off — the exact wipe-with-no-click this issue is about.
@@ -1190,7 +1147,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           this.app.forget(deviceId)
           this.uiTreeReader.stopIfDevice(deviceId)
           await this.simctl.shutdown(deviceId)
-          state.softKeyboardVisible = false
+          state.input.softKeyboardVisible = false
           if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
           this.tiers.prepare(target, serviceTier)
         } else if (target.status === 'shutdown') {
@@ -1314,7 +1271,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // **`device:ready` means a client can act on the device**, so a single-panel device's touch helper — started
       // by `presentDevice` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
       // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
-      const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : this.awaitTouchReady(state)
+      const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : state.input.awaitReady()
       const streamWs = await this.openStreamWs(state)
       await touchReady
       if (boot.isStale()) {
@@ -1379,21 +1336,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  /**
-   * What a tap's lift waits for past its minimum contact: the app having the touch, and taking hold of the switch under
-   * it. Not for a finger that moved, whose lift must follow its last move at once (a fling's speed).
-   */
-  private switchHold(state: DeviceState): LiftHold | undefined {
-    const down = state.stillSince
-    const bundle = this.app.current(state.deviceId)
-    if (down == null || !bundle) return undefined
-    return async (stillDown) => {
-      if (await this.appObserver.awaitSwitch(state.deviceId, bundle, down, stillDown) === 'expired') {
-        logger.warn(`${bundle} did not take hold of the switch a tap is on; lifted anyway, so it may not have changed`)
-      }
-    }
-  }
-
   private async handleDeviceShutdown(sessionId: string, deviceId: string, requestId?: string): Promise<void> {
     const state = this.deviceStates.get(sessionId)
     if (!state) {
@@ -1429,8 +1371,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
     // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
     state.audio.stop()
-    state.touchHelper?.stop()
-    state.touchHelper = null
+    state.input.stop()
     this.stopGuest(deviceId)
     state.boots.booted = false
     state.streamWs?.close()
@@ -1448,7 +1389,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     })
     try {
       await this.simctl.shutdown(deviceId)
-      state.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
+      state.input.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
       this.tiers.revert(deviceId)
       // **After the shutdown lands, not with the teardown above.** Everything before this point is
       // the session's state, which is correct to drop the moment a shutdown is asked for. Ownership
@@ -1562,47 +1503,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return Promise.race([queued, late]).finally(() => clearTimeout(timer))
   }
 
-  /**
-   * Resolves when the device's input channel is ready, when it is stopped (a shutdown or a newer boot — the caller's
-   * stale check then abandons the boot), or after `touchReadyWaitMs`. Never rejects. Only the last is warned about: a
-   * stopped channel is not a helper that was slow, and saying so put a 5 s timeout that never happened beside every
-   * abandoned boot.
-   */
-  private async awaitTouchReady(state: DeviceState): Promise<void> {
-    const channel = state.touchHelper
-    if (!channel) return
-    let limit: ReturnType<typeof setTimeout> | undefined
-    const started = Date.now()
-    const outcome = await Promise.race([
-      channel.whenReady().then((ready) => (ready ? 'ready' as const : 'stopped' as const)),
-      new Promise<'timeout'>((resolve) => { limit = setTimeout(() => resolve('timeout'), this.touchReadyWaitMs) }),
-    ]).finally(() => clearTimeout(limit))
-    if (outcome === 'ready') logger.info(`touch input ready ${Date.now() - started}ms into the wait`)
-    else if (outcome === 'timeout') logger.warn(`touch input not ready within ${this.touchReadyWaitMs}ms; announcing the device anyway`)
-  }
-
-  // Lazily set up the touch channel: a reconnect re-issues the session with touchHelper=null while the sim stays booted, so input self-heals without a fresh device:boot. Sync so a tap's start+end stay paired (async would drop touchEnd → stuck finger).
-  private ensureTouchHelper(state: DeviceState): void {
-    if (state.touchHelper) return
-    state.touchHelper = this.createInputChannel(state.deviceId)
-    state.touchHelper.start()
-  }
-
-  /**
-   * **The one place a device's input path is chosen** (see `InputChannel`). A device with more than one
-   * integrated panel gets `FoldableInput` over its in-simulator helper; every other device gets the Indigo
-   * `TouchHelper` it always had. A multi-panel device is never given a `TouchHelper`: its writes would
-   * answer success and land on a dark panel or nowhere.
-   */
-  private createInputChannel(deviceId: string): InputChannel {
-    if (!this.offeredDevices.isMultiPanel(deviceId)) return new TouchHelper(deviceId)
-    this.foldables.start(deviceId)
-    return new FoldableInput({
-      guest: () => this.foldables.helper(deviceId) ?? null,
-      litScreen: () => this.litScreen(deviceId),
-    })
-  }
-
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
   private applyLitPanel(deviceId: string): void {
     const panel = this.foldables.litPanel(deviceId)
@@ -1611,11 +1511,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (state.deviceId === deviceId) state.captureStreamer?.selectPanel({ width: panel.width, height: panel.height })
     }
     void this.frames.resend(deviceId)
-  }
-
-  /** The display UUID of the panel a multi-panel device is showing, or null if not known yet. */
-  private litScreen(deviceId: string): string | null {
-    return this.foldables.litPanel(deviceId)?.uuid ?? null
   }
 
   /** The device's teardown, never a relay reconnect's — see `FoldableDevices`. Folding or not, so the way a single-panel
@@ -1642,19 +1537,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   /** The clipboard requests, and the queue everything that writes a device's pasteboard goes through. */
-  private readonly clipboard: DeviceClipboard<DeviceState>
-  private readonly typer: TextTyper<DeviceState>
+  private readonly clipboard: DeviceClipboard<SessionInput>
+  private readonly typer: TextTyper<SessionInput>
   /** What a replay asks before it starts, one at a time per device: a run reset, then the keyboard set after it. A reset
    *  a Stop left running still finishes before the next replay's keyboard set, so its keyboard reset cannot undo it. */
   private readonly replayPrep = createKeyedSerialQueue()
 
-  // A terminal input naming a session this agent holds no state for. Reachable in a way that is
-  // genuinely disputed: `sessionRebind.test.ts` records that a restarted agent is re-seeded from
-  // `agent:registered`, so `!state` should never fire — but `registeredSessions` carries one entry
-  // per *device* (`RelayServer.ts`, `byDeviceId`), and the relay's own comment there notes that one
-  // device can now sit behind two sessions, which leaves the second unseeded. Answering costs four
-  // lines; staying silent costs a terminal input swallowed and the caller's own fallback reporting
-  // success. Android already answers, and `channel-unavailable` is what it maps this to.
   /** The correlator on an input an ack answers, or `null` if the frame cannot be attributed.
    *
    *  A local capture rather than a guard at the top of the dispatcher, and that is the point: a guard there
@@ -1672,65 +1560,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return null
   }
 
-  private ackNoSession(sessionId: string, requestId: string): void {
-    // The `if (!sessionId) return` this used to open with is gone: the dispatcher now declares
-    // `sessionId: string`, so there is no undefined to guard against and the guard would have been a
-    // silent drop with nothing left that could reach it.
-    this.sendMsg({
-      type: 'input:error', sessionId, requestId,
-      message: INPUT_ERROR_MESSAGES['channel-unavailable'],
-      reason: 'channel-unavailable' satisfies InputErrorReason,
-    })
-  }
-
-  /**
-   * Why a write was refused. The helper's boolean says only "no".
-   *
-   * `kind` matters because the two questions were decided at different times. Readiness is about now;
-   * a continuation frame's fate was decided when the gesture opened. A gesture whose opening frame
-   * was refused inside the start-up window owns nothing, so its terminal frame can never land no
-   * matter how ready the helper has since become — and reading readiness first answered `malformed`
-   * ("never retry") for precisely the case `channel-starting` exists to serve. Ownership is therefore
-   * checked first for continuations, which is also the right answer when the helper died mid-gesture
-   * and its replacement is still starting: waiting would not help either.
-   *
-   * Safe to read at the ack site rather than inside the write, because iOS writes are synchronous —
-   * but only for the question readiness answers. That is why ownership is asked separately.
-   */
-  private refusalReason(helper: InputChannel | null, kind: 'continuation' | 'standalone'): InputErrorReason {
-    const state = helper?.inputState() ?? 'unavailable'
-    // No channel at all dominates: the caller must reconnect, and telling it to re-open a gesture
-    // would send it round a loop that cannot succeed.
-    if (state === 'unavailable') return 'channel-unavailable'
-    // Then ownership, and only for a continuation. A gesture whose opening frame never landed owns
-    // nothing, so its terminal frame can never be delivered however ready the helper has become —
-    // which is why readiness must not be consulted first here.
-    //
-    // A consequence worth stating: `channel-starting` is unreachable for a continuation. Owning a
-    // gesture requires an opening frame to have landed, which requires the helper to have been ready,
-    // so a continuation is never refused *merely* because the channel is still coming up. Standalone
-    // inputs — a key, a button — are the ones that get that answer.
-    if (kind === 'continuation' && !helper?.ownsGesture()) return 'no-gesture'
-    return state === 'starting' ? 'channel-starting' : 'no-gesture'
-  }
-
-  // Ack a terminal input. `input:done` = dispatched to a booted device (not a landing guarantee —
-  // HID is fire-and-forget). Otherwise `input:error` carries a machine-readable `reason` so a caller
-  // can tell "retry in a moment" from "reconnect" from "never retry"; `message` stays human prose.
-  // Off the sync inject path, so start/end pairing is unaffected.
-  //
-  // `requestId` is a parameter, never read from shared state: a gesture is dozens of frames and two can
-  // overlap, so a correlator hoisted out of per-request scope would answer one input with another's id —
-  // which is #499 rebuilt inside the agent. Same reason `seq` is passed in on the Android side.
-  private async ackInput(state: DeviceState, outcome: 'delivered' | InputErrorReason, requestId: string): Promise<void> {
-    const reason: InputErrorReason | null = outcome !== 'delivered'
-      ? outcome
-      : (state.boots.booted || (await this.isBooted(state.deviceId))) ? null : 'not-booted'
-    if (reason === null) state.boots.booted = true // cache the post-reconnect verify so later inputs skip simctl
-    this.sendMsg(
-      reason === null
-        ? { type: 'input:done', sessionId: state.sessionId, requestId }
-        : { type: 'input:error', sessionId: state.sessionId, requestId, message: INPUT_ERROR_MESSAGES[reason], reason })
+  /** The input an answered request is for, and the id to answer it by. Null when it has no id, or no session here, which is
+   *  answered. */
+  private answeredInput(msg: { type: string; sessionId: string; requestId?: string }): { input: SessionInput; requestId: string } | null {
+    const requestId = this.correlatorOf(msg)
+    if (requestId === null) return null
+    const state = this.deviceStates.get(msg.sessionId)
+    if (!state) { this.sendMsg(noSessionAnswer(msg.sessionId, requestId)); return null }
+    return { input: state.input, requestId }
   }
 
   /** The device's status as simctl lists it, or `undefined` when the read fails or does not list it. */
@@ -1754,8 +1591,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamReader = null
     state.captureStreamer = null
     state.audio.stop()
-    state.touchHelper?.stop()
-    state.touchHelper = null
+    state.input.stop()
     this.stopGuest(deviceId)
     this.app.forget(deviceId)
     this.keyboardSyncs.delete(deviceId)
@@ -1766,7 +1602,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
     })
-    state.softKeyboardVisible = false
+    state.input.softKeyboardVisible = false
     state.boots.booted = false
     streamWs.close()
     if (state.streamWs === streamWs) state.streamWs = null
@@ -1815,81 +1651,34 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'input:touch:start': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        this.ensureTouchHelper(state)
-        const { x, y } = msg.payload as { x: number; y: number }
-        // Read before the down is written (CodeRabbit, #1312): the agent descheduled after it, the app could get the touch
-        // before a later reading, and the pairing would refuse the gesture's own report as one from before it began.
-        const down = this.touchClock()
-        state.touchHelper?.touchStart(x, y)
-        state.stillSince = down
-        this.touches.noteDown(state.deviceId, x, y, down)
+        this.deviceStates.get(msg.sessionId)?.input.touchStart(msg.payload as TouchPoint)
         break
       }
       case 'input:touch:move': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state?.touchHelper) break
-        const { x, y } = msg.payload as { x: number; y: number }
-        state.stillSince = null
-        state.touchHelper.touchMove(x, y)
+        this.deviceStates.get(msg.sessionId)?.input.touchMove(msg.payload as TouchPoint)
         break
       }
       case 'input:touch:end': {
-        const requestId = this.correlatorOf(msg)
-        if (requestId === null) break
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        // The helper's answer, not its existence: a helper whose process has died reports every
-        // write as dropped, and that is what the caller needs to hear (#482).
-        const helper = state.touchHelper
-        // terminal of a tap/swipe → ack the gesture, once the up is written (it may wait for the
-        // touch's minimum contact). The refusal is read then too, from the helper the state holds *then*:
-        // one replaced during the wait (a chrome reload, a reboot) is up and owns nothing, which is
-        // `no-gesture`, where the stopped one it replaced would say the channel is gone.
-        // The gesture ending is the one that started last.
-        const start = this.touches.lastGesture(state.deviceId)
-        void (helper ? helper.touchEndAfterMinContact(this.switchHold(state)) : Promise.resolve(false))
-          .then((sent) => {
-            // When the finger went up, not when the client asked: the next touch is placed by the gap since.
-            if (start) start.up ??= this.touchClock()
-            return this.ackInput(state, sent ? 'delivered' : this.refusalReason(state.touchHelper, 'continuation'), requestId)
-          })
-        if (start) this.touches.record(msg.sessionId, state.deviceId, requestId, start)
+        const asked = this.answeredInput(msg)
+        if (asked) asked.input.touchEnd(asked.requestId)
         break
       }
       // A client leaving mid-gesture (#1115). No ack: the client is leaving, and the end it sends next is answered.
       case 'input:touch:cancel': {
-        this.deviceStates.get(msg.sessionId)?.touchHelper?.touchCancel()
+        this.deviceStates.get(msg.sessionId)?.input.touchCancel()
         break
       }
       case 'input:pinch:start': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        this.ensureTouchHelper(state)
-        const { f0, f1 } = msg.payload as { f0: { x: number; y: number }; f1: { x: number; y: number } }
-        const down = this.touchClock()
-        state.touchHelper?.pinchStart(f0.x, f0.y, f1.x, f1.y)
-        // In the timeline though a pinch is not placed: its events must not be taken for the gesture before it.
-        this.touches.noteDown(state.deviceId, f0.x, f0.y, down)
+        this.deviceStates.get(msg.sessionId)?.input.pinchStart(msg.payload as PinchPoints)
         break
       }
       case 'input:pinch:move': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state?.touchHelper) break
-        const { f0, f1 } = msg.payload as { f0: { x: number; y: number }; f1: { x: number; y: number } }
-        state.touchHelper.pinchMove(f0.x, f0.y, f1.x, f1.y)
+        this.deviceStates.get(msg.sessionId)?.input.pinchMove(msg.payload as PinchPoints)
         break
       }
       case 'input:pinch:end': {
-        const requestId = this.correlatorOf(msg)
-        if (requestId === null) break
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        const pinchHelper = state.touchHelper
-        void this.ackInput(state, pinchHelper?.pinchEnd() ? 'delivered' : this.refusalReason(pinchHelper, 'continuation'), requestId)
-        const pinch = this.touches.lastGesture(state.deviceId)
-        if (pinch) pinch.up ??= this.touchClock()
+        const asked = this.answeredInput(msg)
+        if (asked) asked.input.pinchEnd(asked.requestId)
         break
       }
       case 'input:rotate': {
@@ -1911,106 +1700,21 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'input:keyboard:toggle': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const showing = !state.softKeyboardVisible
-        const op = showing
-          ? this.simctl.showSoftwareKeyboard(state.deviceId)
-          : this.simctl.hideSoftwareKeyboard(state.deviceId)
-        op.then(() => {
-          state.softKeyboardVisible = showing
-          this.sendMsg({
-            type: 'keyboard:toggled',
-            sessionId: state.sessionId,
-            payload: { visible: showing },
-          })
-        }).catch((e: unknown) => {
-          logger.error('keyboard toggle failed:', e)
-        })
+        this.deviceStates.get(msg.sessionId)?.input.toggleKeyboard()
         break
       }
       case 'input:type':
         if (this.correlatorOf(msg) === null) break
-        this.typer.type(this.deviceStates.get(msg.sessionId), msg as unknown as InputType)
+        this.typer.type(this.deviceStates.get(msg.sessionId)?.input, msg as unknown as InputType)
         break
       case 'input:key': {
-        const requestId = this.correlatorOf(msg)
-        if (requestId === null) break
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        this.ensureTouchHelper(state)
-        const { code, modifiers } = msg.payload as { code: string; modifiers?: number }
-        // `ImeAction` is no key: a field's own action (Done, Next, Search), which iOS's keyboard sends as Return (#1135).
-        // `Object.hasOwn`: `code` comes off the wire, and `constructor` would otherwise find a function up the chain.
-        const name = code === 'ImeAction' ? 'Enter' : code
-        const usage = Object.hasOwn(KEY_CODE_MAP, name) ? KEY_CODE_MAP[name] : undefined
-        if (usage === undefined) {
-          // Prose preserved (it names the code), reason added: `unsupported` tells a caller never to
-          // retry, which the message alone could not.
-          this.sendMsg({
-            type: 'input:error', sessionId: msg.sessionId, requestId,
-            message: `unknown key code: ${code}`, reason: 'unsupported' satisfies InputErrorReason,
-          })
-          break
-        }
-        if (state.softKeyboardVisible) {
-          // Hide the SW keyboard first so iOS re-initialises the HW keyboard
-          // context. Skipping this causes input-source desync (qks / ㅂㅏㄴ symptoms).
-          state.softKeyboardVisible = false
-          // The ack belongs after the deferred chord, not beside it. Acking out here ran before
-          // the key was ever written, so the answer could only be a guess — and the guess was
-          // "delivered". The hide failing is not fatal (the key still goes out), so the catch
-          // resolves and the send happens exactly once either way.
-          void this.simctl.hideSoftwareKeyboard(state.deviceId)
-            .catch((e: unknown) => { logger.error('hideSoftwareKeyboard (on key) failed:', e) })
-            .then(() => {
-              const h = state.touchHelper
-              return this.ackInput(state, h?.sendKey(usage, modifiers ?? 0) ? 'delivered' : this.refusalReason(h, 'standalone'), requestId)
-            })
-        } else {
-          const h = state.touchHelper
-          void this.ackInput(state, h?.sendKey(usage, modifiers ?? 0) ? 'delivered' : this.refusalReason(h, 'standalone'), requestId)
-        }
+        const asked = this.answeredInput(msg)
+        if (asked) asked.input.key(asked.requestId, msg.payload as KeyPress)
         break
       }
       case 'input:button': {
-        const requestId = this.correlatorOf(msg)
-        if (requestId === null) break
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        this.ensureTouchHelper(state)
-        const { name, phase } = msg.payload as { name: string; phase?: 'down' | 'up' }
-        // Map the cross-platform button vocabulary (used by MCP) onto this
-        // device's actual chrome button names. Dashboard already sends the raw
-        // chrome names (e.g. "volume-up"), which pass through unchanged.
-        const chromeName = IOS_BUTTON_ALIASES[name] ?? name
-        // Two branches below deliberately write nothing — a home press-down, and a button this
-        // device's chrome has no HID mapping for. Neither is a dropped input, so they answer
-        // with the channel's health instead of a write result; reporting an error there would
-        // trade this issue's false success for a false failure.
-        const btnHelper = state.touchHelper
-        const wrote = (ok: boolean): 'delivered' | InputErrorReason =>
-          ok ? 'delivered' : this.refusalReason(btnHelper, 'standalone')
-        // The two branches that write nothing answer from the channel's state, which is `delivered`
-        // when it is ready. A button this device's chrome lacks stays a *success* — the device
-        // genuinely has no such button, so an error would be a false failure (#484). That is a
-        // decision, and it is why iOS never sends `unsupported` for a button while Android does.
-        let outcome: 'delivered' | InputErrorReason = btnHelper?.inputState() === 'ready'
-          ? 'delivered'
-          : this.refusalReason(btnHelper, 'standalone')
-        if (chromeName === 'home') {
-          // Home has no HID down/up split — always a single legacy press. Send once on release
-          // (or on a phase-less legacy message) so a down+up pair doesn't fire it twice.
-          if (phase !== 'down') outcome = wrote(btnHelper?.pressLegacyButton(0) ?? false)
-        } else {
-          const btn = state.frame.chrome?.buttons.find((b) => b.name === chromeName)
-          if (btn && btn.usagePage > 0 && btn.usage > 0) {
-            if (phase === 'down') outcome = wrote(btnHelper?.pressButtonDown(btn.usagePage, btn.usage) ?? false)
-            else if (phase === 'up') outcome = wrote(btnHelper?.pressButtonUp(btn.usagePage, btn.usage) ?? false)
-            else outcome = wrote(btnHelper?.pressButton(btn.usagePage, btn.usage) ?? false)
-          }
-        }
-        void this.ackInput(state, outcome, requestId)
+        const asked = this.answeredInput(msg)
+        if (asked) asked.input.button(asked.requestId, msg.payload as ButtonPress)
         break
       }
       case 'open-url': {
@@ -2109,10 +1813,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // the protocol requires it and this repo's requesters go through a typed `send()`, but this is unvalidated JSON. A third-party client could omit it, and then the reply would carry `undefined` and be uncorrelatable.
         // That is inbound validation (#444), not producer typing, and making it optional here instead would just move
         // the same hole into every reply.
-        this.clipboard.read(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardRead)
+        this.clipboard.read(this.deviceStates.get(msg.sessionId)?.input, msg as unknown as ClipboardRead)
         break
       case 'clipboard:write':
-        this.clipboard.write(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardWrite)
+        this.clipboard.write(this.deviceStates.get(msg.sessionId)?.input, msg as unknown as ClipboardWrite)
         break
       case 'ui:field:request': {
         const { requestId, sessionId } = msg
@@ -2525,16 +2229,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   touchStart(x: number, y: number): void {
     const first = this.liveDeviceState()
-    first?.touchHelper?.touchStart(x, y)
+    first?.input.touchHelper?.touchStart(x, y)
   }
   touchMove(x: number, y: number): Promise<void> {
     const first = this.liveDeviceState()
-    first?.touchHelper?.touchMove(x, y)
+    first?.input.touchHelper?.touchMove(x, y)
     return Promise.resolve()
   }
   async touchEnd(): Promise<void> {
     const first = this.liveDeviceState()
-    await first?.touchHelper?.touchEndAfterMinContact()
+    await first?.input.touchHelper?.touchEndAfterMinContact()
   }
 
   async openUrl(url: string): Promise<void> {

@@ -570,7 +570,7 @@ describe('RelayClient — the input senders mint a correlator and await the ack'
   })
 
   it('reports a lost relay as unconfirmed, and does not blame the agent for it', async () => {
-    // `IOSAgent.ackInput` awaits an untimed `simctl list` on the first input after a boot, on the same Mac
+    // `SessionInput.ackInput` awaits an untimed `simctl list` on the first input after a boot, on the same Mac
     // the relay gates at 80% CPU — so an ack that never reaches this waiter can still belong to an input
     // that landed. "tap timed out" reads as *the tap did not happen*, which is the false certainty this
     // change removes, sign flipped.
