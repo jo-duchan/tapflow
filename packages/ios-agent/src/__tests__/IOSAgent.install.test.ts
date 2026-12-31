@@ -16,7 +16,7 @@ interface Internals {
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
   installBuild(...args: unknown[]): Promise<void>
-  observeApp(deviceId: string, bundleId: string): Promise<void>
+  observation: { nameApp(deviceId: string, bundleId: string): Promise<void> }
   screen: { readApp(deviceId: string): Promise<ObserverRead> }
   captures: { reinstallWaits(udid: string): boolean; freshRunner(udid: string, isStale: () => boolean, waitMs: number): Promise<boolean> }
   app: { markInstalled(udid: string, bundleId: string): void; current(udid: string): string | null | undefined }
@@ -42,7 +42,7 @@ function setup() {
     log.push('build')
     return new Promise<void>((resolve, reject) => { builds.push({ resolve, reject, args }) })
   }
-  internals.observeApp = async (deviceId, bundleId) => { log.push(`observe ${deviceId} ${bundleId}`) }
+  internals.observation.nameApp = async (deviceId, bundleId) => { log.push(`observe ${deviceId} ${bundleId}`) }
   const mark = internals.app.markInstalled.bind(internals.app)
   internals.app.markInstalled = (udid, bundleId) => { log.push(`app ${udid} ${bundleId}`); mark(udid, bundleId) }
   internals.inApp.markInstalled = (udid) => { log.push(`inApp ${udid}`) }
@@ -112,7 +112,7 @@ describe('IOSAgent install', () => {
   it('does not answer before the app is named to the observer', async () => {
     const s = setup()
     let named: () => void = () => {}
-    s.internals.observeApp = () => new Promise((r) => { named = r })
+    s.internals.observation.nameApp = () => new Promise((r) => { named = r })
     await s.install('i1')
     s.builds[0]!.resolve()
     await settle()

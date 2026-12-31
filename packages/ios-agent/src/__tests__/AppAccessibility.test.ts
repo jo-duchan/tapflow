@@ -185,6 +185,16 @@ describe('AppAccessibility', () => {
       expect(state.value).toBe(true)
     })
 
+    it('lets a launch go ahead when the setting cannot be read, and says so', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { ax, host } = setup(false)
+      await ax.boot('UDID-1', true)
+      host.readAppAccessibility.mockRejectedValueOnce(new Error('no device'))
+      await ax.beforeLaunch('UDID-1')
+      expect(warn.mock.calls.flat().join(' ')).toContain('could not check app accessibility before a launch: no device')
+      warn.mockRestore()
+    })
+
     it('makes a launch wait for the put-back in flight', async () => {
       const { host, state } = setup(false)
       let wake!: () => void

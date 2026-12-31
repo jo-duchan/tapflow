@@ -1543,7 +1543,9 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(true)
       const { agent, browser, sent } = await bootedAgent(simctl, false, { launchAccessibilityWaitMs: 20 })
       const ensure = vi.spyOn(AppAccessibility.prototype, 'ensure').mockImplementation(() => new Promise<void>(() => {}))
+      const from = Date.now()
       await agent.launchApp('com.app')
+      expect(Date.now() - from).toBeLessThan(2_000) // the wait given, not the 3 s default
       expect(simctl.launchApp).toHaveBeenCalledWith('dev-1', 'com.app', undefined)
       void sent
       ensure.mockRestore()

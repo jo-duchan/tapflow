@@ -676,7 +676,7 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   flag carried one, drawn for the runner, and turned observation off for the whole boot on a busy Mac — every `touched`
   gone, with nothing saying so. A relay that sends no `observed` (and no `capture:observe`) observes nobody. Decided at the boot for a person: turning
   capturing on mid-session, or a boot during a replay's pause, is observed from the next boot. An MCP holder arms a running
-  device with `capture:observe` instead (L6a; `applyObservation` is the boot's own setup, shared): the app reports touches
+  device with `capture:observe` instead (L6a; `AppObservation.apply` is the boot's own setup, shared): the app reports touches
   from the moment its flag is written, and only element names wait for a new process, as above. Arming again keeps the
   watch, so a gesture in flight keeps its report. A request a newer boot overtook while it waited its turn sets
   nothing, and one that goes stale mid-write leaves the touch flag to whichever watch now holds the device: the flag is
