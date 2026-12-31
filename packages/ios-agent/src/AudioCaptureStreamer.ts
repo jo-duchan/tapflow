@@ -130,7 +130,7 @@ export class AudioCaptureStreamer {
   }
 
   stop(): void {
-    try { this.controller?.close() } catch { /* already closed/errored — fine */ } // end the frame stream so pumpAudio's reader unblocks
+    try { this.controller?.close() } catch { /* already closed/errored — fine */ } // end the frame stream so SessionAudio's reader unblocks
     this.controller = null
     this.pendingPids = null
     if (this.activeSock) { this.activeSock.destroy(); this.activeSock = null }

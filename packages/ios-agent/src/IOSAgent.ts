@@ -134,11 +134,8 @@ import {
   rewriteLowLatencySpsInFrame,
   CODEC_JPEG,
   CODEC_H264,
-  CODEC_AUDIO,
-  sendAudioYieldingToVideo,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
-import type { AudioFrame } from '@tapflowio/agent-core'
 import { SimctlWrapper, isDeviceMissingError, firstLine } from './SimctlWrapper.js'
 import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
@@ -155,9 +152,7 @@ import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller, type RemoteBuild } from './BuildInstaller.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
-import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
-import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
-import { enumerateSimPids } from './SimProcessTree.js'
+import { SessionAudio } from './SessionAudio.js'
 import { MjpegStreamer } from './MjpegStreamer.js'
 import { TouchHelper } from './TouchHelper.js'
 import { TextTyper } from './TextTyper.js'
@@ -181,11 +176,6 @@ import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRI
 import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
 import { TypePanels, panelFrame } from './TypePanels.js'
 import { KEY_CODE_MAP } from './KeyCodeMap.js'
-
-// whole-sim audio: how often to re-enumerate the simulator's process tree for new audio-producing
-// processes (launched apps, WebKit WebContent). Short enough that a tab's audio starts promptly,
-// long enough to keep `ps` overhead negligible.
-const AUDIO_POLL_MS = 1500
 
 /** Bound on `simctl list` during a reconnect attempt only; see `connectOnce`. */
 const RECONNECT_LIST_TIMEOUT_MS = 10_000
@@ -325,17 +315,7 @@ interface DeviceState {
   // Viewer context from device:boot → downscale tier (native / 1280 / 1000).
   secureContext: boolean
   external: boolean
-  // Audio output (opt-in). The loopback server the audiotap-helper streams PCM to, and its port —
-  // the helper (launched at boot for the whole simulator) connects here. null/0 when audio is off.
-  audioStreamer: AudioCaptureStreamer | null
-  audioPort: number
-  // whole-sim tap: the poll timer that re-enumerates the sim's process tree, and the last pid set we
-  // pushed to the helper (so we only rebuild the tap when a NEW process appears).
-  audioPoll: ReturnType<typeof setInterval> | null
-  audioPids: Set<number> | null
-  // Per-device capture gain (0–1) from the sim's sim_volume. The tap captures pre-volume audio, so we
-  // multiply it back in. Per-session field → each simulator's volume is applied independently.
-  audioVolume: number
+  audio: SessionAudio
 }
 
 export class IOSAgent implements DeviceAgent, NetworkControlCapability, PosturableAgent {
@@ -863,15 +843,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     registeredSessions: Array<{ deviceId: string; sessionId: string }>,
   ): void {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
+      const boots = new SessionBoots()
       const state: DeviceState = {
         sessionId,
         deviceId,
         touchHelper: null,
         stillSince: null,
-        boots: new SessionBoots(),
+        boots,
         streamWs: null,
         appLogs: new SessionAppLogs({
-          sessionId, deviceId, booted: () => state.boots.booted, current: () => this.deviceStates.get(sessionId) === state,
+          sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
         }, this.appLogsDeps),
         streamReader: null,
         captureStreamer: null,
@@ -883,11 +864,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         acceptH264: false,
         secureContext: false,
         external: false,
-        audioStreamer: null,
-        audioPort: 0,
-        audioPoll: null,
-        audioPids: null,
-        audioVolume: 1,
+        audio: new SessionAudio(deviceId, boots),
       }
       this.deviceStates.set(sessionId, state)
     })
@@ -1015,20 +992,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
     state.streamReader = null
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
-    this.stopAudioCapture(state)
+    state.audio.stop()
     state.touchHelper?.stop()
     state.touchHelper = null
     state.boots.booted = false
     state.streamWs?.close()
     state.streamWs = null
-  }
-
-  private stopAudioCapture(state: DeviceState): void {
-    if (state.audioPoll) { clearInterval(state.audioPoll); state.audioPoll = null }
-    state.audioStreamer?.stop() // closes the loopback server → the helper sees EOF and exits
-    state.audioStreamer = null
-    state.audioPort = 0
-    state.audioPids = null
   }
 
   /** Resolves `false` when a newer boot or a relay loss retired this one during the chrome load, in which case
@@ -1301,7 +1270,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
       // A boot of a device that is already running starts its own capture below. Without stopping the
       // last one here, every re-boot orphaned an audiotap-helper and left its poll running.
-      this.stopAudioCapture(state)
+      state.audio.stop()
       state.touchHelper?.stop()
       state.touchHelper = null
       state.boots.booted = false
@@ -1535,9 +1504,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
 
       this.startBinaryStream(state, streamWs)
-      // Opt-in audio output: stand up the loopback server and start the whole-sim tap now. Best-effort
-      // — never blocks/affects the video path.
-      if (this.audioEnabled()) this.startAudioCapture(state, streamWs, deviceId)
+      state.audio.start(streamWs)
       state.boots.booted = true
       // **"Driving", not "transitioned from off to on".** A tester who picks a simulator that was
       // already running is choosing the device tapflow should act on, and `simctl boot` is issued on
@@ -1998,7 +1965,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamReader = null
     state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
     // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
-    this.stopAudioCapture(state)
+    state.audio.stop()
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
@@ -2471,7 +2438,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.appAccessibility.forget(deviceId)
     state.streamReader = null
     state.captureStreamer = null
-    this.stopAudioCapture(state)
+    state.audio.stop()
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
@@ -3406,104 +3373,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return this.readUITree(state)
   }
 
-  // ── Audio output (opt-in, macOS 14.2+ Core Audio process taps) ───────────────────────────────
-  // Simulator apps are host processes, so a process tap on the launched app's PID captures its audio
-  // with no device routing, no injection, and no host-output hijack. The capture runs in a separate
-  // signed .app (audiotap-helper) launched via LaunchServices so it holds its own audio-recording TCC
-  // grant; it streams PCM back over loopback TCP. See AudioCaptureStreamer.
-
-  // Audio output is ON by default (macOS 14.2+); opt out with TAPFLOW_AUDIO=off. The tap is .muted, so
-  // the sim's audio goes only to the browser and the host (agent Mac) stays silent. The grant is
-  // primed at `tapflow agent start`; see contributing/simulator-audio.md.
-  private audioEnabled(): boolean {
-    return process.env.TAPFLOW_AUDIO !== 'off' && isAudioSupported()
-  }
-
-  // Stand up the per-session loopback server the audiotap-helper streams to, pump its frames to the
-  // relay, and start the whole-sim tap: launch the helper for the simulator's current process tree,
-  // then poll for new processes (apps, WebKit WebContent) and push deltas over the same socket.
-  private startAudioCapture(state: DeviceState, streamWs: WebSocket, udid: string): void {
-    const isStale = state.boots.staleAfterRestart()
-    const streamer = new AudioCaptureStreamer()
-    streamer.listen()
-      .then(async (port) => {
-        // A reboot/shutdown/disconnect may have superseded this boot while listen() was binding —
-        // discard so we don't leave an orphan helper/poll/server behind the current lifecycle.
-        if (isStale() || streamWs.readyState !== WebSocket.OPEN) { streamer.stop(); return }
-        state.audioStreamer = streamer
-        state.audioPort = port
-        // Read before launching, so the first frames carry the sim's volume rather than full.
-        const [pids, volume] = await Promise.all([enumerateSimPids(udid), readSimVolume(udid)])
-        // A stop or reboot while reading retired this capture: `stopAudioCapture` already stopped `streamer`,
-        // and launching the helper now would tap a device nobody is streaming.
-        if (state.audioStreamer !== streamer) return
-        // Only the control socket's close tears audio down; a stream socket that closed while reading would
-        // leave a helper and a poll running for nothing until the next reboot.
-        if (streamWs.readyState !== WebSocket.OPEN) { this.stopAudioCapture(state); return }
-        state.audioVolume = volume
-        void this.pumpAudio(streamWs, streamer.frames(), state)
-        this.launchWholeSimTap(state, pids)
-        // Started after the launch, so the first poll never races the launch's own pid set. One poll at a
-        // time: `ps` is bounded by its timeout, and a slow one is not stacked by the next tick.
-        let polling = false
-        // periodic: ios-audio-poll
-        state.audioPoll = setInterval(() => {
-          if (polling) return
-          polling = true
-          void this.refreshAudio(state, udid, streamer).finally(() => { polling = false })
-        }, AUDIO_POLL_MS)
-      })
-      .catch((e) => logger.warn(`audio capture server failed to start: ${e instanceof Error ? e.message : String(e)}`))
-  }
-
-  // Launch the tap helper for the simulator's whole process tree. Swallows errors — audio must never
-  // break the launch/video path (e.g. helper build fails, or the user hasn't granted the audio
-  // permission). The helper holds the socket open; refreshAudio() pushes later updates to it.
-  private launchWholeSimTap(state: DeviceState, pids: number[]): void {
-    if (!pids.length) { logger.warn('no simulator processes to tap (audio idle until first poll)'); return }
-    state.audioPids = new Set(pids)
-    try {
-      launchAudioHelper(ensureHelperApp(), state.audioPort, pids)
-    } catch (e) {
-      logger.warn(`audiotap-helper launch failed (audio disabled): ${e instanceof Error ? e.message : String(e)}`)
-    }
-  }
-
-  // Re-enumerate the sim's process tree and, only when a NEW process appeared (a launched app or a
-  // freshly spawned WebKit WebContent), push the updated set so the helper rebuilds its tap. Dead pids
-  // need no rebuild — they resolve to no audio object, so the helper just stops mixing them; we still
-  // refresh the baseline so a later reappearance is detected. Rebuilding only on additions keeps
-  // short-lived daemon churn from causing constant tap teardown (audio glitches). Also tracks live sim-volume
-  // changes. Both reads are asynchronous, so the capture may have been retired by the time they land; `streamer`
-  // is the capture this poll belongs to.
-  private async refreshAudio(state: DeviceState, udid: string, streamer: AudioCaptureStreamer): Promise<void> {
-    const [pids, volume] = await Promise.all([enumerateSimPids(udid), readSimVolume(udid)])
-    if (state.audioStreamer !== streamer) return
-    state.audioVolume = volume
-    if (!pids.length) return
-    const prev = state.audioPids
-    const hasNew = !prev || pids.some((p) => !prev.has(p))
-    state.audioPids = new Set(pids)
-    if (hasNew) streamer.updatePids(pids)
-  }
-
-  // Forward captured PCM to the relay on the shared stream socket via the yielding sender (audio must
-  // never inflate the socket buffer enough to trip video's backpressure). Mirrors android-agent.
-  private async pumpAudio(streamWs: WebSocket, frames: ReadableStream<AudioFrame>, state: DeviceState): Promise<void> {
-    const warnDrop = createRateLimitedDropWarn(logger, 'ios audio')
-    const reader = frames.getReader()
-    try {
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done || streamWs.readyState !== WebSocket.OPEN) break
-        if (state.audioVolume < 0.999) applyGain(value.payload, state.audioVolume) // reflect sim volume (tap is pre-volume)
-        const frame = writeEnvelopeHeader(value.payload, Date.now(), { codec: CODEC_AUDIO })
-        sendAudioYieldingToVideo(streamWs, frame, warnDrop)
-      }
-    } catch {
-      // stream cancelled or ws closed — expected on teardown/restart
-    }
-  }
   /**
    * Capture a screenshot of `deviceId`. On a multi-panel device (iPhone Duo), `simctl io screenshot`
    * without `--display` can fail or silently capture the unlit panel depending on the Xcode version,

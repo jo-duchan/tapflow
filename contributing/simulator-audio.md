@@ -42,7 +42,7 @@ This gives the Android-symmetric properties on one Mac: **per-sim isolation** (t
 
 The tap set is the sim's whole process tree, kept current as processes come and go and as they start/stop audio:
 
-- **Enumerate** (`SimProcessTree.enumerateSimPids`): every sim process is a descendant of one `launchd_sim` whose command line embeds the device UDID; walk that tree. `IOSAgent` taps this set at `device:boot` — **not** per-`app:launch`.
+- **Enumerate** (`SimProcessTree.enumerateSimPids`): every sim process is a descendant of one `launchd_sim` whose command line embeds the device UDID; walk that tree. `SessionAudio`, started by `IOSAgent`, taps this set at `device:boot` — **not** per-`app:launch`.
 - **Poll for new processes** (1.5s): a launched app or a freshly spawned `WebContent` is a *new* PID → push the updated set to the helper. `open`-launched helpers have no stdin, so pid updates ride the **same loopback socket** the helper streams PCM on (it's bidirectional). The helper **skips a rebuild whose pids resolve to the same audio objects** — daemon pid churn (the bulk of polls — measured ~91% no-op) doesn't change what's tapped, and rebuilding tears the tap down then recreates it, whose destroy→create gap would briefly **unmute the host** (`.muted` only applies while a tap is live). Real changes (a process starts/stops audio → `objs` change) still rebuild, so capture responsiveness is unaffected.
 - **React to audio start** (helper's `kAudioHardwarePropertyProcessObjectList` listener): `TranslatePIDToProcessObject` only resolves a process *currently producing audio*, so a PID already in the set (e.g. `WebContent` when a YouTube tab starts) becomes tappable only at that moment — which pid polling can't see (the PID never changes). The listener rebuilds the tap when the audio-object list changes.
 - **Queue separation (critical)**: the listener and the IOProc run on **separate** dispatch queues. Sharing one deadlocks `AudioDeviceStop` (in tap teardown) against the live IOProc on a video switch's stop/start audio churn — audio drops permanently and the helper can't even exit on SIGTERM. (Found via the "first video plays, the next is silent forever" bug.)
@@ -98,7 +98,7 @@ Zero bleed — sim B's capture stayed at exactly 0 the whole time sim A played. 
 | `audiotap-helper/src/index.ts` | `ensureHelperApp()` (mtime build + ad-hoc sign of the `.app`), `launchAudioHelper()` (`open -g`), `launchMuteOnlyTap()`, `isAudioSupported()`, `requestAudioPermission()`. |
 | `ios-agent/src/AudioCaptureStreamer.ts` | `updatePids()` (push the tap set), the loopback TCP server → `ReadableStream<AudioFrame>`; plus `readSimVolume()`, `applyGain()`, `parseAudioFrames()`. |
 | `ios-agent/src/SimProcessTree.ts` | `enumerateSimPids(udid)` — the sim's host PIDs via its `launchd_sim` descendant tree. |
-| `ios-agent/src/IOSAgent.ts` | Default-on (`TAPFLOW_AUDIO`≠`off`) + macOS-14.2 gate; boot-time whole-sim tap + 1.5s process-tree poll; per-session sim-volume gain; `pumpAudio` → `CODEC_AUDIO`. |
+| `ios-agent/src/SessionAudio.ts` | Default-on (`TAPFLOW_AUDIO`≠`off`) + macOS-14.2 gate; boot-time whole-sim tap + 1.5s process-tree poll; per-session sim-volume gain; `pump` → `CODEC_AUDIO`. |
 | `cli/src/commands/{agent-start,start}.ts`, `lib/setup.ts` | prime the audio-capture TCC grant via `requestAudioPermission()` — `agent start` non-blocking (every start), `setup ios` blocking. |
 
 ## Why the capture mechanisms differ
