@@ -3421,7 +3421,7 @@ describe('IOSAgent', () => {
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
         const physical = (agent as unknown as { physical: { note: (id: string, o: string) => void } }).physical
         physical.note('dev-1', 'landscapeLeft')
-        vi.spyOn(agent as unknown as { turnSingle(): Promise<void> }, 'turnSingle').mockResolvedValue()
+        vi.spyOn((agent as unknown as { rotation: { turnSingle(): Promise<void> } }).rotation, 'turnSingle').mockResolvedValue()
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rr6', payload: { apps: [] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rr6')).toBeDefined(), { timeout: 3000 })
@@ -3973,7 +3973,7 @@ describe('IOSAgent', () => {
       Object.assign(sim, { uninstallAppForReset: ok, clearAppDataIfInstalled: ok, waitForBootStatus: ok, resetKeychain: ok, resetPrivacy: ok, clearLocation: ok })
       let release!: () => void
       const gate = new Promise<void>((r) => { release = r })
-      void (agent as unknown as { enqueueRotation(id: string, step: () => Promise<void>): Promise<void> }).enqueueRotation('dev-1', () => gate)
+      void (agent as unknown as { rotation: { enqueue(id: string, step: () => Promise<void>): Promise<void> } }).rotation.enqueue('dev-1', () => gate)
       const superseded = waitForType(browser, 'device:boot-error')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-run', sessionId: agent.sessionId, payload: { deviceId: 'dev-1', runReset: { uninstall: [], clear: [] } } }))
       await guest.ready()
@@ -4013,7 +4013,7 @@ describe('IOSAgent', () => {
       Object.assign(sim, { uninstallAppForReset: ok, clearAppDataIfInstalled: ok, waitForBootStatus: ok, resetKeychain: ok, resetPrivacy: ok, clearLocation: ok })
       let releaseQueue!: () => void
       const queued = new Promise<void>((r) => { releaseQueue = r })
-      void (agent as unknown as { enqueueRotation(id: string, step: () => Promise<void>): Promise<void> }).enqueueRotation('dev-1', () => queued)
+      void (agent as unknown as { rotation: { enqueue(id: string, step: () => Promise<void>): Promise<void> } }).rotation.enqueue('dev-1', () => queued)
       const superseded = waitForType(browser, 'device:boot-error')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-run', sessionId: agent.sessionId, payload: { deviceId: 'dev-1', runReset: { uninstall: [], clear: [] } } }))
       await guest.ready()
@@ -4139,6 +4139,9 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'input:rotate', sessionId: agent.sessionId, payload: { direction: 'clockwise' } }))
       // A quarter clockwise from landscapeLeft is portrait; from the stale portrait it would be landscapeRight.
       await vi.waitFor(() => expect(world.world.held).toBe('portrait'))
+      // The viewer is told by the turn itself, not by the next poll.
+      browser.send(JSON.stringify({ type: 'input:rotate', sessionId: agent.sessionId, payload: { direction: 'clockwise' } }))
+      await vi.waitFor(() => expect(received.filter((m) => m.type === 'session:chrome').at(-1)!.payload).toMatchObject({ streamRotation: 90 }))
       agent.disconnect()
       browser.close()
     })

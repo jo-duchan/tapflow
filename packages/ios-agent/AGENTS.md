@@ -879,7 +879,7 @@ Acquires the `PurpleWorkspacePort` mach port via `SimDevice.lookup:error:` and s
 Values sent: `portrait=1`, `portraitUpsideDown=2`, `landscapeRight=3`, `landscapeLeft=4`. **The landscape
 names are `UIInterfaceOrientation`'s, not the device's**: the record carries a `UIDeviceOrientation`, and
 `3` there is `landscapeLeft`. Measured on Xcode 27 with `devicectl device orientation get`: what this helper
-calls `landscapeRight` the device reports as `landscapeLeft`. `PURPLE_ARGS` in `IOSAgent.ts` swaps the two
+calls `landscapeRight` the device reports as `landscapeLeft`. `PURPLE_ARGS` in `DeviceRotation.ts` swaps the two
 for the physical model; anything else that maps this helper onto a physical orientation must do the same.
 
 Unlike the legacy `osascript` approach (bringing Simulator.app to the foreground and pressing Cmd+Arrow), this sets the absolute orientation directly, so it works regardless of the current state.
