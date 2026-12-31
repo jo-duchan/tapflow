@@ -7,7 +7,7 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 // Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
@@ -164,9 +164,9 @@ import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.
 import { PanelState, type Rotation } from './PanelState.js'
 import { PhysicalOrientation, ORIENTATION_DEGREES, ROTATE_SETTLE_MS, turned, type DeviceOrientation } from './PhysicalOrientation.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
-import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
+import { AppObserver, type AppTouch, type AppTouchEnd, type AppTouchReport } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
-import { observerReachResults } from './observerReach.js'
+import { ScreenReads } from './ScreenReads.js'
 import { AppUnderTest } from './AppUnderTest.js'
 import { CaptureRunners } from './CaptureRunners.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
@@ -434,6 +434,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private _reconnectAttempt = 0
   private readonly tiers: DeviceTiers
   private readonly offeredDevices: OfferedDevices
+  private readonly screen: ScreenReads
 
   constructor(options: IOSAgentOptions = {}, simctl?: SimctlWrapper) {
     // IOSAgent는 직접 export되므로 AgentRegistry.canRun() 가드를 우회해 인스턴스화될 수 있다.
@@ -489,7 +490,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       clipboard: this.clipboard,
       app: this.app,
       appObserver: this.appObserver,
-      readApp: (deviceId) => this.observerRead(deviceId),
+      readApp: (deviceId) => this.screen.readApp(deviceId),
       launchedPid: (deviceId, bundleId) => this.inApp.launchedPid(deviceId, bundleId),
       send: (reply) => this.sendMsg(reply),
       ensureInput: (state) => this.ensureTouchHelper(state),
@@ -560,6 +561,17 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       native: this.guestHelperNative,
     }, {
       foldSettleMs: options.foldSettleMs, pollMs: options.panelPollMs, idlePollMs: options.panelIdlePollMs, quietMs: options.panelQuietMs,
+    })
+    this.screen = new ScreenReads({
+      simctl: this.simctl,
+      devices: this.offeredDevices,
+      foldables: this.foldables,
+      app: this.app,
+      inApp: this.inApp,
+      appObserver: this.appObserver,
+      runner: this.uiTreeReader,
+      installs: this.installer,
+      send: (reply) => this.sendMsg(reply),
     })
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
@@ -1452,21 +1464,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       await this.simctl.erase(deviceId)
       await this.simctl.boot(deviceId)
     }
-  }
-
-  /**
-   * The app observer's read for the app under test. With none named yet and one being installed, the answer is that
-   * no app is in front: an app still installing cannot be, and asking nobody read as unknown, which kept Capture's
-   * range on the home-screen taps a person made while the install ran (a Food Truck install took ~10 s; measured).
-   */
-  private observerRead(deviceId: string): Promise<ObserverRead> {
-    const bundle = this.app.current(deviceId)
-    if (!bundle && this.installer.isInstalling(deviceId)) return Promise.resolve({ kind: 'away' })
-    const read = this.appObserver.read(deviceId, bundle ?? '')
-    if (bundle) {
-      void read.then((r) => { if (r.kind === 'answer') this.app.markAnswered(deviceId) }, () => undefined)
-    }
-    return read
   }
 
   /**
@@ -2610,33 +2607,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           })
         break
       }
-      case 'screenshot:request': {
-        const raw = msg as unknown as { requestId: string; format?: 'png' | 'jpeg'; sessionId?: string }
-        const { requestId, format } = raw
-        const sessionId = msg.sessionId
-        const shotState = this.deviceStates.get(sessionId!)
-        if (!shotState) {
-          this.sendMsg({ type: 'screenshot:error', sessionId, requestId, message: 'No booted device' })
-          break
-        }
-        // Note for anyone widening this signature again: before the udid parameter existed this
-        // read `screenshot(format ?? 'png')`, and adding a leading `udid: string` did NOT make it a
-        // type error — the format string simply became the device id. The compiler cannot help
-        // here; the test that scans exec arguments is what does.
-        this.takeScreenshot(shotState.deviceId, format ?? 'png')
-          .then((buf) => this.sendMsg({
-            type: 'screenshot:done',
-            sessionId,
-            requestId,
-            format: format ?? 'png',
-            data: buf.toString('base64'),
-          }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            this.sendMsg({ type: 'screenshot:error', sessionId, requestId, message })
-          })
+      case 'screenshot:request':
+        this.screen.answerScreenshot(this.deviceStates.get(msg.sessionId), msg as unknown as ScreenshotRequest)
         break
-      }
       case 'app:clear-state': {
         const { bundleId } = (msg.payload ?? {}) as { bundleId?: string }
         const sessionId = msg.sessionId
@@ -2695,27 +2668,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'ui:field:request': {
         const { requestId, sessionId } = msg
         if (!sessionId || !requestId) break
-        const state = this.deviceStates.get(sessionId)
-        if (!state) { this.sendMsg({ type: 'ui:field:response', sessionId, requestId, field: null, reason: 'failed' }); break }
-        // The answer is the field's whole contents, typed or filled in: sent to the relay and nowhere else, never logged.
-        Promise.all([
-          this.observerRead(state.deviceId).then(fieldOf),
-          this.simctl.keyboardLanguage(state.deviceId).catch(() => undefined),
-        ])
-          .then(([read, language]) => this.sendMsg({
-            type: 'ui:field:response', sessionId, requestId, ...read, ...(language !== undefined ? { language } : {}),
-          }))
-          .catch(() => this.sendMsg({ type: 'ui:field:response', sessionId, requestId, field: null, reason: 'failed' }))
+        this.screen.answerField(this.deviceStates.get(sessionId), { sessionId, requestId })
         break
       }
       case 'ui:keyboard:request': {
         const { requestId, sessionId } = msg
         if (!sessionId || !requestId) break
-        const state = this.deviceStates.get(sessionId)
-        if (!state) { this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } }); break }
-        this.observerRead(state.deviceId)
-          .then((read) => this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: keyboardOf(read) }))
-          .catch(() => this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } }))
+        this.screen.answerKeyboard(this.deviceStates.get(sessionId), { sessionId, requestId })
         break
       }
       case 'device:keyboard-set': {
@@ -2760,14 +2719,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'ui:reach:request': {
         const { requestId, sessionId } = msg
         if (!requestId) break
-        // Checked here too, not only by the relay: a throw below is swallowed, and the caller waits out its deadline.
-        const raw = (msg as unknown as { targets?: unknown }).targets
-        const targets = Array.isArray(raw) ? raw as ReachTarget[] : []
-        const state = this.deviceStates.get(sessionId)
-        const answer = (results: ReachResult[]) => this.sendMsg({ type: 'ui:reach:response', sessionId, requestId, results })
-        if (!state) { answer(targets.map(() => ({ state: 'unknown', reason: 'no booted device' }))); break }
-        void this.reachTargets(state, targets)
-          .then(answer, (e: unknown) => answer(targets.map(() => ({ state: 'unknown', reason: firstLine(e) }))))
+        this.screen.answerReach(this.deviceStates.get(sessionId), { sessionId, requestId, targets: (msg as unknown as { targets?: unknown }).targets })
         break
       }
       case 'app:logs:watch': {
@@ -2789,26 +2741,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         void this.resetKeyboard(state.deviceId)
         break
       }
-      case 'ui:tree:request': {
-        const raw = msg as unknown as { requestId: string; sessionId?: string }
-        const { requestId } = raw
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        if (!state) {
-          this.sendMsg({ type: 'ui:tree:error', sessionId, requestId, message: 'No booted device' })
-          break
-        }
-        this.readUITreeWithTurn(state)
-          .then(({ elements, interfaceTurn, aspect }) => this.sendMsg({
-            type: 'ui:tree:response', sessionId, requestId, elements,
-            ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), ...(aspect !== undefined ? { aspect } : {}),
-          }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            this.sendMsg({ type: 'ui:tree:error', sessionId, requestId, message })
-          })
+      case 'ui:tree:request':
+        this.screen.answerTree(this.deviceStates.get(msg.sessionId), msg as unknown as UiTreeRequest)
         break
-      }
     }
   }
 
@@ -2876,69 +2811,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async resetKeyboard(deviceId: string): Promise<void> {
     await this.keyboardSyncs.get(deviceId)
     await this.simctl.resetKeyboardLanguage(deviceId).catch((e) => logger.error('resetKeyboardLanguage failed:', e))
-  }
-
-  // The XCUITest backend queries a specific app by bundleId (the last one launched
-  // via app:launch), reading its tree from inside the simulator — no Simulator.app
-  // window required.
-  private async readUITree(state: DeviceState): Promise<UIElement[]> {
-    return (await this.readUITreeWithTurn(state)).elements
-  }
-
-  /**
-   * The tree and the turn of the app it was read from — what a client turns a frame by before it touches. Not for a
-   * multi-panel device: its panels are drawn with their own turn and touched by another path, and turning a point by
-   * the app's turn there is unmeasured (#1116), so it gets the absent value every client already handles.
-   */
-  private async readUITreeWithTurn(state: DeviceState): Promise<{ elements: UIElement[]; interfaceTurn?: 0 | 90 | 180 | 270; aspect?: number }> {
-    const bundleId = this.app.current(state.deviceId)
-    if (!bundleId) {
-      throw new PlatformError('no app launched — launch an app before querying the UI tree')
-    }
-    if (!this.offeredDevices.isMultiPanel(state.deviceId)) {
-      const stale = state.boots.staleAfterRestartOrQuit()
-      const fromApp = await this.inApp.readTree(state.deviceId, bundleId)
-      if (fromApp) return fromApp
-      // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
-      // `test-without-building` would boot the device again.
-      // The app is forgotten by a boot that takes the device down after this read began, which `stale` does not see.
-      if (stale() || !this.app.current(state.deviceId)) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
-    }
-    const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
-    if (!this.offeredDevices.isMultiPanel(state.deviceId)) return read
-    // The turn only: the aspect is of the tree's own space, which a multi-panel device's turn is not (#1116, #1196).
-    const { interfaceTurn: _turn, ...rest } = read
-    return rest
-  }
-
-  /**
-   * Where touches meant for `targets` land (#1125), for the app the tree is read for: the last launched or installed
-   * (`AppUnderTest`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
-   * answers and whose observer answers reach: it gives the runner's answer where it can be sure of it — reachable,
-   * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
-   * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
-   * runner's when the app declines it (not active, turned, a web page or another window in view), is away, or is silent;
-   * a silence here does not count against the app's trees, whose own requests decide that, but reach is not asked of the
-   * app again until one of its tree answers says it answers reach.
-   */
-  private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
-    const deviceId = state.deviceId
-    const bundleId = this.app.current(deviceId) ?? ''
-    const inApp = bundleId !== '' && targets.length > 0 && !this.offeredDevices.isMultiPanel(deviceId)
-      && this.inApp.answersReach(deviceId, bundleId)
-    if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
-    const stale = state.boots.staleAfterRestartOrQuit()
-    const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
-    // A runner started now would boot the device again (`test-without-building`), as for a tree read.
-    if (stale() || !this.app.current(deviceId)) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
-    if (read.kind === 'silent') this.inApp.markReachSilent(deviceId)
-    const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
-    const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))
-    if (left.length === 0) return fromApp as ReachResult[]
-    const fromRunner = await this.uiTreeReader.reach(deviceId, bundleId, left.map((i) => targets[i]!))
-    const out = fromApp.slice()
-    left.forEach((i, n) => { out[i] = fromRunner[n] ?? { state: 'unknown', reason: 'the tree runner answered for other elements' } })
-    return out as ReachResult[]
   }
 
   private installBuild(
@@ -3206,33 +3078,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   async queryUITree(): Promise<UIElement[]> {
     const state = await this.soleLiveDeviceState()
-    return this.readUITree(state)
-  }
-
-  /**
-   * Capture a screenshot of `deviceId`. On a multi-panel device (iPhone Duo), `simctl io screenshot`
-   * without `--display` can fail or silently capture the unlit panel depending on the Xcode version,
-   * so it targets the lit panel's `screenId` and fails fast when the active panel is not known yet
-   * or an external panel switch is still pending (`PANEL_HOLD_MS`). Single-panel devices omit `--display`.
-   */
-  private async takeScreenshot(deviceId: string, format?: 'png' | 'jpeg'): Promise<Buffer> {
-    if (!this.offeredDevices.isMultiPanel(deviceId)) {
-      return format === undefined
-        ? this.simctl.screenshot(deviceId)
-        : this.simctl.screenshot(deviceId, format)
-    }
-    const panel = this.foldables.changing(deviceId) ? null : this.foldables.litPanel(deviceId)
-    if (!panel) {
-      throw new PlatformError(
-        `Active display for ${deviceId} is not known yet — try again once the device has settled`,
-      )
-    }
-    return this.simctl.screenshot(deviceId, format ?? 'png', panel.screenId)
+    return this.screen.readTree(state)
   }
 
   // async, not a bare `return`: `soleDeviceId` throws, and a synchronous throw out of a method
   // typed `Promise<T>` skips every caller's `.catch`.
-  async screenshot(): Promise<Buffer> { return this.takeScreenshot(await this.soleLiveDeviceId()) }
+  async screenshot(): Promise<Buffer> { return this.screen.screenshot(await this.soleLiveDeviceId()) }
   stream(): ReadableStream<Buffer> {
     const first = this.soleDeviceState()
     // DeviceAgent.stream() is the platform-neutral Buffer contract; unwrap StreamFrame payloads.
