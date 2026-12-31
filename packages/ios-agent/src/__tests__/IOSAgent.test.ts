@@ -114,7 +114,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
-import { IOSAgent, leanSupported, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
+import { IOSAgent, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
 import { SessionBoots } from '../SessionBoots'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
@@ -9626,9 +9626,13 @@ describe('IOSAgent', () => {
 
     it('leaves a device that is already running alone, and still boots it', async () => {
       // The twin of the case above: the store is only written while launchd_sim is not reading it.
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
       const { agent, browser } = await boot(simctlOn('booted'), true)
+      const said = log.mock.calls.flat().join(' ')
+      log.mockRestore()
       expect(order).toEqual(['boot'])
       expect(store.isApplied('dev-1')).toBe(false)
+      expect(said).toContain('already running, so lean applies from its next boot')
       agent.disconnect(); browser.close()
     })
 
@@ -9652,12 +9656,6 @@ describe('IOSAgent', () => {
       expect(order).toEqual(['shutdown', 'erase', 'boot'])
       expect(store.isApplied('dev-1')).toBe(false)
       agent.disconnect(); browser.close()
-    })
-
-    it('applies from iOS 18.5 on, the first runtime it supports', () => {
-      expect(leanSupported('iOS 18.5')).toBe(true)
-      expect(leanSupported('iOS 27.0')).toBe(true)
-      expect(leanSupported('iOS 18.4')).toBe(false)
     })
 
     it('does nothing to a device on a runtime it does not support', async () => {

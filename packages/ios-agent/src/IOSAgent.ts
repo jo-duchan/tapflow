@@ -124,7 +124,6 @@ import {
   type RelayLoss,
   type SleepBlocker,
   getMachineId,
-  sameServiceTier,
   resetApps,
   runResetSteps,
   RUN_RESET_BUDGET_MS,
@@ -139,7 +138,8 @@ import {
 import { SimctlWrapper, isDeviceMissingError, firstLine } from './SimctlWrapper.js'
 import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
-import { MANAGED_LABELS, labelsFor } from './serviceTiers.js'
+import { MANAGED_LABELS } from './serviceTiers.js'
+import { DeviceTiers } from './DeviceTiers.js'
 import {
   createKeyedSerialQueue,
   type AgentCapability,
@@ -179,15 +179,6 @@ import { KEY_CODE_MAP } from './KeyCodeMap.js'
 
 /** Bound on `simctl list` during a reconnect attempt only; see `connectOnce`. */
 const RECONNECT_LIST_TIMEOUT_MS = 10_000
-
-/** Lean mode needs an iOS runtime of 18.5 or later, where launchd honours the host-side overrides
- *  across reboots. tvOS, watchOS and visionOS devices come through the same list and are left alone. */
-export function leanSupported(osVersion: string | undefined): boolean {
-  const m = osVersion?.match(/^iOS (\d+)\.(\d+)/)
-  if (!m) return false
-  const [major, minor] = [Number(m[1]), Number(m[2])]
-  return major > 18 || (major === 18 && minor >= 5)
-}
 
 export interface IOSAgentOptions {
   /** How often the device list is re-read for a relay that takes updates. Injectable for tests. */
@@ -460,8 +451,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private _stopping = false
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private _reconnectAttempt = 0
-  private readonly lean: boolean
-  private readonly leanStore: LeanStore
+  private readonly tiers: DeviceTiers
 
   constructor(options: IOSAgentOptions = {}, simctl?: SimctlWrapper) {
     // IOSAgent는 직접 export되므로 AgentRegistry.canRun() 가드를 우회해 인스턴스화될 수 있다.
@@ -471,6 +461,17 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       throw new PlatformError('IOSAgent requires macOS (xcrun simctl is macOS-only)')
     }
     this.simctl = simctl ?? new SimctlWrapper()
+    // Never the host's devicectl under vitest: every single-panel boot reads the orientation, and on an Xcode 27
+    // host a real call would read whatever simulator the developer has under that udid. A suite gets the
+    // Xcode 26 answer — unreadable, so tapflow remembers — unless it injects one.
+    this.physical = options.physicalOrientation ?? new PhysicalOrientation(process.env.VITEST
+      ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
+    this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
+    this.helperBootReadyMs = options.helperBootReadyMs ?? HELPER_BOOT_READY_MS
+    this.touchReadyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
+    // Never the host's real store under vitest, for the reason given for `network` just below.
+    this.tiers = new DeviceTiers(options.lean ?? false, options.leanStore
+      ?? new LeanStore(process.env.VITEST ? path.join(tmpdir(), 'tapflow-no-lean-store') : undefined, MANAGED_LABELS))
     // **Never the real filter under vitest.** Layer 1 is a system extension installed on the
     // developer's Mac, and `arm()` runs on every boot — so a suite that booted a mock device was
     // launching the notarized container app and rewriting the host's live filter configuration, once
@@ -481,17 +482,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // without the app is in, so the tests exercise the real class along its real reporting path
     // (`filter-unavailable`) instead of a double that could drift from it. Same shape, and the same
     // reason, as `sleepBlocker` below.
-    this.lean = options.lean ?? false
-    // Never the host's devicectl under vitest: every single-panel boot reads the orientation, and on an Xcode 27
-    // host a real call would read whatever simulator the developer has under that udid. A suite gets the
-    // Xcode 26 answer — unreadable, so tapflow remembers — unless it injects one.
-    this.physical = options.physicalOrientation ?? new PhysicalOrientation(process.env.VITEST
-      ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
-    this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
-    this.helperBootReadyMs = options.helperBootReadyMs ?? HELPER_BOOT_READY_MS
-    this.touchReadyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
-    // Never the host's real store under vitest, for the reason given for `network` just below.
-    this.leanStore = options.leanStore ?? new LeanStore(process.env.VITEST ? path.join(tmpdir(), 'tapflow-no-lean-store') : undefined, MANAGED_LABELS)
     this.network = options.network ?? new SimulatorNetwork(
       this.simctl,
       process.env.VITEST ? { filterHostBinary: path.join(tmpdir(), 'tapflow-no-filter-host') } : {},
@@ -624,7 +614,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null }
     this.relayUrl = relayUrl
     const allDevices = await this.simctl.listDevices(listTimeoutMs)
-    this.revertLeftoverLean(allDevices)
+    this.tiers.revertLeftover(allDevices)
     this.restoreLeftoverAccessibility(allDevices)
     // A `disconnect()` during this await or the one above does not cancel the connect. Every caller
     // today exits the process on the next line (the CLI's SIGINT handlers); one that keeps running
@@ -816,7 +806,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       osVersion: d.osVersion,
       // A device with more than one panel folds, whatever its product family says (the Duo is an iPhone).
       formFactor: this.multiPanelDevices.has(d.id) ? 'foldable' : d.typeId ? this.formFactors.get(d.typeId) : undefined,
-      serviceTier: this.reportedTier(d),
+      serviceTier: this.tiers.reported(d),
     }))
   }
 
@@ -1285,8 +1275,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (!target) throw new PlatformError(`Device not found: ${deviceId}`)
       // A running device on another tier than the run asked for is restarted onto it: the services have to be off
       // from launch, and replaying on whatever the last boot left is what the tier exists to stop.
-      const retier = !fullErase && target.status === 'booted' && serviceTier !== undefined && leanSupported(target.osVersion)
-        && !sameServiceTier(this.leanStore.currentTier(deviceId), serviceTier)
+      const retier = !fullErase && this.tiers.needsRestart(target, serviceTier)
       // Read before anything below changes it: a Full reset shuts the device down itself, and `unknown`
       // (booting, shutting down) is a device paying a boot's cost now.
       const cold = fullErase || retier || target.status !== 'booted'
@@ -1348,7 +1337,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }
         // After the erase, not before: a failed erase boots the device back as it was found, and the tier is part of
         // that. The overrides live on the host, so the erase does not touch them either way.
-        this.prepareTier(target, serviceTier)
+        this.tiers.prepare(target, serviceTier)
         await this.simctl.boot(deviceId)
       } else {
         // Unconditionally, including when the list above said `booted`. That reading is already
@@ -1366,11 +1355,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           await this.simctl.shutdown(deviceId)
           state.softKeyboardVisible = false
           if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-          this.prepareTier(target, serviceTier)
+          this.tiers.prepare(target, serviceTier)
         } else if (target.status === 'shutdown') {
-          this.prepareTier(target, serviceTier)
-        } else if (leanSupported(target.osVersion) && !sameServiceTier(this.leanStore.currentTier(deviceId), this.defaultTier())) {
-          logger.info(`Service tier: ${target.name} is already running, so ${this.defaultTier().name} applies from its next boot`)
+          this.tiers.prepare(target, serviceTier)
+        } else {
+          this.tiers.noteLeftRunning(target)
         }
         await this.bootWithZombieRecovery(deviceId)
       }
@@ -1511,7 +1500,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // every path precisely so that case reaches here. Requiring an off→on transition would leave
       // that device unowned and put the resolvers back to refusing between two live simulators.
       this.ownedDevices.add(deviceId)
-      this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId, cold, serviceTier: this.reportedTier(target), ...(runResetReport ? { runReset: runResetReport } : {}) } })
+      this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId, cold, serviceTier: this.tiers.reported(target), ...(runResetReport ? { runReset: runResetReport } : {}) } })
       state.appLogs.resumeWatch()
       // The unsolicited report the protocol names on `device:ready`. It follows the ready rather than
       // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
@@ -1556,51 +1545,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       logger.warn(`iOS device ${deviceId} data missing on disk — erasing to recover, retrying boot once`)
       await this.simctl.erase(deviceId)
       await this.simctl.boot(deviceId)
-    }
-  }
-
-  // ── Lean mode ──────────────────────────────────────────────────────────────
-
-  /** The tier a boot gets when it does not ask for one: Lean mode's setting. A person's boot is always this. */
-  private defaultTier(): ServiceTier {
-    return { name: this.lean ? 'lean' : 'stock', keep: [] }
-  }
-
-  /** What the device boots with now, for the relay: the marker's tier, or `unsupported` on a runtime that cannot take one. */
-  private reportedTier(device: Device): ServiceTier | 'unsupported' {
-    return leanSupported(device.osVersion) ? this.leanStore.currentTier(device.id) : 'unsupported'
-  }
-
-  /**
-   * Called only when the device is known to be shut down: `launchd_sim` reads the store when it
-   * starts, and a write while it runs is not known to survive. So a device that was already up when
-   * asked for is booted as it is, and takes the default tier from its next boot through tapflow —
-   * unless a run asked for a tier, which restarts it (`retier` in `handleDeviceBoot`).
-   *
-   * **Every boot sets an exact tier**, the asked-for one or the default. Adding to whatever the last boot left
-   * is how a device a run left slim reached a person still slim (L2 review R4-S1).
-   *
-   * **A failure here never stops the boot.** A tier is an optimisation and booting is the job.
-   */
-  private prepareTier(device: Device, requested: ServiceTier | undefined): void {
-    const tier = requested ?? this.defaultTier()
-    try {
-      if (!leanSupported(device.osVersion)) {
-        if (tier.name !== 'stock') logger.info(`Service tier: ${tier.name} not applied to ${device.name} (${device.osVersion ?? 'unknown runtime'}) — iOS 18.5 or later only`)
-        return
-      }
-      this.leanStore.setTier(device.id, tier, labelsFor(tier))
-    } catch (e) {
-      logger.warn(`Service tier: could not set ${device.name} to ${tier.name}, booting it as it is:`, (e as Error).message)
-    }
-  }
-
-  /** Put back what Lean mode disabled on a device that is now shut down. A no-op for devices it never touched. */
-  private revertLean(deviceId: string): void {
-    try {
-      this.leanStore.revert(deviceId)
-    } catch (e) {
-      logger.warn(`Lean mode: could not restore ${deviceId}:`, (e as Error).message)
     }
   }
 
@@ -1917,20 +1861,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  /**
-   * A device left lean by a run that ended without shutting it down — a crash, a lost relay, a
-   * tester quitting the simulator — is put back here if it is off, whatever `lean` says now: if Lean
-   * mode is on, the next boot through tapflow applies it again. One still running is left alone,
-   * and a udid that no longer exists (the host directory outlives `simctl delete`) is not ours to count.
-   */
-  private revertLeftoverLean(devices: Device[]): void {
-    let marked: string[]
-    try { marked = this.leanStore.applied() } catch { return }
-    if (marked.length === 0) return
-    const off = new Set(devices.filter((d) => d.status === 'shutdown').map((d) => d.id))
-    for (const udid of marked) if (off.has(udid)) this.revertLean(udid)
-  }
-
   private async handleDeviceShutdown(sessionId: string, deviceId: string, requestId?: string): Promise<void> {
     const state = this.deviceStates.get(sessionId)
     if (!state) {
@@ -1987,7 +1917,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     try {
       await this.simctl.shutdown(deviceId)
       state.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
-      this.revertLean(deviceId)
+      this.tiers.revert(deviceId)
       // **After the shutdown lands, not with the teardown above.** Everything before this point is
       // the session's state, which is correct to drop the moment a shutdown is asked for. Ownership
       // is about the *device*, and a shutdown that throws leaves it running — forgetting it was ours
