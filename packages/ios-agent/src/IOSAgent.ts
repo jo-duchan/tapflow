@@ -6,8 +6,8 @@ import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, Netw
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
+  AgentControlOutbound, AgentDevicesApplied, InputErrorReason, ClipboardRead, ClipboardWrite, InputType, OpenUrlReplyBody,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 // Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
@@ -140,6 +140,7 @@ import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
 import { MANAGED_LABELS } from './serviceTiers.js'
 import { DeviceTiers } from './DeviceTiers.js'
+import { OfferedDevices } from './OfferedDevices.js'
 import {
   createKeyedSerialQueue,
   type AgentCapability,
@@ -316,7 +317,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly intervalMs: number | undefined
   private readonly reconnectDelays: number[]
   private readonly chromeLoader: DeviceChromeLoader
-  private readonly deviceFilter?: string
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
   private ws: WebSocket | null = null
@@ -386,13 +386,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
   private keyboardResetsPending = new Set<string>()
-  // **A multi-panel device (iPhone Duo) is known per device id, from the connect, not from a boot.** A
-  // reconnect re-seeds sessions with no `device:boot`, and `ensureTouchHelper` then builds the channel with
-  // nothing else to go on — so the answer must already be here, or an agent restart would hand the Duo an
-  // Indigo channel that answers success and lands nowhere.
-  private multiPanelDevices = new Set<string>()
-  // Each device's type, from the connect: re-sending a panel's frame after a fold has no boot to read it from.
-  private deviceTypeIds = new Map<string, string>()
   // Each multi-panel device's helper, panels and folds. Kept across a relay reconnect, unlike `deviceStates`.
   private readonly foldables: FoldableDevices
   private readonly physical: PhysicalOrientation
@@ -431,18 +424,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private lastSocketError: string | undefined
   private releaseStallWatch: (() => void) | null = null
   private relayUrl: string | null = null
-  /** The last device-type lookup that answered. A udid's type never changes, so on a reconnect whose
-   *  lookup fails this is still right — and the relay overwrites device fields on every register, so
-   *  falling back to nothing would blank a form factor it already had until the next reconnect. */
-  private formFactors = new Map<string, FormFactor>()
-  /** Device types the form-factor lookup has answered for, whether or not it gave them one. A watchOS or tvOS
-   *  simulator's type never gets a form factor, so asking by "has no answer" asked `simctl list devicetypes` again on
-   *  every re-read, every 30 s, for as long as one was on the Mac. */
-  private formFactorsAsked = new Set<string>()
-  /** Device type → integrated panels, from every lookup that answered. See `offerDevices` for why it only grows. */
-  private panelCounts = new Map<string, number>()
-  /** Multi-panel devices already reported as not offered, so a re-read does not say it again every 30 s. */
-  private unofferedSaid = new Set<string>()
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
   private readonly deviceWatcher: DeviceListWatcher
   private resourcesTimer: ReturnType<typeof setInterval> | null = null
@@ -452,6 +433,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private _reconnectAttempt = 0
   private readonly tiers: DeviceTiers
+  private readonly offeredDevices: OfferedDevices
 
   constructor(options: IOSAgentOptions = {}, simctl?: SimctlWrapper) {
     // IOSAgent는 직접 export되므로 AgentRegistry.canRun() 가드를 우회해 인스턴스화될 수 있다.
@@ -472,6 +454,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // Never the host's real store under vitest, for the reason given for `network` just below.
     this.tiers = new DeviceTiers(options.lean ?? false, options.leanStore
       ?? new LeanStore(process.env.VITEST ? path.join(tmpdir(), 'tapflow-no-lean-store') : undefined, MANAGED_LABELS))
+    this.offeredDevices = new OfferedDevices({ filter: options.deviceFilter, simctl: this.simctl, guest: this.guestHelperNative, tiers: this.tiers })
     // **Never the real filter under vitest.** Layer 1 is a system extension installed on the
     // developer's Mac, and `arm()` runs on every boot — so a suite that booted a mock device was
     // launching the notarized container app and rewriting the host's live filter configuration, once
@@ -563,8 +546,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       : {})
     this.typePanels = new TypePanels(this.simctl, this.chromeLoader)
     this.foldables = new FoldableDevices({
-      isMultiPanel: (deviceId) => this.multiPanelDevices.has(deviceId),
-      typeOf: (deviceId) => this.deviceTypeIds.get(deviceId),
+      isMultiPanel: (deviceId) => this.offeredDevices.isMultiPanel(deviceId),
+      typeOf: (deviceId) => this.offeredDevices.typeOf(deviceId),
       isWatched: (deviceId) => [...this.deviceStates.values()].some((s) => s.deviceId === deviceId && s.boots.booted),
       onPanel: (deviceId) => this.applyLitPanel(deviceId),
       onPosturesChanged: (deviceId) => {
@@ -578,11 +561,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }, {
       foldSettleMs: options.foldSettleMs, pollMs: options.panelPollMs, idlePollMs: options.panelIdlePollMs, quietMs: options.panelQuietMs,
     })
-    this.deviceFilter = options.deviceFilter
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.deviceWatcher = new DeviceListWatcher({
-      read: async () => this.offerDevices(await this.simctl.listDevices(RECONNECT_LIST_TIMEOUT_MS), false),
+      read: async () => this.offeredDevices.offer(await this.simctl.listDevices(RECONNECT_LIST_TIMEOUT_MS), false),
       send: (devices) => { if (this.ws) this.sendOn(this.ws, { type: 'agent:devices', devices }) },
       onReadError: (e) => logger.debug(`device list re-read failed, trying again later: ${e instanceof Error ? e.message : String(e)}`),
       intervalMs: options.deviceRereadMs,
@@ -619,7 +601,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // A `disconnect()` during this await or the one above does not cancel the connect. Every caller
     // today exits the process on the next line (the CLI's SIGINT handlers); one that keeps running
     // needs a generation check here before the socket is built.
-    const offered = await this.offerDevices(allDevices, true)
+    const offered = await this.offeredDevices.offer(allDevices, true)
 
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(relayUrl, this.wsClientOptions())
@@ -732,82 +714,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
       ws.once('error', (e) => { clearTimeout(timer); reject(e) })
     })
-  }
-
-  /**
-   * What this agent offers the relay out of `allDevices`: the `--device` filter, each device's form factor, and
-   * multi-panel devices left out where this Mac cannot drive them. Shared by the register and the periodic re-read
-   * (#1085), so the two cannot offer different lists.
-   *
-   * `refresh` re-reads every device type and panel count, which a connect does. A re-read asks only about types it has
-   * not seen, and only ever adds to what it knows: a type's panels do not change, and `integratedPanelCounts` reads a
-   * plist it cannot open as one panel, so asking again could drop a Duo that is in use onto the Indigo path, where
-   * input answers success and lands nowhere.
-   */
-  private async offerDevices(allDevices: Device[], refresh: boolean): Promise<DeviceReport[]> {
-    const devices = this.deviceFilter
-      ? allDevices.filter((d) => d.name === this.deviceFilter || d.id === this.deviceFilter)
-      : allDevices
-    // An answer the lookup cannot give costs the field, not the register: a viewer draws a device with
-    // no form factor as a phone, which is what it did before there was one. A reconnect falls back to
-    // the last answer rather than to none (see `formFactors`).
-    if (refresh || allDevices.some((d) => d.typeId && !this.formFactorsAsked.has(d.typeId))) {
-      await this.simctl.formFactorsByType().then(
-        (map) => {
-          this.formFactors = map
-          this.formFactorsAsked = new Set([...map.keys(), ...allDevices.flatMap((d) => (d.typeId ? [d.typeId] : []))])
-        },
-        (e: unknown) => {
-          logger.warn(`device types unavailable, registering with the last known form factors: ${e instanceof Error ? e.message : String(e)}`)
-        },
-      )
-    }
-    // Whether each device has more than one integrated panel. A failed lookup keeps the last answer, like the
-    // form factors above; with no answer at all every device stays on the Indigo path, which is how a
-    // multi-panel device behaved before this existed. Wrapped so a simctl without the method cannot throw here.
-    const types = [...new Set(allDevices.flatMap((d) => (d.typeId ? [d.typeId] : [])))]
-    const ask = refresh ? types : types.filter((t) => !this.panelCounts.has(t))
-    if (ask.length > 0) {
-      await Promise.resolve()
-        .then(() => this.simctl.integratedPanelCounts(ask))
-        .then(
-          (counts) => { for (const [type, n] of counts) this.panelCounts.set(type, n) },
-          (e: unknown) => logger.warn(`could not read the devices' panels, keeping the last answer: ${e instanceof Error ? e.message : String(e)}`),
-        )
-    }
-    const multiPanel = allDevices.filter((d) => d.typeId && (this.panelCounts.get(d.typeId) ?? 1) > 1).map((d) => d.id)
-    const typeIds = allDevices.flatMap((d) => (d.typeId ? [[d.id, d.typeId] as const] : []))
-    if (refresh) {
-      this.multiPanelDevices = new Set(multiPanel)
-      this.deviceTypeIds = new Map(typeIds)
-    } else {
-      for (const id of multiPanel) this.multiPanelDevices.add(id)
-      for (const [id, type] of typeIds) this.deviceTypeIds.set(id, type)
-    }
-    // **A multi-panel device this Mac cannot drive is not offered.** Its input has no other path, so listing it
-    // would let a tester — or an MCP agent's `list_devices` — pick a device that boots and then refuses.
-    let offered = devices
-    if (devices.some((d) => this.multiPanelDevices.has(d.id))) {
-      const reason = await this.guestHelperNative.unavailableReason().catch((e: unknown) => String(e))
-      if (reason) {
-        const left = devices.filter((d) => this.multiPanelDevices.has(d.id))
-        // Said once per device, not on every re-read.
-        const unsaid = left.filter((d) => !this.unofferedSaid.has(d.id))
-        if (unsaid.length > 0) logger.warn(`not offering ${unsaid.map((d) => d.name).join(', ')}: ${reason}`)
-        for (const d of left) this.unofferedSaid.add(d.id)
-        offered = devices.filter((d) => !this.multiPanelDevices.has(d.id))
-      }
-    }
-    return offered.map((d) => ({
-      id: d.id,
-      name: d.name,
-      platform: d.platform,
-      status: d.status,
-      osVersion: d.osVersion,
-      // A device with more than one panel folds, whatever its product family says (the Duo is an iPhone).
-      formFactor: this.multiPanelDevices.has(d.id) ? 'foldable' : d.typeId ? this.formFactors.get(d.typeId) : undefined,
-      serviceTier: this.tiers.reported(d),
-    }))
   }
 
   /** The relay made sessions for devices that appeared and removed the ones for devices that left (#1085). A removed
@@ -1018,7 +924,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // A multi-panel device shows its lit panel's frame; until the panels are known it gets the model's, and
     // `applyLitPanel` replaces it once they are.
     // A multi-panel device's scale comes with its first frame, from its type, so a viewer sizes it once.
-    const multiPanel = this.multiPanelDevices.has(device.id) && device.typeId
+    const multiPanel = this.offeredDevices.isMultiPanel(device.id) && device.typeId
     const [chrome, basis] = await Promise.all([
       this.chromeLoader.load(device.typeId ?? device.name, this.chromePanel(device.id)),
       multiPanel ? this.typePanels.scaleBasis(multiPanel) : undefined,
@@ -1030,7 +936,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.chromeSettled = true
     if (!chrome) {
       // The model's frame did not load; the lit panel's has its own and may.
-      if (this.multiPanelDevices.has(device.id)) void this.resendChrome(device.id)
+      if (this.offeredDevices.isMultiPanel(device.id)) void this.resendChrome(device.id)
       return true
     }
     state.sentRotation = this.chromeRotation(device.id)
@@ -1043,7 +949,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // A multi-panel device's panels can become known while the load above was running — the helper reads them
     // in parallel with the boot — and the frame just sent may be the model's. Settled here, from whichever
     // side finishes last: `resendChrome` replaces it only if the lit panel's frame differs.
-    if (this.multiPanelDevices.has(device.id)) void this.resendChrome(device.id)
+    if (this.offeredDevices.isMultiPanel(device.id)) void this.resendChrome(device.id)
     return true
   }
 
@@ -1060,7 +966,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     let stream: ReadableStream<StreamFrame>
     if (this.intervalMs !== undefined) {
       state.captureStreamer = null
-      const display = this.multiPanelDevices.has(state.deviceId)
+      const display = this.offeredDevices.isMultiPanel(state.deviceId)
         ? () => (this.foldables.changing(state.deviceId) ? undefined : this.foldables.litPanel(state.deviceId)?.screenId)
         : undefined
       stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs, display).start()
@@ -1072,7 +978,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       })
       // A multi-panel device is captured at its lit panel; a restart re-applies it here, since a stdin switch
       // lives only as long as the helper it was written to.
-      const panel = this.multiPanelDevices.has(state.deviceId) ? this.foldables.litPanel(state.deviceId) : null
+      const panel = this.offeredDevices.isMultiPanel(state.deviceId) ? this.foldables.litPanel(state.deviceId) : null
       const capture = new ScreenCaptureStreamer(state.deviceId, this.fps, useH264 ? 'h264' : 'jpeg', maxSize,
         panel ? { width: panel.width, height: panel.height } : null)
       state.captureStreamer = capture
@@ -1423,7 +1329,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // reading and nothing remembered — and **for a run**: a flow replays from the same orientation every time,
       // whatever a person left the device in (`runReset` is a run's boot; review finding). Queued with the
       // rotations, so one still in flight lands first. A multi-panel device reads its own through its helper.
-      if (!this.multiPanelDevices.has(deviceId)) {
+      if (!this.offeredDevices.isMultiPanel(deviceId)) {
         await this.enqueueRotation(deviceId, async () => {
           if (runReset || !(await this.heldSingle(deviceId))) await this.standUp(deviceId)
         })
@@ -1437,7 +1343,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // **A session with no frame cannot be told the turn**: no `session:chrome` goes out, and its viewer draws
       // the device upright, as one always started. So that device is stood up, the old guarantee for the one
       // viewer that still relies on it (review finding).
-      if (!this.multiPanelDevices.has(deviceId) && !state.loadedChrome && this.physical.last(deviceId) !== 'portrait') {
+      if (!this.offeredDevices.isMultiPanel(deviceId) && !state.loadedChrome && this.physical.last(deviceId) !== 'portrait') {
         await this.enqueueRotation(deviceId, async () => { await this.standUp(deviceId) })
       }
       // **A multi-panel device is usable only through its helper**, so the boot is not ready until the helper
@@ -1446,7 +1352,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       //
       // No helper at all is a socket that closed before `sendChromeData` built the channel: the boot carries on
       // as a single-panel one does, and the relay loss that follows retires it — not a refusal to shut down for.
-      const guest = this.multiPanelDevices.has(deviceId) ? this.foldables.helper(deviceId) : undefined
+      const guest = this.offeredDevices.isMultiPanel(deviceId) ? this.foldables.helper(deviceId) : undefined
       if (guest) {
         let limit: ReturnType<typeof setTimeout> | undefined
         const ready = await Promise.race([
@@ -1483,7 +1389,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // **`device:ready` means a client can act on the device**, so a single-panel device's touch helper — started
       // by `sendChromeData` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
       // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
-      const touchReady = this.multiPanelDevices.has(deviceId) ? null : this.awaitTouchReady(state)
+      const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : this.awaitTouchReady(state)
       const streamWs = await this.openStreamWs(state)
       await touchReady
       if (boot.isStale()) {
@@ -1506,7 +1412,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
       // a boot that armed nothing still has to say so rather than leaving the control blank.
       void this.reportNetworkState(sessionId)
-      if (this.multiPanelDevices.has(deviceId)) void this.sendPostures(state)
+      if (this.offeredDevices.isMultiPanel(deviceId)) void this.sendPostures(state)
       // An automation client's first selector step would otherwise spend the runner's cold start inside its timeout, and
       // a person Flow Capture records would have their first field read only after it (~12 s measured, #1135).
       if (warmTree) this.uiTreeReader.warm(deviceId)
@@ -2063,7 +1969,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * answer success and land on a dark panel or nowhere.
    */
   private createInputChannel(deviceId: string): InputChannel {
-    if (!this.multiPanelDevices.has(deviceId)) return new TouchHelper(deviceId)
+    if (!this.offeredDevices.isMultiPanel(deviceId)) return new TouchHelper(deviceId)
     this.foldables.start(deviceId)
     return new FoldableInput({
       guest: () => this.foldables.helper(deviceId) ?? null,
@@ -2078,14 +1984,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * device, and until both the orientation and the lit panel have been read.
    */
   private chromeRotation(deviceId: string): ChromeData['streamRotation'] {
-    if (!this.multiPanelDevices.has(deviceId)) {
+    if (!this.offeredDevices.isMultiPanel(deviceId)) {
       const single = this.physical.last(deviceId)
       return single ? ORIENTATION_DEGREES[single] : undefined
     }
     const held = this.physical.last(deviceId)
     const panel = this.foldables.litPanel(deviceId)
     if (!held || !panel) return undefined
-    const typeId = this.deviceTypeIds.get(deviceId)
+    const typeId = this.offeredDevices.typeOf(deviceId)
     const native = typeId ? this.typePanels.nativeOrientation(typeId, panel.deviceName) : 0
     return ((ORIENTATION_DEGREES[held] + 360 - native) % 360) as Rotation
   }
@@ -2102,7 +2008,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /** The lit panel's frame for `DeviceChromeLoader`, or undefined for a single-panel device or an unknown panel. */
   private chromePanel(deviceId: string): ChromePanel | undefined {
-    if (!this.multiPanelDevices.has(deviceId)) return undefined
+    if (!this.offeredDevices.isMultiPanel(deviceId)) return undefined
     const panel = this.foldables.litPanel(deviceId)
     return panel ? panelFrame(panel) : undefined
   }
@@ -2123,7 +2029,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * caches the last one for a re-joining viewer.
    */
   private async resendChrome(deviceId: string): Promise<void> {
-    const typeId = this.deviceTypeIds.get(deviceId)
+    const typeId = this.offeredDevices.typeOf(deviceId)
     const panel = this.chromePanel(deviceId)
     if (!typeId || !panel) return
     const [chrome, basis] = await Promise.all([this.chromeLoader.load(typeId, panel), this.typePanels.scaleBasis(typeId)])
@@ -2189,7 +2095,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     await this.enqueueRotation(deviceId, async () => {
       if (isStale()) return
       try {
-        if (this.multiPanelDevices.has(deviceId)) {
+        if (this.offeredDevices.isMultiPanel(deviceId)) {
           await this.foldables.turnHeld(deviceId, undefined, 'portrait', isStale)
           this.applyLitPanel(deviceId)
         } else {
@@ -2534,7 +2440,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const target = payload?.orientation
         void this.enqueueRotation(state.deviceId, async () => {
           const live = this.deviceStates.get(sessionId) ?? state
-          if (this.multiPanelDevices.has(live.deviceId)) {
+          if (this.offeredDevices.isMultiPanel(live.deviceId)) {
             await this.foldables.turnHeld(live.deviceId, payload?.direction, target)
             this.applyLitPanel(live.deviceId)
             return
@@ -2989,7 +2895,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
-    if (!this.multiPanelDevices.has(state.deviceId)) {
+    if (!this.offeredDevices.isMultiPanel(state.deviceId)) {
       const stale = state.boots.staleAfterRestartOrQuit()
       const fromApp = await this.inApp.readTree(state.deviceId, bundleId)
       if (fromApp) return fromApp
@@ -2999,7 +2905,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (stale() || !this.app.current(state.deviceId)) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
     }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
-    if (!this.multiPanelDevices.has(state.deviceId)) return read
+    if (!this.offeredDevices.isMultiPanel(state.deviceId)) return read
     // The turn only: the aspect is of the tree's own space, which a multi-panel device's turn is not (#1116, #1196).
     const { interfaceTurn: _turn, ...rest } = read
     return rest
@@ -3018,7 +2924,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
     const deviceId = state.deviceId
     const bundleId = this.app.current(deviceId) ?? ''
-    const inApp = bundleId !== '' && targets.length > 0 && !this.multiPanelDevices.has(deviceId)
+    const inApp = bundleId !== '' && targets.length > 0 && !this.offeredDevices.isMultiPanel(deviceId)
       && this.inApp.answersReach(deviceId, bundleId)
     if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
     const stale = state.boots.staleAfterRestartOrQuit()
@@ -3310,7 +3216,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * or an external panel switch is still pending (`PANEL_HOLD_MS`). Single-panel devices omit `--display`.
    */
   private async takeScreenshot(deviceId: string, format?: 'png' | 'jpeg'): Promise<Buffer> {
-    if (!this.multiPanelDevices.has(deviceId)) {
+    if (!this.offeredDevices.isMultiPanel(deviceId)) {
       return format === undefined
         ? this.simctl.screenshot(deviceId)
         : this.simctl.screenshot(deviceId, format)

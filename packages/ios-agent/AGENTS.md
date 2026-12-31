@@ -296,7 +296,7 @@ asymmetry is a decision, and it is why iOS never sends `unsupported` for a butto
 ### The device list is re-read every 30 s (#1085)
 
 For a relay that announced `'device-updates'`, `DeviceListWatcher` (agent-core) re-reads `simctl list` and sends
-`agent:devices` when the list changed. `offerDevices` builds the list for both the register and the re-read, so the
+`agent:devices` when the list changed. `OfferedDevices` builds the list for both the register and the re-read, so the
 `--device` filter, form factors and the multi-panel exclusion cannot differ between them. **A re-read only adds to
 what it knows about device types**: it asks `integratedPanelCounts` only about a type it has not seen, because that
 call reads a plist it cannot open as one panel, and asking again could drop a Duo in use onto the Indigo path. A
