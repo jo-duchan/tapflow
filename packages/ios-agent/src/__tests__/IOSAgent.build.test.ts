@@ -21,18 +21,20 @@ const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }
 let root: string
 let temp: string
 
-/** `files` by path, archived as `name`; a path ending in `/` is a folder. */
-function archive(name: string, files: Record<string, string>): string {
+/** `files` by path, archived as `name`; a path ending in `/` is a folder. `locked` folders are archived without write permission. */
+function archive(name: string, files: Record<string, string>, locked: string[] = []): string {
   const src = fs.mkdtempSync(path.join(root, 'src-'))
   for (const [file, text] of Object.entries(files)) {
     fs.mkdirSync(path.join(src, file.endsWith('/') ? file : path.dirname(file)), { recursive: true })
     if (!file.endsWith('/')) fs.writeFileSync(path.join(src, file), text)
   }
+  for (const dir of locked) fs.chmodSync(path.join(src, dir), 0o555)
   const out = path.join(fs.mkdtempSync(path.join(root, 'out-')), name)
   const tops = [...new Set(Object.keys(files).map((f) => f.split('/')[0]!))]
   const made = name.toLowerCase().endsWith('.zip')
     ? spawnSync('zip', ['-q', '-r', out, ...tops], { cwd: src })
     : spawnSync('tar', ['-czf', out, '-C', src, ...tops])
+  for (const dir of [...locked].reverse()) fs.chmodSync(path.join(src, dir), 0o755)
   expect(made.status).toBe(0)
   return out
 }
@@ -119,6 +121,72 @@ describe('IOSAgent build install', () => {
     await expect(s.agent.installBuild('dev-1', good)).rejects.toThrow('no space')
     await expect(s.agent.installBuild('dev-1', archive('B.app.zip', { 'readme.txt': 'x' }))).rejects.toThrow(ValidationError)
     expect(fs.readdirSync(temp)).toEqual([])
+  })
+
+  // `simctl install` refuses such a folder with `Permission denied` (measured on iOS 26.5).
+  it.each(['A.app.zip', 'A.tar.gz'])('gives simctl folders it can copy when %s holds read-only ones', async (name) => {
+    const s = setup()
+    const modes: string[] = []
+    s.simctl.installApp.mockImplementationOnce(async (_udid, app) => {
+      for (const p of ['', 'Locked', 'Locked/deep']) modes.push((fs.statSync(path.join(app, p)).mode & 0o777).toString(8))
+    })
+    const files = { 'A.app/Info.plist': 'x', 'A.app/Locked/deep/file': 'x' }
+    await s.agent.installBuild('dev-1', archive(name, files, ['A.app/Locked/deep', 'A.app/Locked', 'A.app']))
+    expect(modes).toEqual(['755', '755', '755'])
+    expect(fs.readdirSync(temp)).toEqual([])
+  })
+
+  it('leaves a folder a link in the build points to as it was', async () => {
+    const s = setup()
+    const outside = path.join(root, 'outside')
+    fs.mkdirSync(outside)
+    fs.chmodSync(outside, 0o555)
+    const file = archive('A.tar.gz', { 'A.app/Info.plist': 'x' })
+    fakeTool('tar', `mkdir -p "$4/A.app" && ln -s "${outside}" "$4/A.app/link"`)
+    await s.agent.installBuild('dev-1', file)
+    expect(s.placed).toEqual(['link'])
+    expect(fs.statSync(outside).mode & 0o777).toBe(0o555)
+  })
+
+  it('says why an archive was refused, and deletes it, when it left a read-only folder', async () => {
+    const s = setup()
+    const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
+    fakeTool('unzip', 'mkdir -p "$5/A.app/Locked/deep" && chmod 555 "$5/A.app/Locked"; echo broken >&2; exit 3')
+    await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
+    expect(fs.readdirSync(temp)).toEqual([])
+  })
+
+  it('leaves the answer to the tool and simctl when the folders could not be made writable', async () => {
+    const s = setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('name too long'))
+    try {
+      const file = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
+      await s.agent.installBuild('dev-1', file)
+      expect(s.placed).toEqual(['Info.plist'])
+      expect(warn.mock.calls.flat().join(' ')).toContain('could not make the folders of A.app.zip writable: name too long')
+      fakeTool('unzip', 'echo broken >&2; exit 3')
+      await expect(s.agent.installBuild('dev-1', file)).rejects.toThrow(/ \(unzip: broken\)$/)
+    } finally {
+      stat.mockRestore()
+      warn.mockRestore()
+    }
+  })
+
+  it('says how the install ended when its folder could not be deleted', async () => {
+    const s = setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    try {
+      const good = archive('A.app.zip', { 'A.app/Info.plist': 'x' })
+      await s.agent.installBuild('dev-1', good)
+      expect(warn.mock.calls.flat().join(' ')).toMatch(/could not delete .*tapflow-install-.*: busy/)
+      s.simctl.installApp.mockRejectedValueOnce(new Error('no space'))
+      await expect(s.agent.installBuild('dev-1', good)).rejects.toThrow('no space')
+    } finally {
+      rm.mockRestore()
+      warn.mockRestore()
+    }
   })
 
   it('keeps two installs of one build apart', async () => {
