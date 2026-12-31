@@ -114,7 +114,8 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
-import { IOSAgent, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
+import { IOSAgent, type IOSAgentOptions } from '../IOSAgent'
+import { streamRestartPlan } from '../SessionStream'
 import type { OfferedDevices } from '../OfferedDevices'
 import type { ScreenReads } from '../ScreenReads'
 import { SessionBoots } from '../SessionBoots'
@@ -3982,15 +3983,15 @@ describe('IOSAgent', () => {
       await new Promise((r) => setTimeout(r, 50))
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-next', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
       await waitForType(browser, 'device:ready')
-      const live = [...(agent as unknown as { deviceStates: Map<string, { streamWs: unknown }> }).deviceStates.values()][0]!
-      const newer = live.streamWs
+      const live = [...(agent as unknown as { deviceStates: Map<string, { stream: { socket: unknown } }> }).deviceStates.values()][0]!
+      const newer = live.stream.socket
       release()
       const e = await superseded
       expect(e['requestId']).toBe('rq-run')
       await new Promise((r) => setTimeout(r, 50))
-      // `openStreamWs` assigns the state's socket before it awaits, so a superseded boot reaching it took the newer
+      // `SessionStream.open` takes its socket before it awaits, so a superseded boot reaching it took the newer
       // boot's stream reference — the later stale check answers the request but cannot give the reference back.
-      expect(live.streamWs).toBe(newer)
+      expect(live.stream.socket).toBe(newer)
       expect(guest.lines()).not.toContain('orient portrait')
       expect(world.world.held).toBe('landscapeRight')
       agent.disconnect()
@@ -5826,7 +5827,7 @@ describe('IOSAgent', () => {
       //   - a 30ms mock + `events.push('ready')` after `await waitForType` stamps the *read* rather
       //     than the arrival, and the stream handoff between the two outlasts 30ms;
       //   - releasing the wait as soon as it had been called still ran ahead of the mutated path,
-      //     because `openStreamWs` sits between the mutation site and `device:ready`.
+      //     because `SessionStream.open` sits between the mutation site and `device:ready`.
       // `presentDevice` is the first thing after the wait and it sends `session:deviceInfo`
       // synchronously, so with the await gone it arrives with nothing in front of it to hide behind.
       const simctl = mockSimctl(false)
@@ -6461,8 +6462,8 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; boots: SessionBoots }
-        const streamWs = state.streamWs
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { stream: { socket: WebSocket | null }; boots: SessionBoots }
+        const streamWs = state.stream.socket
         expect(streamWs).not.toBeNull()
         const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
         const forget = vi.spyOn(AppAccessibility.prototype, 'forget')
@@ -6470,7 +6471,7 @@ describe('IOSAgent', () => {
           { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
         ])
         await vi.waitFor(() => expect(streamWs!.readyState).toBe(WebSocket.CLOSED))
-        expect(state.streamWs).toBeNull()
+        expect(state.stream.socket).toBeNull()
         expect(state.boots.booted).toBe(false)
         // What runs against the device stops as on tapflow's own shutdown, and the list goes at the next read.
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
@@ -6495,7 +6496,7 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; boots: SessionBoots }
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { stream: { socket: WebSocket | null }; boots: SessionBoots }
         const booted = await simctl.listDevices()
         let release: ((d: typeof booted) => void) | null = null
         vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { release = r }))
@@ -6505,10 +6506,10 @@ describe('IOSAgent', () => {
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b2', payload: { deviceId: 'dev-1' } }))
         await again
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(helpersBefore))
-        const streamWs = state.streamWs
+        const streamWs = state.stream.socket
         release!(booted.map((d) => ({ ...d, status: 'shutdown' })))
         await new Promise((r) => setTimeout(r, 300))
-        expect(state.streamWs).toBe(streamWs)
+        expect(state.stream.socket).toBe(streamWs)
         expect(streamWs?.readyState).toBe(WebSocket.OPEN)
         expect(state.boots.booted).toBe(true)
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).not.toHaveBeenCalled()
@@ -6522,14 +6523,14 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { stream: { socket: WebSocket | null } }
         vi.mocked(simctl.listDevices).mockResolvedValue([
           { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'unknown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
         ])
         const before = vi.mocked(simctl.screenshot).mock.calls.length
         await new Promise((r) => setTimeout(r, 800))
         expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
-        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        expect(state.stream.socket?.readyState).toBe(WebSocket.OPEN)
         agent.disconnect(); browser.close()
       })
 
@@ -6540,12 +6541,12 @@ describe('IOSAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
         await ready
-        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { stream: { socket: WebSocket | null } }
         vi.mocked(simctl.listDevices).mockRejectedValue(new Error('CoreSimulator busy'))
         const before = vi.mocked(simctl.screenshot).mock.calls.length
         await new Promise((r) => setTimeout(r, 800))
         expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
-        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        expect(state.stream.socket?.readyState).toBe(WebSocket.OPEN)
         agent.disconnect(); browser.close()
       })
 
@@ -6689,14 +6690,16 @@ describe('IOSAgent', () => {
         const sent = vi.spyOn(agent as unknown as { sendMsg(m: unknown): void }, 'sendMsg')
 
         deliver(agent, { type: 'device:boot', requestId: 'own', sessionId, payload: { deviceId: 'dev-1', secureContext: true } })
-        const before = { ...state }
+        // The stream's fields too: what the viewer can show is set by a boot, and a refused one must not set it.
+        const held = () => ({ ...state, stream: { ...(state as unknown as { stream: object }).stream } })
+        const before = held()
         const other = { deviceId: 'dev-2', resetMode: 'full-erase', acceptH264: true, secureContext: false, external: true }
         sent.mockClear()
         deliver(agent, { type: 'device:boot', requestId: 'b', sessionId, payload: other })
         deliver(agent, { type: 'device:boot', sessionId, payload: other })
         deliver(agent, { type: 'device:shutdown', requestId: 's', sessionId, payload: { deviceId: 'dev-2' } })
         deliver(agent, { type: 'device:shutdown', sessionId, payload: { deviceId: 'dev-2' } })
-        expect({ ...state }).toEqual(before)
+        expect(held()).toEqual(before)
         expect(sent.mock.calls.map(([m]) => m)).toEqual([
           { type: 'device:boot-error', sessionId, requestId: 'b', message: BOOT_OTHER_DEVICE },
           { type: 'device:shutdown-error', sessionId, requestId: 's', message: SHUTDOWN_OTHER_DEVICE },
@@ -8560,8 +8563,12 @@ describe('IOSAgent', () => {
       else process.env.TAPFLOW_IOS_CODEC = ORIG_CODEC
     })
 
-    // Boots via the ScreenCaptureStreamer path and returns the codec the streamer got.
     async function bootAndGetCodec(bootPayload: Record<string, unknown>): Promise<string> {
+      return (await bootAndCapture(bootPayload)).codec
+    }
+
+    // Boots via the ScreenCaptureStreamer path, asks for a keyframe once, and returns what the streamer got.
+    async function bootAndCapture(bootPayload: Record<string, unknown>): Promise<{ codec: string; maxSize: number; keyframes: number }> {
       MockCapture.mockClear()
       const agent = new IOSAgent({}, mockSimctl(true)) // no intervalMs → ScreenCaptureStreamer
       await agent.connect(`ws://127.0.0.1:${port}`)
@@ -8582,11 +8589,20 @@ describe('IOSAgent', () => {
       // Sync on the streamer itself, which is what this test actually asserts.
       await vi.waitFor(() => expect(MockCapture.mock.calls.length).toBeGreaterThan(0), { timeout: 2000 })
       const calls = MockCapture.mock.calls
-      const codec = calls[calls.length - 1]?.[2] as string
+      const [, , codec, maxSize] = calls[calls.length - 1]!
+      const capture = MockCapture.mock.results[calls.length - 1]!.value as { requestKeyframe: ReturnType<typeof vi.fn> }
+      (agent as unknown as { handleRelayMessage(m: unknown): void }).handleRelayMessage({ type: 'stream:request-idr', sessionId: agent.sessionId })
       agent.disconnect()
       browser.close()
-      return codec
+      return { codec: codec!, maxSize: maxSize!, keyframes: capture.requestKeyframe.mock.calls.length }
     }
+
+    it('captures at the size the viewer can take, and asks the capture for the keyframe the relay wants', async () => {
+      const near = await bootAndCapture({ secureContext: true })
+      const far = await bootAndCapture({ secureContext: false, external: true })
+      expect(far.maxSize).not.toBe(near.maxSize)
+      expect([near.keyframes, far.keyframes]).toEqual([1, 1])
+    })
 
     it('streams H.264 when env=h264 and the browser accepts it', async () => {
       process.env.TAPFLOW_IOS_CODEC = 'h264'
@@ -8932,6 +8948,24 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       releases[0]()
       await vi.waitFor(() => expect(reports()).toBe(1))
+      agent.disconnect()
+    })
+
+    it('counts a device that is streaming as a slot taken', async () => {
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
+      const { internals, releases } = holdSamples(agent)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      releases[0]()
+      const slots = () => (internals.sendOn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([, m]) => m as { type: string; resources: { slotsAvailable: number; slotsTotal: number } })
+        .filter((m) => m.type === 'agent:resources').map((m) => m.resources.slotsTotal - m.resources.slotsAvailable)
+      await vi.waitFor(() => expect(slots()).toEqual([0]))
+      ;(agent as unknown as { handleRelayMessage(m: unknown): void }).handleRelayMessage({ type: 'device:boot', requestId: 'rq-slot', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } })
+      const state = (agent as unknown as { deviceStates: Map<string, { stream: { running: boolean } }> }).deviceStates.get(agent.sessionId!)!
+      await vi.waitFor(() => expect(state.stream.running).toBe(true), { timeout: 3000 })
+      void internals.reportResources()
+      releases[1]()
+      await vi.waitFor(() => expect(slots()).toEqual([0, 1]))
       agent.disconnect()
     })
 

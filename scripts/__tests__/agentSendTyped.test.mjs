@@ -14,7 +14,7 @@ import { join } from 'node:path'
 // It matches **serialization**, not a spelling of `.send`. Three earlier drafts of this check were bypassed
 // in review by renaming the socket: `streamWs.send(JSON.stringify(…))` and `const alias = this.ws;
 // alias?.send(…)` both walked past a pattern keyed on `this.ws`, and the first is not hypothetical —
-// `streamWs` is in scope in `startBinaryStream`, and the relay dispatches a text frame from a stream socket
+// `streamWs` is in scope where the agents pump their streams, and the relay dispatches a text frame from a stream socket
 // through the same agent cases. `const p = JSON.stringify(m); alias?.send(p)` defeated it too.
 //
 // So the rule is: in a file that writes to a socket, `JSON.stringify` appears only inside a send helper.

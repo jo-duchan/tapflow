@@ -30,12 +30,7 @@ const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'netwo
 import {
   createResourceSampler,
   RESOURCE_REPORT_INTERVAL_MS,
-  registerStreamWs,
   disableNagle,
-  createKeyframeAwareSender,
-  pickMaxSize,
-  createRateLimitedDropWarn,
-  createThroughputSampler,
   createSleepBlocker,
   acquireLoopStallWatch,
   describeRelayLoss,
@@ -43,11 +38,6 @@ import {
   type SleepBlocker,
   getMachineId,
   isLocalhostWss,
-  DEFAULT_BACKPRESSURE_BYTES,
-  writeEnvelopeHeader,
-  rewriteLowLatencySpsInFrame,
-  CODEC_JPEG,
-  CODEC_H264,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import { SimctlWrapper, isDeviceMissingError, firstLine } from './SimctlWrapper.js'
@@ -73,7 +63,7 @@ import { BuildInstaller } from './BuildInstaller.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { SessionAudio } from './SessionAudio.js'
-import { MjpegStreamer } from './MjpegStreamer.js'
+import { SessionStream, type SessionStreamDeps } from './SessionStream.js'
 import { TextTyper } from './TextTyper.js'
 import { FoldableDevices } from './FoldableDevices.js'
 import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
@@ -188,21 +178,11 @@ interface DeviceState {
   sessionId: string
   deviceId: string
   boots: SessionBoots
-  streamWs: WebSocket | null
   appLogs: SessionAppLogs
-  streamReader: ReadableStreamDefaultReader<StreamFrame> | null
-  // Current capture streamer (ScreenCaptureStreamer path only) — lets the relay
-  // request an on-demand IDR for drop-to-keyframe recovery. null on the MjpegStreamer path.
-  captureStreamer: ScreenCaptureStreamer | null
   /** The device frame its viewer has. */
   frame: SessionFrame
   input: SessionInput
-  // Browser-reported H.264 decode capability from device:boot. false (default) =
-  // stream JPEG. Persisted so a stream reconnect re-picks the same codec.
-  acceptH264: boolean
-  // Viewer context from device:boot → downscale tier (native / 1280 / 1000).
-  secureContext: boolean
-  external: boolean
+  stream: SessionStream
   audio: SessionAudio
 }
 
@@ -210,7 +190,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly simctl: SimctlWrapper
   private readonly network: SimulatorNetwork
   private readonly fps: number
-  private readonly intervalMs: number | undefined
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -275,6 +254,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly guestHelperNative: GuestHelperNative
   private readonly helperBootReadyMs: number
   private readonly inputDeps: SessionInputDeps
+  private readonly streamDeps: SessionStreamDeps
   private readonly uiTreeReader = new XCUITreeReader()
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
@@ -456,7 +436,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       })
     }
     this.fps = options.fps ?? 30
-    this.intervalMs = options.intervalMs
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
     const chromeLoader = options.chromeLoader ?? new DeviceChromeLoader(process.env.VITEST
       ? { run: () => Promise.reject(new Error('no chrome under vitest')) }
@@ -493,6 +472,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       sessions: () => this.deviceStates.values(),
       send: (message) => this.sendMsg(message),
     })
+    this.streamDeps = {
+      simctl: this.simctl,
+      devices: this.offeredDevices,
+      foldables: this.foldables,
+      fps: this.fps,
+      intervalMs: options.intervalMs,
+      connect: () => new WebSocket(this.relayUrl!, this.wsClientOptions()),
+      stopping: () => this._stopping,
+      listedStatus: (deviceId) => this.listedStatus(deviceId),
+    }
     this.inputDeps = {
       simctl: this.simctl,
       app: this.app,
@@ -719,17 +708,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         sessionId,
         deviceId,
         boots,
-        streamWs: null,
         appLogs: new SessionAppLogs({
           sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
         }, this.appLogsDeps),
-        streamReader: null,
-        captureStreamer: null,
         frame,
         input: new SessionInput({ sessionId, deviceId, boots, frame }, this.inputDeps),
-        acceptH264: false,
-        secureContext: false,
-        external: false,
+        stream: new SessionStream({ sessionId, deviceId, quit: (streamWs) => this.endStreamOfQuitDevice(state, streamWs) }, this.streamDeps),
         audio: new SessionAudio(deviceId, boots),
       }
       this.deviceStates.set(sessionId, state)
@@ -820,7 +804,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       ])
       // A reconnect while sampling replaced the socket: this report has nowhere to go.
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return
-      const bootedCount = Array.from(this.deviceStates.values()).filter((s) => s.streamReader !== null).length
+      const bootedCount = Array.from(this.deviceStates.values()).filter((s) => s.stream.running).length
       const slotsTotal = this.deviceStates.size
       this.sendOn(ws, {
         type: 'agent:resources',
@@ -851,14 +835,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     void this.network.forget(state.deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a retired device:', (e as Error).message)
     })
-    state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
-    state.streamReader = null
-    state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
+    state.stream.stopCapture()
     state.audio.stop()
     state.input.stop()
     state.boots.booted = false
-    state.streamWs?.close()
-    state.streamWs = null
+    state.stream.closeSocket()
   }
 
   /** Resolves `false` when a newer boot or a relay loss retired this one during the chrome load, in which case
@@ -881,125 +862,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return this.frames.sendFirst(state, device, isStale)
   }
 
-  /** `failures` counts the frameless runs before this one; only the restart in `pump` passes it, so a new
-   *  boot starts from zero without any state to reset. */
-  private startBinaryStream(state: DeviceState, streamWs: WebSocket, failures = 0): void {
-    // H.264 is the default; opt out per-agent with TAPFLOW_IOS_CODEC=jpeg. It also needs
-    // a browser that reported it can decode it (device:boot acceptH264) — otherwise JPEG.
-    // Only on the ScreenCaptureStreamer path — the MjpegStreamer fallback is always JPEG, and now
-    // genuinely produces it rather than only being stamped that way.
-    const envAllowsH264 = process.env.TAPFLOW_IOS_CODEC !== 'jpeg'
-    const useH264 = this.intervalMs === undefined && envAllowsH264 && state.acceptH264
-    const codec = useH264 ? CODEC_H264 : CODEC_JPEG
-    let stream: ReadableStream<StreamFrame>
-    if (this.intervalMs !== undefined) {
-      state.captureStreamer = null
-      const display = this.offeredDevices.isMultiPanel(state.deviceId)
-        ? () => (this.foldables.changing(state.deviceId) ? undefined : this.foldables.litPanel(state.deviceId)?.screenId)
-        : undefined
-      stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs, display).start()
-    } else {
-      const maxSize = pickMaxSize({
-        secureContext: state.secureContext,
-        external: state.external,
-        override: process.env.TAPFLOW_IOS_MAX_SIZE ?? process.env.TAPFLOW_MAX_SIZE,
-      })
-      // A multi-panel device is captured at its lit panel; a restart re-applies it here, since a stdin switch
-      // lives only as long as the helper it was written to.
-      const panel = this.offeredDevices.isMultiPanel(state.deviceId) ? this.foldables.litPanel(state.deviceId) : null
-      const capture = new ScreenCaptureStreamer(state.deviceId, this.fps, useH264 ? 'h264' : 'jpeg', maxSize,
-        panel ? { width: panel.width, height: panel.height } : null)
-      state.captureStreamer = capture
-      stream = capture.start()
-    }
-
-    const reader = stream.getReader()
-    state.streamReader = reader
-
-    const threshold = Number(process.env.TAPFLOW_WS_BACKPRESSURE_BYTES) || DEFAULT_BACKPRESSURE_BYTES
-    const warnDrop = createRateLimitedDropWarn(logger, state.deviceId)
-
-    // Opt-in JPEG baseline measurement (TAPFLOW_STREAM_METRICS=1): logs throughput
-    // every 5s so the iOS JPEG bandwidth/drop baseline can be compared against H.264.
-    const metrics = process.env.TAPFLOW_STREAM_METRICS === '1' ? createThroughputSampler() : null
-    // periodic: stream-metrics
-    const metricsTimer = metrics
-      ? setInterval(() => {
-          const s = metrics.sample()
-          logger.info(
-            `stream metrics [${state.deviceId}] ${s.fpsSent}fps ${s.kbPerSec}KB/s avg=${s.avgFrameKB}KB drop=${(s.dropRate * 100).toFixed(1)}% (${s.droppedFrames}/${s.producedFrames})`,
-          )
-        }, 5000)
-      : undefined
-    metricsTimer?.unref()
-
-    const onDrop = metrics ? () => { metrics.recordDropped(); warnDrop() } : warnDrop
-    // Keyframe-aware backpressure: drop whole GOPs to the next keyframe (never an orphan P-frame,
-    // which decodes to a sheared frame on WASM) and force an IDR on a drop (throttled). JPEG frames
-    // are self-contained, so each counts as a keyframe.
-    const dropper = createKeyframeAwareSender()
-    let lastIdrReq = 0
-    const onWantKeyframe = () => { const now = Date.now(); if (now - lastIdrReq >= 500) { lastIdrReq = now; state.captureStreamer?.requestKeyframe() } }
-
-    const pump = async () => {
-      let delivered = false
-      try {
-        while (true) {
-          const { value, done } = await reader.read()
-          if (done) break
-          delivered = true
-          // Declare reorder=0 on the keyframe SPS so every decoder (WebCodecs, MSE,
-          // WASM) emits frames immediately instead of buffering the level's max DPB
-          // (~8 frames ≈ 250ms). Keyframe-only (SPS lives there); no-op otherwise.
-          const payload = codec === CODEC_H264 && value.keyframe
-            ? rewriteLowLatencySpsInFrame(value.payload)
-            : value.payload
-          const frame = writeEnvelopeHeader(payload as Buffer, Date.now(), { codec, keyframe: value.keyframe })
-          const sent = dropper.send(streamWs, frame, threshold, codec === CODEC_JPEG || value.keyframe, onDrop, onWantKeyframe)
-          if (sent) metrics?.recordSent(value.payload.length)
-        }
-      } catch {
-        // stream cancelled or ws closed — expected on disconnect
-      }
-      if (metricsTimer) clearInterval(metricsTimer)
-      if (state.streamReader === reader && streamWs.readyState === WebSocket.OPEN) {
-        const next = streamRestartPlan(failures, delivered)
-        if (next.failures === 2) {
-          logger.warn(`screen stream for ${state.deviceId} keeps ending before its first frame — backing off restarts`)
-        }
-        // Re-checked after the delay: a new boot, a shutdown, a relay loss or disconnect() all swap or clear
-        // the reader, or close the socket, in the meantime.
-        const restart = (): void => {
-          if (this._stopping || state.streamReader !== reader || streamWs.readyState !== WebSocket.OPEN) return
-          try {
-            this.startBinaryStream(state, streamWs, next.failures)
-          } catch (e) {
-            logger.error(`screen stream for ${state.deviceId} could not restart: ${e instanceof Error ? e.message : String(e)}`)
-          }
-        }
-        const schedule = (): void => {
-          if (next.delayMs === 0) restart()
-          // periodic: ios-stream-restart
-          else setTimeout(restart, next.delayMs).unref()
-        }
-        // A run that ended before its first frame may be a simulator quit outside tapflow, which no restart brings
-        // back. Ending the stream closes its socket, and the relay takes that as the stream gone (`clearStreamSocket`),
-        // which is what lets its device list's `shutdown` through (#1410). Only on simctl's own word: a read that
-        // fails, or a status still changing, keeps restarting.
-        if (delivered) schedule()
-        else {
-          void this.listedStatus(state.deviceId).then((status) => {
-            if (this._stopping || state.streamReader !== reader || streamWs.readyState !== WebSocket.OPEN) return
-            if (status === 'shutdown') this.endStreamOfQuitDevice(state, streamWs)
-            else schedule()
-          })
-        }
-      }
-    }
-
-    void pump()
-  }
-
   // 원격 릴레이는 PAT 인증을 요구한다 (#271) — control/stream WS 모두 같은 토큰을 쓴다.
   private wsClientOptions(): { headers?: Record<string, string>; rejectUnauthorized?: boolean } {
     const opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean } = {}
@@ -1008,13 +870,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // never leaves the machine so MITM is impossible — accept it. External relays keep verification.
     if (this.relayUrl && isLocalhostWss(this.relayUrl)) opts.rejectUnauthorized = false
     return opts
-  }
-
-  private async openStreamWs(state: DeviceState): Promise<WebSocket> {
-    const streamWs = new WebSocket(this.relayUrl!, this.wsClientOptions())
-    state.streamWs = streamWs
-    await registerStreamWs(streamWs, state.sessionId)
-    return streamWs
   }
 
   /** Answer a boot this agent has stopped running. Called at every point that abandons one.
@@ -1066,8 +921,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       return
     }
 
-    state.acceptH264 = acceptH264
-    if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
+    state.stream.forViewer(acceptH264, tier)
     const boot = state.boots.begin()
 
     // **The teardown runs inside the try, and that is a fix rather than tidying.** It ran before it, so a
@@ -1077,16 +931,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // end. `finally` is what stops the abandon reason outliving the boot that would have read it.
     try {
       state.appLogs.stop()
-      state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
-      state.streamReader = null
-      state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
+      state.stream.stopCapture()
       // A boot of a device that is already running starts its own capture below. Without stopping the
       // last one here, every re-boot orphaned an audiotap-helper and left its poll running.
       state.audio.stop()
       state.input.stop()
       state.boots.booted = false
-      state.streamWs?.close()
-      state.streamWs = null
+      state.stream.closeSocket()
 
       this.sendOn(ws, { type: 'device:booting', sessionId })
       const devices = await this.simctl.listDevices()
@@ -1299,7 +1150,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // by `presentDevice` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
       // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
       const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : state.input.awaitReady()
-      const streamWs = await this.openStreamWs(state)
+      const streamWs = await state.stream.open()
       await touchReady
       if (boot.isStale()) {
         streamWs.close()
@@ -1307,7 +1158,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         return
       }
 
-      this.startBinaryStream(state, streamWs)
+      state.stream.start(streamWs)
       state.audio.start(streamWs)
       state.boots.booted = true
       // **"Driving", not "transitioned from off to on".** A tester who picks a simulator that was
@@ -1389,16 +1240,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a shut-down device:', (e as Error).message)
     })
-    state.streamReader?.cancel().catch(() => { /* an errored stream rejects cancel(); unhandled, it ends the CLI */ })
-    state.streamReader = null
-    state.captureStreamer = null // reader.cancel() kills the helper proc; drop the ref so a stale requestKeyframe() no-ops
+    state.stream.stopCapture()
     // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
     state.audio.stop()
     state.input.stop()
     this.stopGuest(deviceId)
     state.boots.booted = false
-    state.streamWs?.close()
-    state.streamWs = null
+    state.stream.closeSocket()
     this.app.forget(deviceId)
     this.keyboards.forget(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
@@ -1447,7 +1295,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const panel = this.foldables.litPanel(deviceId)
     if (!panel) return
     for (const state of this.deviceStates.values()) {
-      if (state.deviceId === deviceId) state.captureStreamer?.selectPanel({ width: panel.width, height: panel.height })
+      if (state.deviceId === deviceId) state.stream.selectPanel({ width: panel.width, height: panel.height })
     }
     void this.frames.resend(deviceId)
   }
@@ -1527,8 +1375,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const deviceId = state.deviceId
     logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
     this.appAccessibility.forget(deviceId)
-    state.streamReader = null
-    state.captureStreamer = null
+    state.stream.forgetCapture()
     state.audio.stop()
     state.input.stop()
     this.stopGuest(deviceId)
@@ -1543,8 +1390,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     })
     state.input.softKeyboardVisible = false
     state.boots.booted = false
-    streamWs.close()
-    if (state.streamWs === streamWs) state.streamWs = null
+    state.stream.endSocket(streamWs)
     this.deviceWatcher.sendNext()
   }
 
@@ -1635,7 +1481,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
       case 'stream:request-idr': {
         // Relay drop-to-keyframe recovery: force an IDR so the stream resyncs fast.
-        this.deviceStates.get(msg.sessionId)?.captureStreamer?.requestKeyframe()
+        this.deviceStates.get(msg.sessionId)?.stream.requestKeyframe()
         break
       }
       case 'input:keyboard:toggle': {
@@ -1979,18 +1825,4 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     await this.appAccessibility.beforeLaunch(deviceId)
     return this.simctl.openUrl(deviceId, url)
   }
-}
-
-/**
- * When to restart a screen stream that just ended. Only a run that delivered a frame resets the count — not
- * how long it lasted: the helper retries `device.io` and its ports for up to ~10s before it gives up, so a
- * duration rule would call every first-boot failure healthy. A helper started on a device that is down exits at
- * once, which without this was a restart loop at full speed. One running when its device shuts down exits within a
- * second (it asks CoreSimulator; before #1410 it never did and sent the last picture for good), and `pump` asks simctl
- * after the frame-less restart that follows and ends the stream of a device listed as shut down.
- */
-export function streamRestartPlan(previousFailures: number, deliveredFrame: boolean): { failures: number; delayMs: number } {
-  if (deliveredFrame) return { failures: 0, delayMs: 0 }
-  const failures = previousFailures + 1
-  return { failures, delayMs: failures <= 1 ? 0 : Math.min(250 * 2 ** (failures - 2), 5000) }
 }

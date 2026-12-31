@@ -1081,7 +1081,7 @@ signature only with evidence.
 
 ### IOSAgent tests — streaming prerequisites
 
-`startBinaryStream()` is called only inside `handleDeviceBoot()`. Any test involving streaming or TouchHelper must go through the `device:boot` flow first.
+`SessionStream.start()` is called only inside `handleDeviceBoot()`. Any test involving streaming or TouchHelper must go through the `device:boot` flow first.
 
 ```typescript
 browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
