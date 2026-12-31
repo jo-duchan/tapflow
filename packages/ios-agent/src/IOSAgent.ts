@@ -9,7 +9,7 @@ import type { BootAbandonReason, Device, DeviceAgent, DevicePosture, NetworkCont
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardReplyBody, OpenUrlReplyBody,
+  AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -189,14 +189,13 @@ import {
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import type { AudioFrame } from '@tapflowio/agent-core'
-import { SimctlWrapper, isDeviceMissingError, ClipboardTooLargeError, firstLine, launchFailureReason } from './SimctlWrapper.js'
+import { SimctlWrapper, isDeviceMissingError, firstLine, launchFailureReason } from './SimctlWrapper.js'
 import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
 import { MANAGED_LABELS, labelsFor } from './serviceTiers.js'
 import {
-  MAX_CLIPBOARD_BYTES, clipboardByteLength,
-  CLIPBOARD_SENTINEL_PREFIX as SENTINEL_PREFIX, isClipboardSentinel as isSentinel,
-  CLIPBOARD_COPY_DEADLINE_MS, CLIPBOARD_WRITE_DEADLINE_MS, CLIPBOARD_RESTORE_DEADLINE_MS, CLIPBOARD_POLL_MS,
+  isClipboardSentinel as isSentinel,
+  CLIPBOARD_RESTORE_DEADLINE_MS, CLIPBOARD_POLL_MS,
   createKeyedSerialQueue,
   type AgentCapability,
 } from '@tapflowio/agent-core'
@@ -221,6 +220,7 @@ import { AppAccessibility } from './AppAccessibility.js'
 import { observerReachResults } from './observerReach.js'
 import { AppUnderTest } from './AppUnderTest.js'
 import { CaptureRunners } from './CaptureRunners.js'
+import { DeviceClipboard } from './DeviceClipboard.js'
 import { InAppReader } from './InAppReader.js'
 import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
@@ -608,6 +608,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       process.env.VITEST ? { root: path.join(tmpdir(), 'tapflow-test-observe') } : {},
     )
     this.inApp = new InAppReader(this.appObserver)
+    this.clipboard = new DeviceClipboard<DeviceState>({
+      simctl: this.simctl,
+      send: (reply) => this.sendMsg(reply),
+      ensureInput: (state) => this.ensureTouchHelper(state),
+    })
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
     this.runnerReplaceWaitMs = options.runnerReplaceWaitMs ?? { reinstall: REINSTALL_RUNNER_WAIT_MS, clear: CLEAR_RUNNER_WAIT_MS }
@@ -2256,7 +2261,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private clearPasteboardQueued(deviceId: string, stop: () => boolean): Promise<void> {
     let abandoned = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const queued = this.clipboardQueue(deviceId, async () => {
+    const queued = this.clipboard.exclusive(deviceId, async () => {
       if (abandoned || stop()) throw new PlatformError('the clipboard was busy for the whole reset')
       // Its tries while the pasteboard service starts stop too, once the step has given up.
       await this.simctl.setPasteboard(deviceId, '', () => !abandoned && !stop())
@@ -2494,10 +2499,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.sendMsg({ type: 'device:postures', sessionId: state.sessionId, payload })
   }
 
-  // Clipboard work parks a sentinel on the device while it waits, so two operations on the same
-  // device must not interleave — each would read the other's marker instead of the real
-  // clipboard. Keyed by device, not session: several sessions (and MCP) can address one device.
-  private readonly clipboardQueue = createKeyedSerialQueue()
+  /** The clipboard requests, and the queue everything that writes a device's pasteboard goes through. */
+  private readonly clipboard: DeviceClipboard<DeviceState>
   /** What a replay asks before it starts, one at a time per device: a run reset, then the keyboard set after it. A reset
    *  a Stop left running still finishes before the next replay's keyboard set, so its keyboard reset cannot undo it. */
   private readonly replayPrep = createKeyedSerialQueue()
@@ -3139,7 +3142,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // only sent after the paste has actually landed.
         // Shares the clipboard queue: this writes the pasteboard, so running it alongside a
         // clipboard:read would overwrite that read's sentinel and be returned as "copied".
-        this.clipboardQueue(state.deviceId, doType)
+        this.clipboard.exclusive(state.deviceId, doType)
           .then(() => this.sendMsg({ type: 'input:type-done', sessionId, requestId }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -3328,10 +3331,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           })
         break
       }
-      // Clipboard bridge. The chord is pressed HERE rather than by the viewer: the browser
-      // cannot know when the key actually lands (a visible software keyboard makes this path
-      // await hideSoftwareKeyboard first), and reading too early returns the PREVIOUS
-      // pasteboard — a stale value the user would never notice.
       case 'network:set': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
@@ -3354,202 +3353,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'network:request-state':
         void this.reportNetworkState(msg.sessionId)
         break
-      case 'clipboard:read': {
-        // `requestId: string`, matching the screenshot and ui:tree casts a few cases below — clipboard was
-        // the only one reading it as optional, for the same wire guarantee. `ClipboardRequest.requestId` is
-        // required and the only requester goes through a typed `send()`, so nothing in-repo omits it.
-        //
-        // It is still an assertion about unvalidated JSON, as those other two are: a third-party client
-        // could omit it, and then the reply would carry `undefined` and be uncorrelatable. That is inbound
-        // validation (#444), not producer typing, and making it optional here instead would just move the
-        // same hole into every reply this case sends.
-        const { requestId } = msg as unknown as { requestId: string }
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        if (!state) {
-          this.sendMsg({
-            type: 'clipboard:error', sessionId, requestId, message: 'No booted device',
-          })
-          break
-        }
-        const { press } = (msg.payload ?? {}) as { press?: 'copy' | 'cut' }
-        // Answering is separate from cleaning up. The restore below runs in a `finally`, which
-        // executes AFTER this — so the viewer hears back as soon as the outcome is known and
-        // does not wait out the restore window. The queue is still held until the restore
-        // finishes, which is what actually matters: the next operation must not see a sentinel.
-        const respond = (body: ClipboardReplyBody) =>
-          this.sendMsg({ sessionId, requestId, ...body })
-        const read = async (): Promise<void> => {
-          if (!press) {
-            respond({ type: 'clipboard:data', payload: { text: await this.simctl.getPasteboard(state.deviceId) } })
-            return
-          }
-
-          this.ensureTouchHelper(state)
-          if (!state.touchHelper) throw new PlatformError('Cannot press copy — no input channel to the device')
-          if (state.softKeyboardVisible) {
-            state.softKeyboardVisible = false
-            await this.simctl.hideSoftwareKeyboard(state.deviceId).catch(() => {})
-          }
-          const pressChord = () =>
-            state.touchHelper?.sendKey(KEY_CODE_MAP[press === 'cut' ? 'KeyX' : 'KeyC'], MODIFIER_BITS['MetaLeft'])
-
-          // Overwrite the pasteboard with a value only we could have written, then press the
-          // chord and wait for it to change. Without this there is no way to tell "the app
-          // copied" from "the app has not copied yet" — a fixed delay guesses, and guessing
-          // wrong hands the PREVIOUS clipboard to the user with no error. The sentinel also
-          // covers re-copying the identical text, where a plain value-change watch never fires.
-          // Read the original first. If we cannot (a hung simctl, or a pasteboard past
-          // maxBuffer), do NOT continue: parking a sentinel we are unable to undo would
-          // destroy whatever the user had on the device clipboard. Press the plain chord right
-          // here — inside the per-device queue, so no concurrent operation can park a sentinel
-          // or restore over the copy (#421) — and report the read failure.
-          let raw: string
-          try {
-            raw = await this.simctl.getPasteboard(state.deviceId)
-          } catch (e: unknown) {
-            pressChord()
-            throw e
-          }
-          // Never restore someone else's marker as if it were the user's text.
-          const before = isSentinel(raw) ? '' : raw
-          const sentinel = `${SENTINEL_PREFIX}${randomUUID()}`
-          let copied: string | null = null
-          try {
-            // Inside the try: if this rejects *after* the device applied it, the restore below
-            // still runs. Outside, a leaked sentinel would sit on the device permanently.
-            await this.simctl.setPasteboard(state.deviceId, sentinel)
-            // `pbcopy` exiting means the write was accepted, not that the pasteboard shows it
-            // yet. Pressing before it does lets the first poll read the PRE-sentinel value,
-            // decide it is not a sentinel, and return it as "what the app copied" — the exact
-            // staleness this whole mechanism exists to prevent. Mirrors the Android read path.
-            const applied = Date.now() + CLIPBOARD_WRITE_DEADLINE_MS
-            while ((await this.simctl.getPasteboard(state.deviceId)) !== sentinel) {
-              if (Date.now() >= applied) throw new PlatformError('The device clipboard did not respond')
-              await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-            }
-            pressChord()
-            const deadline = Date.now() + CLIPBOARD_COPY_DEADLINE_MS
-            do {
-              let now: string
-              try {
-                now = await this.simctl.getPasteboard(state.deviceId)
-              } catch (e) {
-                // ONLY the size ceiling means the app copied — we just cannot carry it — so the
-                // restore below must be skipped or it would overwrite the very text the user
-                // copied. Every other failure here (a hung or timed-out pbpaste) says nothing
-                // about the device, and skipping the restore for those left the sentinel parked
-                // for good: the user's clipboard destroyed, and a zero-width marker pasted into
-                // the app under test. Android reaches the same two states, by assigning `copied`
-                // before it throws for the over-sized case and not otherwise.
-                if (e instanceof ClipboardTooLargeError) copied = ''
-                throw e
-              }
-              // A sentinel is never a copy result — ours means "not yet", any other means a
-              // concurrent operation slipped in and its marker must not be handed to the user.
-              if (!isSentinel(now)) {
-                copied = now
-                respond({ type: 'clipboard:data', payload: { text: now } })
-                return
-              }
-              await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-            } while (Date.now() < deadline)
-            throw new PlatformError('The device did not copy anything — is something selected?')
-          } catch (e: unknown) {
-            // Reply here rather than letting this propagate: a rejection would surface only
-            // after `finally` had finished restoring, putting that window inside the round trip.
-            respond({
-              type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-            })
-          } finally {
-            // Only restore when the copy never happened; otherwise this would overwrite the
-            // value we just captured. A leaked sentinel would be worse than the original bug.
-            // Wait for the restore to be visible, not merely accepted: releasing the queue early
-            // lets the next operation read the sentinel as "the original", which then becomes ''
-            // and wipes the user's device clipboard. Mirrors the Android read path.
-            if (copied === null) {
-              await this.simctl.setPasteboard(state.deviceId, before).catch(() => {})
-              const restored = Date.now() + CLIPBOARD_RESTORE_DEADLINE_MS
-              while ((await this.simctl.getPasteboard(state.deviceId).catch(() => before)) !== before) {
-                if (Date.now() >= restored) break   // best effort; the error is already going out
-                await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-              }
-            }
-          }
-        }
-        // `read` answers for itself once the sentinel is in play. This catches only what can
-        // throw BEFORE that — the press-less branch, a missing input channel, and the failed
-        // read of the original (which already pressed the fallback chord inside the queue).
-        this.clipboardQueue(state.deviceId, read).catch((e: unknown) => {
-          respond({
-            type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-          })
-        })
+      case 'clipboard:read':
+        // `requestId` is an assertion here and in the write below, as in the screenshot and ui:tree cases:
+        // the protocol requires it and this repo's requesters go through a typed `send()`, but this is unvalidated JSON. A third-party client could omit it, and then the reply would carry `undefined` and be uncorrelatable.
+        // That is inbound validation (#444), not producer typing, and making it optional here instead would just move
+        // the same hole into every reply.
+        this.clipboard.read(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardRead)
         break
-      }
-      case 'clipboard:write': {
-        // `requestId: string`, matching the screenshot and ui:tree casts a few cases below — clipboard was
-        // the only one reading it as optional, for the same wire guarantee. `ClipboardRequest.requestId` is
-        // required and the only requester goes through a typed `send()`, so nothing in-repo omits it.
-        //
-        // It is still an assertion about unvalidated JSON, as those other two are: a third-party client
-        // could omit it, and then the reply would carry `undefined` and be uncorrelatable. That is inbound
-        // validation (#444), not producer typing, and making it optional here instead would just move the
-        // same hole into every reply this case sends.
-        const { requestId } = msg as unknown as { requestId: string }
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        if (!state) {
-          this.sendMsg({
-            type: 'clipboard:error', sessionId, requestId, message: 'No booted device',
-          })
-          break
-        }
-        const { text, pasteAfter } = (msg.payload ?? {}) as { text?: string; pasteAfter?: boolean }
-        if (clipboardByteLength(text ?? '') > MAX_CLIPBOARD_BYTES) {
-          this.sendMsg({
-            type: 'clipboard:error', sessionId, requestId,
-            message: `Clipboard is too large (max ${Math.floor(MAX_CLIPBOARD_BYTES / 1024)} KB)`,
-          })
-          break
-        }
-        const write = async (): Promise<void> => {
-          const wanted = text ?? ''
-          await this.simctl.setPasteboard(state.deviceId, wanted)
-          if (!pasteAfter) return
-          this.ensureTouchHelper(state)
-          if (!state.touchHelper) throw new PlatformError('Cannot press paste — no input channel to the device')
-          // Confirm the pasteboard really holds it before pressing paste; otherwise the device
-          // could paste whatever was there before. (On Android the same call is documented as
-          // asynchronous, so this is not iOS paranoia — it is the same failure on both sides.)
-          const deadline = Date.now() + CLIPBOARD_WRITE_DEADLINE_MS
-          while ((await this.simctl.getPasteboard(state.deviceId).catch(() => null)) !== wanted) {
-            if (Date.now() >= deadline) throw new PlatformError('The device clipboard did not accept the text')
-            await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-          }
-          // Same guard as input:key — skipping it desyncs the hardware keyboard context.
-          if (state.softKeyboardVisible) {
-            state.softKeyboardVisible = false
-            await this.simctl.hideSoftwareKeyboard(state.deviceId).catch(() => {})
-          }
-          // Same reason as input:type: the deadline above proves the pasteboard took the text,
-          // not that the chord reached the device, so a dead channel here would answer
-          // clipboard:write-done having pasted nothing.
-          if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
-            throw new PlatformError('Cannot press paste — no input channel to the device')
-          }
-        }
-        // Ack only once the write (and the paste, when asked for) actually landed.
-        this.clipboardQueue(state.deviceId, write)
-          .then(() => this.sendMsg({ type: 'clipboard:write-done', sessionId, requestId }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            this.sendMsg({
-              type: 'clipboard:error', sessionId, requestId, message,
-            })
-          })
+      case 'clipboard:write':
+        this.clipboard.write(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardWrite)
         break
-      }
       case 'ui:field:request': {
         const { requestId, sessionId } = msg
         if (!sessionId || !requestId) break

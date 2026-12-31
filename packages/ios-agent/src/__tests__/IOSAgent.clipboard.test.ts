@@ -6,7 +6,7 @@ import { ClipboardTooLargeError, type SimctlWrapper } from '../SimctlWrapper'
 
 // Socket-free unit tests for IOSAgent's clipboard bridge and #421 fallback-in-queue semantics.
 // Driving `handleRelayMessage` directly avoids binding a RelayServer port while still exercising
-// the real per-device clipboardQueue, sentinel handshake, restore path, and fallback chord press.
+// the real per-device queue (`DeviceClipboard.exclusive`), sentinel handshake, restore path, and fallback chord press.
 
 interface MockTouchHelper {
   sendKey: ReturnType<typeof vi.fn<(usage: number, modifiers?: number) => boolean>>
@@ -274,5 +274,106 @@ describe('IOSAgent clipboard fallback in queue (#421)', () => {
       expect(err.payload).toBeUndefined()
     }
     expect(h.errors().map((e) => e.requestId)).toEqual(['no-dev', 'w-no-dev', 'w-big', 'no-ch'])
+  })
+})
+
+describe('IOSAgent clipboard requests', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const read = { type: 'clipboard:read', sessionId: 's1', requestId: 'r', payload: { press: 'copy' } }
+  const paste = { type: 'clipboard:write', sessionId: 's1', requestId: 'w', payload: { text: 'TEXT', pasteAfter: true } }
+  const settled = (h: ReturnType<typeof makeHarness>, n = 1) => vi.waitFor(() => expect(h.sent).toHaveLength(n))
+
+  /** A harness whose copy chord makes the app copy `COPIED`. */
+  function copying(opts: Parameters<typeof makeHarness>[0] = {}) {
+    const h = makeHarness({ initialPasteboard: 'ORIGINAL', ...opts })
+    const channel: MockTouchHelper = {
+      sendKey: vi.fn((usage: number) => { if (usage === 0x06) h.writePasteboard('COPIED'); return true }),
+    }
+    if (opts.touchHelper === undefined) h.state.touchHelper = channel
+    return { ...h, channel }
+  }
+
+  it.each([read, paste])('answers $type for a session with no device', async (request) => {
+    const h = makeHarness()
+    h.dispatch({ ...request, sessionId: 'gone' })
+    expect(h.sent).toEqual([
+      { type: 'clipboard:error', sessionId: 'gone', requestId: request.requestId, message: 'No booted device' },
+    ])
+    expect(h.getPasteboard).not.toHaveBeenCalled()
+    expect(h.setPasteboard).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['copy', read, 'clipboard:data', 0x06],
+    ['paste', paste, 'clipboard:write-done', 0x19],
+  ])('starts the input channel a reconnect left the device without: %s', async (_name, request, answer, usage) => {
+    const h = copying({ touchHelper: null })
+    h.internals.ensureTouchHelper = (state) => { state.touchHelper ??= h.channel }
+    h.dispatch(request)
+    await settled(h)
+    expect(h.sent[0]!.type).toBe(answer)
+    expect(h.channel.sendKey).toHaveBeenCalledExactlyOnceWith(usage, 0x08)
+  })
+
+  it('does not hide the soft keyboard for a paste it has no channel to press', async () => {
+    const h = makeHarness({ touchHelper: null, softKeyboardVisible: true })
+    h.internals.ensureTouchHelper = () => {}
+    h.dispatch(paste)
+    await settled(h)
+    expect(h.errors()[0]!.message).toBe('Cannot press paste — no input channel to the device')
+    expect(h.hideSoftwareKeyboard).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['copy', read, 'clipboard:data'],
+    ['paste', paste, 'clipboard:write-done'],
+  ])('hides the soft keyboard once, before the chord, and goes on when hiding fails: %s', async (_name, request, answer) => {
+    const h = copying({ softKeyboardVisible: true })
+    const order: string[] = []
+    const press = h.channel.sendKey.getMockImplementation()!
+    h.channel.sendKey.mockImplementation((...args) => { order.push('chord'); return press(...args) })
+    h.hideSoftwareKeyboard.mockImplementation(async () => { order.push('hide'); throw new PlatformError('hide failed') })
+    h.dispatch(request)
+    h.dispatch(request)
+    await settled(h, 2)
+    expect(h.sent.map((m) => m.type)).toEqual([answer, answer])
+    expect(order).toEqual(['hide', 'chord', 'chord'])
+  })
+
+  it('leaves what the app copied on the device', async () => {
+    const h = copying()
+    h.dispatch(read)
+    await settled(h)
+    // Behind the read in the queue, so whatever it still did to the pasteboard is done when this one answers.
+    h.dispatch({ ...read, requestId: 'after', payload: undefined })
+    await settled(h, 2)
+    expect(h.setPasteboard).toHaveBeenCalledTimes(1)
+    expect(h.readPasteboard()).toBe('COPIED')
+  })
+
+  // What waits is started while a read holds the queue, and must reach the pasteboard only after it: before, it would
+  // take the read's sentinel for the device's own text, or be returned as what the app copied.
+  it.each<[string, (h: ReturnType<typeof makeHarness>) => void, string]>([
+    ['a clipboard write', (h) => h.dispatch({ ...paste, payload: { text: 'NEXT' } }), 'NEXT'],
+    ['typing', (h) => h.dispatch({ type: 'input:type', sessionId: 's1', requestId: 't', payload: { text: 'NEXT' } }), 'NEXT'],
+    ['a run reset', (h) => {
+      void (h.agent as unknown as { clearPasteboardQueued(id: string, stop: () => boolean): Promise<void> })
+        .clearPasteboardQueued('dev-1', () => false)
+    }, ''],
+  ])('%s waits for the clipboard read before it', async (_name, start, written) => {
+    const h = makeHarness({ initialPasteboard: 'ORIGINAL' })
+    let release!: (text: string) => void
+    h.getPasteboard.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+    h.dispatch({ ...read, payload: undefined })
+    await vi.waitFor(() => expect(h.getPasteboard).toHaveBeenCalledTimes(1))
+    start(h)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(h.getPasteboard).toHaveBeenCalledTimes(1)
+    expect(h.setPasteboard).not.toHaveBeenCalled()
+
+    release('ORIGINAL')
+    await vi.waitFor(() => expect(h.setPasteboard.mock.calls[0]?.[1]).toBe(written))
+    expect(h.sent[0]).toMatchObject({ type: 'clipboard:data', payload: { text: 'ORIGINAL' } })
   })
 })
