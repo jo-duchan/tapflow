@@ -6,10 +6,10 @@ import type {
 } from '@tapflowio/agent-core'
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
-  AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
-import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
+import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { AgentCapability } from '@tapflowio/agent-core'
 import {
@@ -45,6 +45,7 @@ import { ActionClock } from './ActionClock.js'
 import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
 import { AppInstaller } from './AppInstaller.js'
+import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
@@ -223,8 +224,6 @@ export interface AndroidAgentOptions {
 
 /** One `pm clear` or clipboard write of a run reset. */
 const RUN_RESET_CMD_TIMEOUT_MS = 10_000
-/** A launch slower than this is logged with where it waited (Flow Capture waits 30 s for one). */
-const LAUNCH_SLOW_MS = 10_000
 
 // `implements NetworkControlCapability` as well as `DeviceAgent`, and the clause is the whole
 // point: without it the two methods are just methods, and a change to the interface reaches this
@@ -322,6 +321,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly dataClear: AppDataClear
   private readonly builds: BuildInstaller
   private readonly installer: AppInstaller
+  private readonly appLauncher: AppLauncher
   private readonly observation: AppObservation
   private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
@@ -350,6 +350,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.dataClear = new AppDataClear({ adb: this.adb, waitMs: this.runResetCmdTimeoutMs, send: (m) => this.sendMsg(m) })
     this.builds = new BuildInstaller({ adb: this.adb, relayUrl: () => this.relayUrl, owns: (deviceId) => this.ownedDevices.has(deviceId) })
     this.installer = new AppInstaller({ builds: this.builds, dataClear: this.dataClear, app: this.appUnderTest, send: (m) => this.sendMsg(m) })
+    this.appLauncher = new AppLauncher({
+      adb: this.adb, dataClear: this.dataClear, app: this.appUnderTest,
+      relayTakesLogs: () => this.relayFeatures.includes('app-logs'), send: (m) => this.sendMsg(m),
+    })
     this.observation = new AppObservation({
       adb: this.adb, app: this.appUnderTest, send: (m) => this.sendMsg(m),
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
@@ -1586,66 +1590,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'app:launch': {
-        const { bundleId, arguments: args, env, restart, defaultsOnly } = msg.payload as AppLaunchToAgent['payload']
-        const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
           console.warn('[tapflow] app:launch without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // `...body` first — see the iOS handler and `open-url`.
-        const respond = (body: AppLaunchReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
+        const state = this.deviceStates.get(msg.sessionId)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial) {
-          respond({ type: 'app:launch-error', message: 'No booted device' })
-          break
-        }
-        // The relay checks with the same function; this is the last door before an `adb shell` line, and a relay of
-        // another version may check less. See the iOS handler.
-        const problem = launchOptionsProblem({ arguments: args, env })
-        if (problem) {
-          respond({ type: 'app:launch-error', message: problem })
-          break
-        }
-        const options = compactLaunchOptions({ arguments: args, env, restart })
-        const launch = this.appUnderTest.startLaunch(state!.deviceId, bundleId)
-        // Flow Capture's Match saw a launch go unanswered for its 30 s in 4 of 28 replays on an emulator (2026-11-17),
-        // with the app on screen and nothing in this log. Where it waits is logged once it is slow, so the next one says.
-        const started = Date.now()
-        let phase = 'waiting for a late pm clear'
-        const slow = setTimeout(() => logger.warn(`app:launch on ${serial} still running after ${LAUNCH_SLOW_MS / 1000}s: ${phase}`), LAUNCH_SLOW_MS)
-        slow.unref?.()
-        const appLogGeneration = state!.appLogs.stopLaunchStream()
-        // Same reason as `app:install`: a launched app writes data a late `pm clear` would take.
-        this.dataClear.lateClears(state!.deviceId)
-          .then(async () => {
-            phase = `launching (clears took ${Date.now() - started}ms)`
-            let logStartTime: string | undefined
-            const applied = await this.adb.launchApp(serial, bundleId, options, defaultsOnly === true, (deviceTime) => { logStartTime = deviceTime })
-            return { applied, logStartTime }
-          })
-          // What was delivered, which for the relay's defaults can be less than what was sent, down to nothing.
-          .then(({ applied, logStartTime }) => {
-            // The app under test once it launched: a launch that failed leaves the one before, and one overtaken by a
-            // later launch does not take it back (CodeRabbit on #1187).
-            launch.launched()
-            if (this.relayFeatures.includes('app-logs')) {
-              state!.appLogs.streamLaunch(appLogGeneration, { serial, bundleId, launchId: requestId, startTime: logStartTime })
-            }
-            respond(options ? { type: 'app:launch-done', applied: appliedKeys(applied ?? {}) } : { type: 'app:launch-done' })
-          })
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            // The toast gets the reason alone; the full adb output (the cause) stays in this log.
-            console.warn('[tapflow] app:launch failed:', e instanceof Error && e.cause !== undefined ? e.cause : e)
-            respond({ type: 'app:launch-error', message })
-          })
-          .finally(() => {
-            clearTimeout(slow)
-            const took = Date.now() - started
-            if (took >= LAUNCH_SLOW_MS) logger.warn(`app:launch on ${serial} answered after ${took}ms (${phase})`)
-          })
+        this.appLauncher.launch(state, serial, msg as unknown as AppLaunchToAgent)
         break
       }
       case 'input:touch:start': {
@@ -1728,24 +1680,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           console.warn('[tapflow] open-url without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // See the iOS handler for what this does and does not enforce. `...body` first is load-bearing:
-        // with the ids last a body variable carrying a `requestId` overrides the real one, and excess
-        // property checking does not fire on variables.
-        const respond = (body: OpenUrlReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
+        const state = this.deviceStates.get(sessionId)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial) {
-          respond({ type: 'open-url:error', message: 'No booted device' })
-          break
-        }
-        // Same reason as `app:install`: the URL can start the app.
-        this.dataClear.lateClears(state!.deviceId)
-          .then(() => this.adb.openUrl(serial, url))
-          .then(() => respond({ type: 'open-url:done' }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'open-url:error', message })
-          })
+        this.appLauncher.openUrl(state, serial, { url, sessionId, requestId })
         break
       }
       case 'input:keyboard:toggle': {
