@@ -450,7 +450,7 @@ out to be a real bug hiding inside a *handled* type (`error`, whose meaning was 
 and the disposition table above cannot show the difference. Three rules, each holding a defect shut:
 
 - **An *uncorrelated* `device:boot-error` is always reported, and a correlated one only when it answers
-  the boot this viewer is still waiting on.** The first half is #426: `AndroidAgent.restartVideoStream`
+  the boot this viewer is still waiting on.** The first half is #426: the Android agent's `SessionStream.restart`
   sends this message for a stream that died mid-session, with no `device:boot` behind it and so no id it
   could carry, and this branch is the only surface that reports it — gate that and a dead stream becomes a
   picture that has quietly stopped updating. The second half arrived with #526: both agents now answer a

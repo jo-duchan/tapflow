@@ -15,12 +15,7 @@ import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
   RESOURCE_REPORT_INTERVAL_MS,
-  registerStreamWs,
   disableNagle,
-  createKeyframeAwareSender,
-  pickMaxSize,
-  createRateLimitedDropWarn,
-  createThroughputSampler,
   createSleepBlocker,
   acquireLoopStallWatch,
   describeRelayLoss,
@@ -28,10 +23,6 @@ import {
   type SleepBlocker,
   getMachineId,
   isLocalhostWss,
-  DEFAULT_BACKPRESSURE_BYTES,
-  writeEnvelopeHeader,
-  rewriteLowLatencySpsInFrame,
-  CODEC_H264,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import { ActionClock } from './ActionClock.js'
@@ -43,12 +34,13 @@ import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { audioEnabled, SessionAudio } from './SessionAudio.js'
-import { pickAndroidBackend, scrcpyForced, SessionBackend, type StreamHandles } from './SessionBackend.js'
+import { scrcpyForced, SessionBackend } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
 import { DevicePostures } from './DevicePostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { noSessionAnswer, SessionInput, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { SessionScreen } from './SessionScreen.js'
+import { EMULATOR_GONE, SessionStream, type SessionStreamDeps } from './SessionStream.js'
 import { RUN_RESET_CMD_TIMEOUT_MS, RunReset } from './RunReset.js'
 import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -57,12 +49,8 @@ import { spawn } from 'child_process'
 import type { AppLogWatchDeps } from './AppLogWatch.js'
 import { getAdbPath } from './sdk.js'
 import { EmulatorLauncher, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
-import { AndroidTouchHelper } from './AndroidTouchHelper.js'
-import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
-import { EmulatorGrpcClient } from './emulator/EmulatorGrpcClient.js'
-import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
-import { EmulatorVideo } from './emulator/EmulatorVideo.js'
+import { isTcpPortFree } from './emulator/discovery.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
 import { AppObservation } from './AppObservation.js'
@@ -87,84 +75,6 @@ const AGENT_CAPABILITIES: AgentCapability[] = [
   'field-value', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe',
 ]
 
-// Parse H.264 SPS NAL unit to extract frame dimensions.
-// scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
-// e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
-// actual video dimensions and keep ScrcpyControl.screenSize in sync without guessing.
-export function parseSpsFromNal(nal: Buffer): { width: number; height: number } | null {
-  // Locate NAL header byte after Annex B start code
-  let offset = 0
-  if (nal.length >= 4 && nal[0] === 0 && nal[1] === 0 && nal[2] === 0 && nal[3] === 1) offset = 4
-  else if (nal.length >= 3 && nal[0] === 0 && nal[1] === 0 && nal[2] === 1) offset = 3
-  else return null
-  if (offset >= nal.length || (nal[offset]! & 0x1f) !== 7) return null  // not SPS
-
-  // Collect RBSP bytes (remove emulation-prevention 0x03 bytes)
-  const bytes: number[] = []
-  for (let i = offset + 1; i < nal.length; i++) {
-    const b = nal[i]!
-    const len = bytes.length
-    if (len >= 2 && b === 3 && bytes[len - 1] === 0 && bytes[len - 2] === 0) continue
-    bytes.push(b)
-  }
-
-  let bit = 0
-  const readU = (n: number): number => {
-    let v = 0
-    for (let i = 0; i < n; i++) {
-      if ((bit >> 3) >= bytes.length) throw new Error('truncated')
-      v = (v << 1) | ((bytes[bit >> 3]! >> (7 - (bit & 7))) & 1)
-      bit++
-    }
-    return v
-  }
-  const readUE = (): number => {
-    let lz = 0
-    while (readU(1) === 0) { if (++lz > 31) throw new Error('overflow') }
-    return lz === 0 ? 0 : (1 << lz) - 1 + readU(lz)
-  }
-  const readSE = (): number => { const v = readUE(); return v % 2 === 0 ? -(v >> 1) : (v + 1) >> 1 }
-
-  try {
-    const profile = readU(8)
-    readU(8); readU(8)           // constraint_flags, level_idc
-    readUE()                     // seq_parameter_set_id
-
-    let subWC = 2, subHC = 2    // 4:2:0 defaults
-    if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(profile)) {
-      const cfmt = readUE()
-      subWC = cfmt === 0 ? 1 : cfmt === 2 ? 2 : cfmt === 3 ? 1 : 2
-      subHC = cfmt === 0 ? 1 : cfmt === 1 ? 2 : 1
-      if (cfmt === 3) readU(1)   // separate_colour_plane_flag
-      readUE(); readUE()         // bit_depth_luma/chroma_minus8
-      readU(1)                   // qpprime_y_zero_transform_bypass_flag
-      if (readU(1)) return null  // seq_scaling_matrix_present_flag — skip
-    }
-
-    readUE()                     // log2_max_frame_num_minus4
-    const pocType = readUE()
-    if (pocType === 0) readUE()
-    else if (pocType === 1) {
-      readU(1); readSE(); readSE()
-      const n = readUE(); for (let i = 0; i < n; i++) readSE()
-    }
-    readUE(); readU(1)           // max_num_ref_frames, gaps_in_frame_num_value_allowed_flag
-    const codedW = (readUE() + 1) * 16
-    const mapH = readUE()
-    const frameMbsOnly = readU(1)
-    const codedH = (mapH + 1) * 16 * (frameMbsOnly ? 1 : 2)
-    if (!frameMbsOnly) readU(1) // mb_adaptive_frame_field_flag
-    readU(1)                    // direct_8x8_inference_flag
-    let w = codedW, h = codedH
-    if (readU(1)) {             // frame_cropping_flag
-      const cl = readUE(), cr = readUE(), ct = readUE(), cb = readUE()
-      w = codedW - (cl + cr) * subWC
-      h = codedH - (ct + cb) * subHC * (frameMbsOnly ? 1 : 2)
-    }
-    return { width: w, height: h }
-  } catch { return null }
-}
-
 interface DeviceState {
   sessionId: string
   /** The app output it sends: a launched app's, and the watched one's. */
@@ -180,13 +90,10 @@ interface DeviceState {
   input: SessionInput
   /** Its device's network, as last observed. */
   network: ObservedNetwork
-  streamWs: WebSocket | null
+  /** Its device's video on the way to the viewer. */
+  stream: SessionStream
   /** Its device's sound, sent to the viewer and silenced on the Mac. */
   audio: SessionAudio
-  grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
-  secureContext: boolean // viewer context → downscale tier (native / 1280 / 1000)
-  external: boolean
-  restarting: boolean
 }
 
 export interface AndroidAgentOptions {
@@ -222,23 +129,11 @@ export interface AndroidAgentOptions {
 // class through nothing at all. `AgentRegistry.test.ts` once declared `implements DeviceAgent`
 // while missing two members — the clause only works when something checks it, and here that is the
 // compiler.
-/** Thrown by a stream start whose boot or restart was overtaken. A readable marker only — every
- *  catcher decides on `owns`, because a start that lost can also fail with an ordinary error. */
-class StreamSuperseded extends Error {
-  constructor() { super('a newer boot took over this device while its stream was starting') }
-}
-
-/** adb no longer lists the emulator. Usually it stopped — a Full reset or a shutdown under way — but an
- *  adb server restart or a console timeout reads the same, so the cause is not claimed. */
-const EMULATOR_GONE =
-  'adb no longer lists the emulator, so the session could not start. It may have stopped (a Full reset or a shutdown was under way). Boot it again.'
-const EMULATOR_GONE_RESTART =
-  'adb no longer lists the emulator, so its stream could not be restarted. Boot it again.'
-
 export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly adb: AdbWrapper
   private readonly appLogsDeps: SessionAppLogsDeps
   private readonly inputDeps: SessionInputDeps
+  private readonly streamDeps: SessionStreamDeps
   private readonly launcher: EmulatorLauncher
   private ws: WebSocket | null = null
   private relayFeatures: RelayAgentFeature[] = []
@@ -392,6 +287,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       liveSession: (deviceId) => [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.boots.booted) ?? null,
       send: (message) => this.sendMsg(message),
     })
+    this.streamDeps = {
+      adb: this.adb, rotation: this.rotation, postures: this.postures,
+      connect: () => new WebSocket(this.relayUrl!, this.wsClientOptions()), send: (message) => this.sendMsg(message),
+    }
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
     // No-op under vitest so the suite never spawns real `caffeinate` processes.
     this.sleepBlocker = options.sleepBlocker ?? (process.env.VITEST ? { acquire() {}, release() {} } : createSleepBlocker())
@@ -557,23 +456,21 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const screen = new SessionScreen({
         sessionId, adb: this.adb, settled: this.settled, backend, booted: () => boots.booted, send: (m) => this.sendMsg(m),
       })
+      const audio = new SessionAudio({ deviceId, boots }, this.hostMute)
+      const current = () => this.deviceStates.get(sessionId) === state
       const state: DeviceState = {
         sessionId,
         deviceId,
         boots,
         appLogs: new SessionAppLogs({
-          sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
+          sessionId, deviceId, booted: () => boots.booted, current,
         }, this.appLogsDeps),
         backend,
         screen,
         input: new SessionInput({ sessionId, deviceId, boots, backend, screen }, this.inputDeps),
         network: {},
-        streamWs: null,
-        audio: new SessionAudio({ deviceId, boots }, this.hostMute),
-        grpcPort: null,
-        secureContext: false,
-        external: false,
-        restarting: false,
+        stream: new SessionStream({ sessionId, deviceId, boots, backend, screen, audio, current }, this.streamDeps),
+        audio,
       }
       this.deviceStates.set(sessionId, state)
     })
@@ -686,12 +583,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     state.backend.closeGrpc()
     state.backend.stopHelper()
     state.boots.booted = false
-    state.streamWs?.close()
-    state.streamWs = null
+    state.stream.close()
     state.input.forgetGesture()
-    // A restart still waiting to start belongs to the stream torn down above; it will see it was
-    // overtaken and return. Left set, the next stream's own death would not restart it until then.
-    state.restarting = false
   }
 
   // ── PosturableAgent ────────────────────────────────────────────────────────
@@ -752,325 +645,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     throw new PlatformError('No free gRPC port available for the emulator')
   }
 
-  /**
-   * Start this device's stream, writing to the shared state **only while `owns()` holds** (#587).
-   *
-   * `owns` is the caller's staleness check — a boot's or a restart's. This runs across awaits, and a newer
-   * boot's `cleanupDeviceState` stops only what the state points at when it runs. A handle this start
-   * published after that, or never published, was stopped by nobody: a scrcpy server, or a gRPC
-   * capture with its interval and host-mute tap, for the life of the agent. Worse, a late write could
-   * land over the newer boot's own handle and orphan *that*. So a start that finds it no longer owns
-   * the state stops what it created itself, clears a shared field only while it still points at its
-   * own handle, and throws `StreamSuperseded`. Every catcher decides on `owns`, not on the error.
-   */
-  private async startVideoStream(
-    state: DeviceState, streamWs: WebSocket,
-    owns: () => boolean = () => true, opts: { restart: boolean; upright?: boolean } = { restart: false },
-  ): Promise<void> {
-    const serial = this.adb.getSerial(state.deviceId)
-    // Was a silent return, and the boot went on to answer `device:ready` for a stream that never
-    // started (#611). The boot checks this before describing the device or declaring it ready; this is the backstop.
-    if (!serial) throw new PlatformError(EMULATOR_GONE)
-    // Ahead of the backend split, so it covers an emulator that ends up on scrcpy too. Queued with the
-    // rotations, so an undo from the viewer this boot replaced lands first. An emulator's body is stood up
-    // only for a boot that brought it up or a run.
-    if (!opts.restart) await this.rotation.beforeFirstFrame(state, serial, opts.upright === true)
-
-    // Emulator: capture via gRPC streamScreenshot + Mac VideoToolbox (bypasses the guest SW H.264
-    // encoder). On any failure (e.g. an externally-booted emulator without `-grpc`), fall back to
-    // scrcpy so streaming still works.
-    if (pickAndroidBackend(serial) === 'grpc') {
-      try {
-        await this.startGrpcVideoStream(state, streamWs, serial, owns, opts)
-        return
-      } catch (e) {
-        // **On `owns`, not on the error.** A newer boot's cleanup stops this capture mid-start, and
-        // it rejects as an ordinary error — taken as a gRPC failure, the fallback below tore down
-        // what was by then the newer boot's touch channel and started a scrcpy session for a boot
-        // that had already lost. `startGrpcVideoStream` has released its own handles by now.
-        if (!owns()) throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
-        logger.warn(`gRPC backend failed (${(e as Error).message}) — falling back to scrcpy`)
-        state.backend.stopVideo()
-        state.screen.forgetGrpc()
-        state.backend.closeGrpc()
-        state.backend.stopHelper()
-      }
-    }
-
-    const created: StreamHandles = {}
-    try {
-      const touchHelper = new AndroidTouchHelper(this.adb, serial)
-      touchHelper.start()
-      created.touchHelper = touchHelper
-      state.backend.useHelper(touchHelper)
-
-      // **An emulator on scrcpy is not in body mode**: its frames are the natural panel and its viewer toggles,
-      // starting upright — so its body is stood up, or a Fold that boots turned a quarter would show sideways.
-      if (serial.startsWith('emulator-')) await this.rotation.standUp(state, serial)
-      if (!owns()) throw new StreamSuperseded()
-      const session = new ScrcpySession()
-      created.scrcpySession = session
-      const info = await session.start(serial)
-      if (!owns()) throw new StreamSuperseded()
-      state.backend.useScrcpy(session)
-      // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
-      if (!opts.restart) state.screen.landscape = false
-
-      state.screen.showsNatural(info.width, info.height)
-
-      const reader = session.video.start().getReader()
-
-      // Detect video size changes via H.264 SPS so ScrcpyControl.screenSize always matches what
-      // scrcpy is encoding (landscape-aware vs portrait-locked). The SPS leads the keyframe AU.
-      const onFrame = (value: ScrcpyFrame) => {
-        if (state.backend.scrcpySession !== session) return
-        const parsed = parseSpsFromNal(value.payload)
-        if (parsed && state.screen.resized(parsed.width, parsed.height)) {
-          state.backend.scrcpySession?.control.updateScreenSize(parsed.width, parsed.height)
-          logger.info(`video size → ${parsed.width}×${parsed.height}`)
-        }
-      }
-
-      void this.pumpVideo(state, streamWs, reader, onFrame, () => session.control.resetVideo()).then(() => {
-        if (state.backend.scrcpySession === session && !state.restarting) {
-          state.restarting = true
-          void this.restartVideoStream(state)
-        }
-      })
-    } catch (e) {
-      if (!owns()) {
-        state.backend.release(created, serial)
-        throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
-      }
-      throw e
-    }
-  }
-
-  // Shared frame pump for both video backends: reads H.264 access units, wraps each in the TFFE
-  // envelope (codec + per-AU keyframe flag, so the relay's keyframe-aware backpressure preserves the
-  // reference chain), and sends with backpressure + optional throughput metrics. `onFrame` lets a
-  // backend inspect each frame (scrcpy parses SPS for size). Resolves when the source stream ends.
-  private async pumpVideo(
-    state: DeviceState,
-    streamWs: WebSocket,
-    reader: ReadableStreamDefaultReader<ScrcpyFrame>,
-    onFrame?: (frame: ScrcpyFrame) => void,
-    requestIdr?: () => void,
-  ): Promise<void> {
-    const threshold = Number(process.env.TAPFLOW_WS_BACKPRESSURE_BYTES) || DEFAULT_BACKPRESSURE_BYTES
-    const warnDrop = createRateLimitedDropWarn(logger, state.deviceId)
-    // Keyframe-aware backpressure: when the agent→relay socket fills, drop whole GOPs to the next
-    // keyframe (never forward an orphan P-frame whose reference was dropped — that decodes to a
-    // sheared/ghosted frame until the next IDR). On a drop with no keyframe, ask the encoder for an
-    // IDR (throttled) so the stream resyncs fast instead of waiting for the periodic one.
-    const dropper = createKeyframeAwareSender()
-    let lastIdrReq = 0
-    const onWantKeyframe = requestIdr
-      ? () => { const now = Date.now(); if (now - lastIdrReq >= 500) { lastIdrReq = now; requestIdr() } }
-      : undefined
-    // Opt-in throughput baseline (TAPFLOW_STREAM_METRICS=1): logs fps/KB·s/drop every 5s, so the
-    // Android source rate can be compared against the relay→browser drop logs and the iOS agent.
-    const metrics = process.env.TAPFLOW_STREAM_METRICS === '1' ? createThroughputSampler() : null
-    // periodic: stream-metrics
-    const metricsTimer = metrics
-      ? setInterval(() => {
-          const s = metrics.sample()
-          logger.info(
-            `stream metrics [${state.deviceId}] ${s.fpsSent}fps ${s.kbPerSec}KB/s avg=${s.avgFrameKB}KB drop=${(s.dropRate * 100).toFixed(1)}% (${s.droppedFrames}/${s.producedFrames})`,
-          )
-        }, 5000)
-      : undefined
-    metricsTimer?.unref()
-    const onDrop = metrics ? () => { metrics.recordDropped(); warnDrop() } : warnDrop
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        onFrame?.(value)
-        // Declare reorder=0 on the keyframe SPS so the decoder (WASM/WebCodecs) emits frames
-        // immediately instead of buffering the level's max DPB (~hundreds of ms of latency on every
-        // frame). The gRPC/VideoToolbox SPS omits bitstream_restriction; scrcpy's is a no-op.
-        const payload = value.keyframe ? (rewriteLowLatencySpsInFrame(value.payload) as Buffer) : value.payload
-        const frame = writeEnvelopeHeader(payload, Date.now(), { codec: CODEC_H264, keyframe: value.keyframe })
-        const sent = dropper.send(streamWs, frame, threshold, value.keyframe, onDrop, onWantKeyframe)
-        if (sent) metrics?.recordSent(value.payload.length)
-      }
-    } catch {
-      // stream cancelled or ws closed — expected on disconnect
-    }
-    if (metricsTimer) clearInterval(metricsTimer)
-  }
-
-  // gRPC emulator backend: capture via EmulatorVideo (gRPC streamScreenshot + Mac VT encode) through
-  // the shared pump. Input reaches the gRPC client through `SessionInput`. No auto-restart —
-  // the backend is torn down with the device state.
-  private async startGrpcVideoStream(
-    state: DeviceState, streamWs: WebSocket, serial: string,
-    owns: () => boolean = () => true, opts: { restart: boolean } = { restart: false },
-  ): Promise<void> {
-    const created: StreamHandles = {}
-    try {
-      await this.startGrpcVideoStreamOwned(state, streamWs, serial, owns, opts, created)
-    } catch (e) {
-      // See `startVideoStream`. Released here rather than there so the fallback, which runs only for
-      // a start that still owns the state, never has to tell its own handles from a newer boot's.
-      if (!owns()) {
-        state.backend.release(created, serial)
-        throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
-      }
-      throw e
-    }
-  }
-
-  private async startGrpcVideoStreamOwned(
-    state: DeviceState, streamWs: WebSocket, serial: string,
-    owns: () => boolean, opts: { restart: boolean }, created: StreamHandles,
-  ): Promise<void> {
-    // **Before the stream exists, not after.** Unfolding changes the panel's dimensions, so doing
-    // it to a running stream makes the session's first act a resolution change — and this capture
-    // is frame-driven, with no frames while the screen is static. A device that finishes unfolding
-    // onto a still screen then sends nothing, the decoder never reports a size, and the viewer sits
-    // on "Waiting for stream…" until something moves. Measured: it cleared only after a few manual
-    // rotations, which is exactly "until a frame arrives".
-    // **A restart is not a boot** — see `DevicePostures.unfoldForBoot`.
-    if (!opts.restart) await this.postures.unfoldForBoot(state.deviceId, serial, owns)
-    if (!owns()) throw new StreamSuperseded()
-    // None is a failure, and the caller goes on with scrcpy: another emulator's port shows, and touches, that one.
-    const port = grpcPortOf(serial, state.grpcPort)
-    if (port === null) throw new Error(`no gRPC port is known for ${serial}`)
-    // Downscale box (longest side), server-side resize. Per-session tier from the viewer context
-    // (secure→native / LAN-HTTP→1280 / external→1000); TAPFLOW_ANDROID_MAX_SIZE | TAPFLOW_MAX_SIZE
-    // is a hard override.
-    const maxSize = pickMaxSize({
-      secureContext: state.secureContext,
-      external: state.external,
-      override: process.env.TAPFLOW_ANDROID_MAX_SIZE ?? process.env.TAPFLOW_MAX_SIZE,
-    })
-    // Default 30fps (iOS parity) — caps source 60fps to halve decode/transport for LAN-HTTP.
-    const fps = Number(process.env.TAPFLOW_ANDROID_FPS) || 30
-
-    const touchHelper = new AndroidTouchHelper(this.adb, serial)
-    touchHelper.start()
-    created.touchHelper = touchHelper
-    state.backend.useHelper(touchHelper)
-
-    const client = new EmulatorGrpcClient(`127.0.0.1:${port}`)
-    created.grpcClient = client
-    const video = new EmulatorVideo(client, {
-      fps,
-      ...(maxSize ? { maxWidth: maxSize, maxHeight: maxSize } : {}),
-      // Frames reach the encoder through a shared file instead of this event loop, on an emulator new enough to do
-      // that safely (`supportsMmapTransport`). The mark of an emulator that failed it is kept per AVD, not per serial:
-      // a serial is a port, and the next AVD booted on it has done nothing wrong.
-      mmap: process.env.TAPFLOW_ANDROID_MMAP !== '0',
-      mmapKey: state.deviceId,
-      // The screen can change under a live session — a foldable swaps which physical display is
-      // on. A change arriving while one is still resolving waits for a fresh pass rather than
-      // being dropped: `EmulatorVideo` reports each one once and records it, so a skin-only
-      // change dropped here would never be reported again by anything.
-      onSizeChange: (w, h, skin) => {
-        // Asked again inside the reconcile, before it writes: it settles for most of a second, and
-        // the stream can be replaced in that time.
-        const mine = () => state.backend.emulatorVideo === video
-        if (!mine()) return
-        void state.screen.frameChanged(serial, { w, h, skin }, mine)
-          .catch((e: unknown) => logger.warn(`screen reconcile failed: ${(e as Error).message}`))
-      },
-    })
-    created.emulatorVideo = video
-    // Before the first frame, so no tap can arrive while the divisor is still unknown. Cheap: one
-    // unary RPC, and the answer does not change for the life of the emulator.
-    const touchRange = await client.getDisplaySize()
-    if (!owns()) throw new StreamSuperseded()
-    state.screen.touchesIn(touchRange)
-    // Assign before start() so the caller's fallback cleanup can tear these down on failure.
-    state.backend.useGrpc(client, video)
-    const info = await video.start()
-    if (!owns()) throw new StreamSuperseded()
-    // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
-    if (!opts.restart) state.screen.landscape = false
-    // Orientation from the frame, magnitude from `wm size` — see `SessionScreen` for why neither
-    // alone is right. The first frame has already fired `onSizeChange`, but that ran before
-    // `state.boots.booted`, so nothing was sent; this settles the values the boot `session:chrome` carries.
-    await state.screen.readOnce(serial, { w: info.width, h: info.height, skin: info.rotation }, owns)
-    // The last await: everything below starts synchronously, so nothing it starts can outlive a
-    // check that passed.
-    if (!owns()) throw new StreamSuperseded()
-    state.screen.cornerMeasured(info.cornerRadius, info.rotation)
-    state.screen.watch(serial, info.rotation, () => state.backend.emulatorVideo === video)
-
-    const reader = video.frames().getReader()
-    // If the gRPC video ends unexpectedly (emulator crash / disconnect), restart the stream so the
-    // session recovers instead of going dead — mirrors the scrcpy pump's auto-restart.
-    void this.pumpVideo(state, streamWs, reader, undefined, () => video.requestIdr()).then(() => {
-      if (state.backend.emulatorVideo === video && !state.restarting) {
-        state.restarting = true
-        void this.restartVideoStream(state)
-      }
-    })
-
-    state.audio.start(client, streamWs)
-  }
-
-  private async restartVideoStream(state: DeviceState): Promise<void> {
-    // **A restart is not a boot, and makes nothing stale.** What does (a boot, a shutdown, losing the relay) means this
-    // restart's stream is no longer wanted.
-    const replaced = state.boots.staleAfterRestart()
-    const owns = () => !replaced() && this.deviceStates.get(state.sessionId) === state
-    const serial = this.adb.getSerial(state.deviceId)
-    if (!serial) {
-      state.restarting = false
-      // Was a silent return: a stream that died because its emulator did, reported by nothing.
-      if (owns()) this.sendMsg({ type: 'device:boot-error', sessionId: state.sessionId, message: EMULATOR_GONE_RESTART })
-      return
-    }
-
-    state.backend.stopScrcpy(serial)
-    state.backend.stopVideo()
-    // The sound's stream alone: the Mac stays silent for the stream that follows.
-    state.audio.cancel()
-    state.screen.forgetGrpc()
-    state.backend.closeGrpc()
-    state.backend.stopHelper()
-
-    const { streamWs } = state
-    if (!streamWs || streamWs.readyState !== WebSocket.OPEN) {
-      state.restarting = false
-      return
-    }
-
-    // kill any lingering scrcpy server process on the device before restarting
-    await this.adb.pkill(serial, 'scrcpy-server').catch(() => {})
-    await new Promise<void>((r) => setTimeout(r, 1500))
-
-    if (!owns()) {
-      // Only ours to clear while nothing newer has run: a newer boot's cleanup already cleared it, and
-      // that boot's own stream may since have died and set it for a restart of its own.
-      return
-    }
-
-    try {
-      await this.startVideoStream(state, streamWs, owns, { restart: true })
-    } catch (err) {
-      // Superseded while starting: the newer boot answers for the device, and a dead-stream report
-      // from here would put an error on a session that is booting normally.
-      if (!owns()) return
-      logger.error(`scrcpy restart failed: ${err}`)
-      // **No `requestId`, and that is the contract rather than an omission.** This is the unsolicited
-      // producer of `device:boot-error`: a stream that died mid-session and failed to come back, with
-      // no `device:boot` behind it. It is why the correlator on this message is optional, and why a
-      // consumer that gates on the correlator drops the only report a dead stream gets.
-      this.sendMsg({
-        type: 'device:boot-error',
-        sessionId: state.sessionId,
-        message: 'scrcpy failed to restart',
-      })
-    } finally {
-      if (owns()) state.restarting = false
-    }
-  }
-
   // 원격 릴레이는 PAT 인증을 요구한다 (#271) — control/stream WS 모두 같은 토큰을 쓴다.
   private wsClientOptions(): { headers?: Record<string, string>; rejectUnauthorized?: boolean } {
     const opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean } = {}
@@ -1081,19 +655,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     return opts
   }
 
-  private async openStreamWs(state: DeviceState): Promise<WebSocket> {
-    const streamWs = new WebSocket(this.relayUrl!, this.wsClientOptions())
-    state.streamWs = streamWs
-    await registerStreamWs(streamWs, state.sessionId)
-    return streamWs
-  }
-
   /** Answer a boot this agent has stopped running. Called at every point that abandons one.
    *
    *  **Only when a correlator exists**, which is the same rule the input path settled on (#489): a reply
    *  nobody is waiting for is not an answer, and the dashboard reports every *uncorrelated*
    *  `device:boot-error` as a failure — deliberately, since this agent's own dead-stream report
-   *  (`restartVideoStream`) has no id it could carry (#426). So sending one for a boot with no correlator
+   *  (`SessionStream.restart`) has no id it could carry (#426). So sending one for a boot with no correlator
    *  would put an error toast on a tester's screen for a device that is booting normally. */
   private abandonBoot(state: DeviceState, boot: RunningBoot, sessionId: string, requestId?: string): void {
     const reason = boot.takeAbandonReason()
@@ -1147,7 +714,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // end. `finally` is what ends the boot however it goes.
     try {
       this.cleanupDeviceState(state)
-      if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
+      state.stream.forViewer(tier)
       this.sendOn(ws, { type: 'device:booting', sessionId })
       const avdName = avdId.replace(/^avd:/, '')
       const devices = await this.adb.listDevices()
@@ -1218,7 +785,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           this.abandonBoot(state, boot, sessionId, requestId)
           return
         }
-        state.grpcPort = grpcPort ?? null
+        state.stream.launchedOn(grpcPort ?? null)
         try {
           this.launcher.launch(avdName, grpcPort, { audio: audioEnabled(), wipeData: fullErase })
           const serial = await this.launcher.findSerial(avdName)
@@ -1245,7 +812,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
       this.sendDeviceInfo(state, { ...refreshedDevice, status: 'booted' } as Device)
 
-      const streamWs = await this.openStreamWs(state)
+      const streamWs = await state.stream.open()
       if (boot.isStale()) {
         streamWs.close()
         this.abandonBoot(state, boot, sessionId, requestId)
@@ -1254,7 +821,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
       // A boot that brought the emulator up, or a run (which replays from the same orientation every time), stands
       // its body up; any other joins it where it is held.
-      await this.startVideoStream(state, streamWs, () => !boot.isStale(), { restart: false, upright: launched || runReset !== undefined })
+      await state.stream.start(streamWs, () => !boot.isStale(), { restart: false, upright: launched || runReset !== undefined })
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // After the stream, which is what opens the gRPC client the clipboard goes through; before the ready, since the
       // run installs its app after it and the report rides on it.
@@ -1392,7 +959,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (serial) this.adb.clearSerial(avdId)
     this.ownedDevices.delete(avdId)
     // The next emulator launched can take the port. Unless a newer boot is under way: the port is that one's then.
-    if (!overtaken()) state.grpcPort = null
+    if (!overtaken()) state.stream.launchedOn(null)
     this.sendMsg({
       type: 'device:shutdown-done',
       sessionId,

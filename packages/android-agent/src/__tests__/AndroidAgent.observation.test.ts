@@ -24,7 +24,7 @@ import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
 
 const ID = 'avd:Pixel'
-type State = { boots: { booted: boolean }; backend: unknown; screen: TestScreen }
+type State = { boots: { booted: boolean }; backend: unknown; stream: object; screen: TestScreen }
 
 function setup() {
   made.length = 0
@@ -35,12 +35,13 @@ function setup() {
   const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State> } & Record<string, unknown>
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
-    openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
+    networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
     postures: { report: async () => {} }, deviceLean: { reconcile: async () => {} },
   })
   const register = () => {
     internals.initDeviceStates!([{ deviceId: ID, sessionId: 's1' }])
     const state = internals.deviceStates.get('s1')!
+    Object.assign(state.stream, { open: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), start: async () => {} })
     Object.assign(state.screen, { videoWidth: 1000, videoHeight: 2000, sendChrome: () => {} })
     state.boots.booted = true
     serve(state.backend, { scrcpySession: { stop: () => {}, control: { isReady: () => true, touchDown: () => undefined, touchMove: () => undefined, touchUp: () => undefined, touchCancel: () => undefined } } })

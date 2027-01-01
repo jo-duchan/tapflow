@@ -1168,7 +1168,7 @@ export interface AppLaunchError extends SessionScoped {
 }
 
 // The only error on this surface whose correlator is optional, and it is not for compatibility.
-// `AndroidAgent.restartVideoStream` sends this message with **no `device:boot` behind it** — a stream
+// `SessionStream.restart` in the Android agent sends this message with **no `device:boot` behind it** — a stream
 // that died mid-session and failed to come back, reported through the one field the dashboard renders.
 // So an unsolicited producer is not a possibility here, it is in the repo with a test on it, and a
 // consumer that correlates this message drops the only report of a dead stream. See AGENTS.md.

@@ -28,6 +28,7 @@ import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { DeviceRotation, RotatedDevice } from '../DeviceRotation'
 import type { SessionBackend } from '../SessionBackend'
+import type { SessionStream } from '../SessionStream'
 import type { SettledDisplay } from '../SettledDisplay'
 import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
@@ -35,6 +36,8 @@ import { serve } from './servedBy'
 type Session = { deviceId: string; sessionId: string }
 type State = Record<string, unknown> & { boots: SessionBoots; screen: TestScreen }
 type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown }
+
+type StreamInternals = { socket: unknown; restart(): Promise<void>; startGrpc(ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void> }
 
 const SESSION: Session = { deviceId: 'avd:Pixel', sessionId: 's1' }
 const STEPS = ['list', 'exit', 'port', 'serial', 'booted', 'list again', 'socket', 'stream', 'reset', 'late clears', 'network'] as const
@@ -64,7 +67,7 @@ function setup(at?: Step) {
   const network = (internals as unknown as { networkRequests: NetworkRequests }).networkRequests
   const clearAtBoot = vi.spyOn(network, 'clearAtBoot').mockImplementation(() => step('network', undefined))
   const stubs = {
-    pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
+    pickFreeGrpcPort: vi.fn(() => step('port', 18600)),
     dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() },
   }
@@ -75,9 +78,12 @@ function setup(at?: Step) {
   postures['report'] = vi.fn(async () => {})
   internals.initDeviceStates!(...[[SESSION]] as never[])
   const state = internals.deviceStates.get('s1')!
+  const stream = state.stream as SessionStream
+  vi.spyOn(stream, 'open').mockImplementation(() => step('socket', streamWs as unknown as WebSocket))
+  const start = vi.spyOn(stream, 'start').mockImplementation(() => step('stream', undefined))
   const sendChrome = vi.spyOn(state.screen, 'sendChrome').mockImplementation(() => {})
   const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
-  return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, runReset, reset, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
+  return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stream: stream as unknown as StreamInternals, start, stubs, runReset, reset, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
 type Setup = ReturnType<typeof setup>
@@ -131,7 +137,7 @@ describe('AndroidAgent: work that waits on a device', () => {
     const s = setup('reset')
     void s.boot()
     await vi.waitFor(() => expect(s.trace.at(-1)).toBe('reset'))
-    const owns = (s.stubs.startVideoStream.mock.calls as unknown as Array<[unknown, unknown, () => boolean]>)[0]![2]
+    const owns = s.start.mock.calls[0]![1]
     const isStale = s.reset.mock.calls[0]![2]
     expect([owns(), isStale()]).toEqual([true, false])
     retire(s, 'shut-down')
@@ -190,13 +196,13 @@ describe('AndroidAgent: work that waits on a device', () => {
   ])('a stream restart starts the stream again only when %s', async (_what, happen, starts) => {
     vi.useFakeTimers()
     const s = setup()
-    s.state.streamWs = s.streamWs
-    const restart = call(s, 'restartVideoStream', s.state) as Promise<void>
+    s.stream.socket = s.streamWs
+    const restart = s.stream.restart()
     await vi.advanceTimersByTimeAsync(1000)
     happen(s)
     await vi.advanceTimersByTimeAsync(1000)
     await restart
-    expect(s.stubs.startVideoStream).toHaveBeenCalledTimes(starts)
+    expect(s.start).toHaveBeenCalledTimes(starts)
   })
 
   it('a held reset whose session went is an error, not a report', async () => {
@@ -264,7 +270,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
     }],
     ['the screen watch', (s) => { s.state.screen.watch('emulator-5554', 'PORTRAIT', () => true); return vi.advanceTimersByTimeAsync(2500) }],
     ['a frame of another size', async (s) => {
-      void call(s, 'startGrpcVideoStreamOwned', s.state, s.streamWs, 'emulator-5554', () => true, { restart: true }, {})
+      void s.stream.startGrpc(s.streamWs, 'emulator-5554', () => true, { restart: true })
       await vi.waitFor(() => expect((s.state.backend as SessionBackend).emulatorVideo).not.toBeNull())
       video.sizeChange!(1, 2, 'PORTRAIT')
     }],

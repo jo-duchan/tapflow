@@ -120,7 +120,7 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
 }))
 
 /** The options the agent handed the last `EmulatorVideo`, so a test can fire `onSizeChange`
- *  itself — the callback is created inside `startGrpcVideoStream` and reachable no other way. */
+ *  itself — the callback is created inside `SessionStream.startGrpc` and reachable no other way. */
 type GrpcVideoOptions = { onSizeChange?: (w: number, h: number, skin: string, r: number) => void }
 let grpcVideoOptions: GrpcVideoOptions | null = null
 vi.mock('../emulator/EmulatorVideo', () => ({
@@ -145,7 +145,8 @@ vi.mock('../emulator/EmulatorVideo', () => ({
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflowio/agent-core/utils'
-import { AndroidAgent, parseSpsFromNal } from '../AndroidAgent'
+import { AndroidAgent } from '../AndroidAgent'
+import { SessionStream } from '../SessionStream'
 import { toNaturalPoint } from '../SessionScreen'
 import { isPosturable, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { SkinRotation } from '../emulator/EmulatorGrpcClient'
@@ -168,9 +169,18 @@ import { LEAN_MARKER_PATH, LEAN_PACKAGES } from '../LeanPackages'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { NetworkError, NetworkState, SessionJoined } from '@tapflowio/protocol'
 
+/** What a test reads, sets and calls on a session's stream, most of it private there. */
+interface TestStream {
+  grpcPort: number | null
+  restarting: boolean
+  socket: WebSocket | null
+  restart(): Promise<void>
+  startGrpc(streamWs: unknown, serial: string, owns: () => boolean, opts: { restart: boolean }): Promise<void>
+}
+
 // Test-only view of a per-device state entry (the real DeviceState is not exported).
 interface TestState {
-  restarting: boolean
+  stream: TestStream
   backend: {
     readonly scrcpySession: { control: ScrcpyControl } | null
     readonly emulatorVideo: unknown | null
@@ -183,7 +193,6 @@ interface TestState {
       pinchEnd: ReturnType<typeof vi.fn>
     } | null
   }
-  streamWs: WebSocket | null
   screen: TestScreen
   boots: SessionBoots
   deviceId: string
@@ -203,7 +212,6 @@ interface AndroidAgentInternals {
   _scheduleReconnect(): void
   lastPingAt: number | null
   lastSocketError: string | undefined
-  restartVideoStream(state: TestState): Promise<void>
   cleanupDeviceState(state: TestState): void
   handleRelayMessage(msg: unknown): void
   postures: {
@@ -220,6 +228,13 @@ interface AndroidAgentInternals {
 }
 const internals = (agent: AndroidAgent): AndroidAgentInternals =>
   agent as unknown as AndroidAgentInternals
+
+/** A stream for a made-up session state, on what `agent` gives its own. */
+const streamOn = (agent: AndroidAgent, state: TestState): TestStream => {
+  const session = { audio: { start: () => {}, cancel: () => {} }, ...tiedTo(agent, state), current: () => true }
+  const { streamDeps } = agent as unknown as { streamDeps: ConstructorParameters<typeof SessionStream>[1] }
+  return new SessionStream(session as unknown as ConstructorParameters<typeof SessionStream>[0], streamDeps) as unknown as TestStream
+}
 
 function mockAdb(booted = false): AdbWrapper {
   const runner: AdbRunner = {
@@ -1828,7 +1843,7 @@ describe('AndroidAgent', () => {
 
     it('says nothing for an abandoned boot that carried no correlator', async () => {
       // A reply nobody waits for is not an answer, and worse than nothing here: this viewer reports every
-      // *uncorrelated* `device:boot-error` — deliberately, because `restartVideoStream` reports a dead
+      // *uncorrelated* `device:boot-error` — deliberately, because `SessionStream.restart` reports a dead
       // stream that way (#426). Driven through the handler because the relay requires a correlator on
       // `device:boot`; the parameter is optional and an older relay does not enforce it.
       const { agent, browser } = await joinedAgent(mockAdb(false))
@@ -1944,7 +1959,7 @@ describe('AndroidAgent', () => {
       // **Observed at the first thing the resumed boot would do, not at the last.** Two later signals look
       // like the obvious assertions and see nothing either way: `device:ready` names the dropped session,
       // which this relay has never heard of and discards at the door, and the video session is never built
-      // because `openStreamWs` registers that same id and gets nowhere. Both stay silent with the fix
+      // because `SessionStream.open` registers that same id and gets nowhere. Both stay silent with the fix
       // removed, so both would have passed a broken agent. The step immediately after the wait is `adb`,
       // which answers regardless of what the relay knows — so that is where the difference is visible.
       const adbCallsBefore = (adb.listDevices as ReturnType<typeof vi.fn>).mock.calls.length
@@ -1970,7 +1985,7 @@ describe('AndroidAgent', () => {
     // it does not see this pair either. These tests are the entire enforcement of the echo here.
     // ── #587 / #611: a boot owns the stream it starts, and only that ─────────────────────────────
     //
-    // `handleDeviceBoot` asks whether it was overtaken after every await, but `startVideoStream` wrote to the shared
+    // `handleDeviceBoot` asks whether it was overtaken after every await, but `SessionStream.start` wrote to the shared
     // state across awaits of its own. Two overlapping boots then left one session with nobody to stop
     // it — or the older boot wrote over the newer one's.
     describe('a boot owns the stream it starts', () => {
@@ -2109,7 +2124,7 @@ describe('AndroidAgent', () => {
         expect(upright).toHaveBeenCalledTimes(1)
 
         grpcFramesController!.close() // the stream dies; the restart waits 1.5s before starting again
-        await vi.waitFor(() => expect(stateOf(agent).restarting).toBe(true))
+        await vi.waitFor(() => expect(stateOf(agent).stream.restarting).toBe(true))
         browser.send(boot(agent.sessionId, 'rq-b'))
         expect((await waitForType(browser, 'device:ready'))['requestId']).toBe('rq-b')
         expect(upright, 'the new boot skipped normalisation').toHaveBeenCalledTimes(2)
@@ -2126,7 +2141,7 @@ describe('AndroidAgent', () => {
         await waitForType(browser, 'device:ready')
 
         scrcpyStreamController!.close() // A's stream dies; its restart waits 1.5s
-        await vi.waitFor(() => expect(stateOf(agent).restarting).toBe(true))
+        await vi.waitFor(() => expect(stateOf(agent).stream.restarting).toBe(true))
         browser.send(boot(agent.sessionId, 'rq-b'))
         await waitForType(browser, 'device:ready')
         await new Promise((r) => setTimeout(r, 1700)) // the old restart wakes, sees it lost, and returns
@@ -2568,9 +2583,9 @@ describe('AndroidAgent', () => {
     })
 
     describe('pump exit guard', () => {
-      it('calls restartVideoStream when stream ends unexpectedly', async () => {
+      it('restarts when stream ends unexpectedly', async () => {
         scrcpyCloseOnCreate = true
-        const restartSpy = vi.spyOn(internals(agent), 'restartVideoStream').mockResolvedValue(undefined)
+        const restartSpy = vi.spyOn(getState().stream, 'restart').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
           type: 'device:boot',
@@ -2583,8 +2598,8 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(restartSpy).toHaveBeenCalledOnce(), { timeout: 500 })
       })
 
-      it('skips restartVideoStream when restarting flag is already set', async () => {
-        const restartSpy = vi.spyOn(internals(agent), 'restartVideoStream').mockResolvedValue(undefined)
+      it('does not restart when restarting flag is already set', async () => {
+        const restartSpy = vi.spyOn(getState().stream, 'restart').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
           type: 'device:boot',
@@ -2594,7 +2609,7 @@ describe('AndroidAgent', () => {
         }))
         await waitForType(browser, 'device:ready')
 
-        getState().restarting = true
+        getState().stream.restarting = true
         scrcpyStreamController?.close()
 
         // Stream close is async — poll until the pump loop has had time to exit.
@@ -2602,8 +2617,8 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(restartSpy).not.toHaveBeenCalled(), { timeout: 200 })
       })
 
-      it('skips restartVideoStream when session was intentionally stopped', async () => {
-        const restartSpy = vi.spyOn(internals(agent), 'restartVideoStream').mockResolvedValue(undefined)
+      it('does not restart when session was intentionally stopped', async () => {
+        const restartSpy = vi.spyOn(getState().stream, 'restart').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
           type: 'device:boot',
@@ -2636,7 +2651,7 @@ describe('AndroidAgent', () => {
           if (Buffer.isBuffer(d) && hasEnvelope(d)) flags.push(readEnvelopeFlags(d))
         })
 
-        // The stream controller is assigned during startVideoStream; wait for it before enqueueing
+        // The stream controller is assigned when the stream starts; wait for it before enqueueing
         // so this test never reads it mid-(re)start when it is transiently null.
         await vi.waitFor(() => expect(scrcpyStreamController).not.toBeNull(), { timeout: 1000 })
         const controller = scrcpyStreamController!
@@ -2683,7 +2698,7 @@ describe('AndroidAgent', () => {
       })
     })
 
-    describe('restartVideoStream', () => {
+    describe('restart', () => {
       beforeEach(async () => {
         browser.send(JSON.stringify({
           type: 'device:boot',
@@ -2692,10 +2707,10 @@ describe('AndroidAgent', () => {
           payload: { deviceId: 'avd:Pixel_8_API_34' },
         }))
         await waitForType(browser, 'device:ready')
-        // restartVideoStream bails early if the stream WS isn't OPEN. Its registration is a real
+        // A restart bails early if the stream WS isn't OPEN. Its registration is a real
         // relay round-trip that can lag device:ready under load, so wait for OPEN to make the
         // precondition deterministic before any restart test reads it.
-        await vi.waitFor(() => expect(getState().streamWs?.readyState).toBe(WebSocket.OPEN), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().stream.socket?.readyState).toBe(WebSocket.OPEN), { timeout: 1000 })
         vi.clearAllMocks() // reset call counts; implementations remain
       })
 
@@ -2703,20 +2718,20 @@ describe('AndroidAgent', () => {
         vi.spyOn(internals(agent).adb, 'getSerial').mockReturnValue(undefined)
 
         const state = getState()
-        state.restarting = true
-        await internals(agent).restartVideoStream(state)
+        state.stream.restarting = true
+        await state.stream.restart()
 
-        expect(state.restarting).toBe(false)
+        expect(state.stream.restarting).toBe(false)
       })
 
       it('resets restarting flag when streamWs is not open', async () => {
         const state = getState()
-        state.streamWs = null
-        state.restarting = true
+        state.stream.socket = null
+        state.stream.restarting = true
 
-        await internals(agent).restartVideoStream(state)
+        await state.stream.restart()
 
-        expect(state.restarting).toBe(false)
+        expect(state.stream.restarting).toBe(false)
       })
 
       // **This is why the correlator on `device:boot-error` is optional at all.** The message below
@@ -2741,10 +2756,10 @@ describe('AndroidAgent', () => {
 
         scrcpyStartError = new Error('encoder stall')
         const state = getState()
-        state.restarting = true
+        state.stream.restarting = true
 
         const bootErrPromise = waitForType(browser, 'device:boot-error')
-        const restartPromise = internals(agent).restartVideoStream(state)
+        const restartPromise = state.stream.restart()
         await vi.runAllTimersAsync()
         await restartPromise
 
@@ -2753,36 +2768,36 @@ describe('AndroidAgent', () => {
         expect(err['requestId']).toBeUndefined()
       })
 
-      it('sends device:boot-error and resets flag when startVideoStream throws', async () => {
+      it('sends device:boot-error and resets flag when the stream does not start', async () => {
         vi.useFakeTimers()
         scrcpyStartError = new Error('encoder stall')
 
         const state = getState()
-        state.restarting = true
+        state.stream.restarting = true
 
         const bootErrPromise = waitForType(browser, 'device:boot-error')
-        const restartPromise = internals(agent).restartVideoStream(state)
+        const restartPromise = state.stream.restart()
         await vi.runAllTimersAsync()
         await restartPromise
 
         const err = await bootErrPromise
         expect(err['message']).toBe('scrcpy failed to restart')
-        expect(state.restarting).toBe(false)
+        expect(state.stream.restarting).toBe(false)
       })
 
       it('creates new ScrcpySession and resets flag on successful restart', async () => {
         vi.useFakeTimers()
 
         const state = getState()
-        state.restarting = true
+        state.stream.restarting = true
 
-        const restartPromise = internals(agent).restartVideoStream(state)
+        const restartPromise = state.stream.restart()
         await vi.runAllTimersAsync()
         await restartPromise
 
         expect(vi.mocked(ScrcpySession)).toHaveBeenCalledOnce() // cleared before test; one new session
         expect(state.backend.scrcpySession).not.toBeNull()
-        expect(state.restarting).toBe(false)
+        expect(state.stream.restarting).toBe(false)
       })
     })
   })
@@ -3354,7 +3369,7 @@ describe('AndroidAgent', () => {
         vi.mocked(adb.getUserRotation).mockResolvedValue({ mode: 'lock', rotation: 3 })
         const rotateSpy = vi.spyOn(adb, 'setRotation')
         rotateSpy.mockClear()
-        await internals(agent).restartVideoStream(getState())
+        await getState().stream.restart()
         expect(getState().screen.landscape).toBe(true)
         expect(rotateSpy).not.toHaveBeenCalled()
       })
@@ -4641,14 +4656,16 @@ describe('AndroidAgent', () => {
         const deliver = (msg: object) => internals(agent).handleRelayMessage({ sessionId, ...msg })
 
         deliver({ type: 'device:boot', requestId: 'own', payload: { deviceId: 'avd:Pixel_8_API_34', secureContext: true } })
-        const before = { ...state }
+        // Each part with its own fields, as the parts are the same objects afterwards whatever was written to them.
+        const held = () => Object.fromEntries(Object.entries(state).map(([name, part]) => [name, typeof part === 'object' ? { ...part } : part]))
+        const before = held()
         const other = { deviceId: 'avd:Other', resetMode: 'full-erase', secureContext: false, external: true }
         sent.mockClear()
         deliver({ type: 'device:boot', requestId: 'b', payload: other })
         deliver({ type: 'device:boot', payload: other })
         deliver({ type: 'device:shutdown', requestId: 's', payload: { deviceId: 'avd:Other' } })
         deliver({ type: 'device:shutdown', payload: { deviceId: 'avd:Other' } })
-        expect({ ...state }).toEqual(before)
+        expect(held()).toEqual(before)
         expect(sent.mock.calls.map(([m]) => m)).toEqual([
           { type: 'device:boot-error', sessionId, requestId: 'b', message: BOOT_OTHER_DEVICE },
           { type: 'device:shutdown-error', sessionId, requestId: 's', message: SHUTDOWN_OTHER_DEVICE },
@@ -5099,7 +5116,7 @@ describe('AndroidAgent', () => {
       it('is read again when the stream restarts', async () => {
         const first = await launched()
         advertise(first + 100)
-        await internals(agent).restartVideoStream(getState())
+        await getState().stream.restart()
         expect(streamPort()).toBe(first + 100)
       })
 
@@ -5118,7 +5135,7 @@ describe('AndroidAgent', () => {
         await shutDown()
         found()
         await vi.waitFor(() => expect(ports.pendingGrpcPorts.size).toBe(0))
-        expect((getState() as unknown as { grpcPort: number | null }).grpcPort).toBeNull()
+        expect(getState().stream.grpcPort).toBeNull()
       })
 
       it('is kept when the shutdown ends after a newer boot launched the emulator', async () => {
@@ -5133,7 +5150,7 @@ describe('AndroidAgent', () => {
         const port = streamPort()
         killed()
         await off
-        expect((getState() as unknown as { grpcPort: number | null }).grpcPort).toBe(port)
+        expect(getState().stream.grpcPort).toBe(port)
       })
     })
 
@@ -5609,92 +5626,6 @@ describe('pickAndroidBackend', () => {
   })
 })
 
-describe('parseSpsFromNal', () => {
-  // Independent Exp-Golomb SPS writer — a separate implementation of the H.264 SPS bit layout, so
-  // the dimensions we assert come from the values WE encode, not from re-running the parser.
-  class SpsBuilder {
-    private bits: number[] = []
-    u(n: number, val: number): this {
-      for (let i = n - 1; i >= 0; i--) this.bits.push((val >> i) & 1)
-      return this
-    }
-    ue(val: number): this {
-      const code = val + 1
-      const nb = Math.floor(Math.log2(code))
-      for (let i = 0; i < nb; i++) this.bits.push(0)
-      for (let i = nb; i >= 0; i--) this.bits.push((code >> i) & 1)
-      return this
-    }
-    annexB(): Buffer {
-      const padded = [...this.bits]
-      while (padded.length % 8 !== 0) padded.push(0)
-      const body: number[] = []
-      for (let i = 0; i < padded.length; i += 8) {
-        let b = 0
-        for (let j = 0; j < 8; j++) b = (b << 1) | padded[i + j]!
-        body.push(b)
-      }
-      // 4-byte Annex B start code + NAL header byte (0x67 = ref_idc 3, type 7 = SPS)
-      return Buffer.concat([Buffer.from([0, 0, 0, 1, 0x67]), Buffer.from(body)])
-    }
-  }
-
-  // Common SPS prefix up to (and including) gaps_in_frame_num_value_allowed_flag for a baseline
-  // (profile_idc 66) stream — baseline skips the high-profile chroma_format block.
-  function baselineHead(b: SpsBuilder): SpsBuilder {
-    return b
-      .u(8, 66)    // profile_idc = 66 (baseline → no chroma block)
-      .u(8, 0xc0)  // constraint flags (consumed, value irrelevant)
-      .u(8, 31)    // level_idc
-      .ue(0)       // seq_parameter_set_id
-      .ue(0)       // log2_max_frame_num_minus4
-      .ue(0)       // pic_order_cnt_type = 0
-      .ue(0)       // log2_max_pic_order_cnt_lsb_minus4 (poc_type 0)
-      .ue(1)       // max_num_ref_frames
-      .u(1, 0)     // gaps_in_frame_num_value_allowed_flag
-  }
-
-  it('parses width/height from a 1280×720 baseline SPS (no cropping)', () => {
-    const sps = baselineHead(new SpsBuilder())
-      .ue(79)   // pic_width_in_mbs_minus1 → (79+1)*16 = 1280
-      .ue(44)   // pic_height_in_map_units_minus1 → (44+1)*16 = 720
-      .u(1, 1)  // frame_mbs_only_flag = 1
-      .u(1, 1)  // direct_8x8_inference_flag
-      .u(1, 0)  // frame_cropping_flag = 0
-      .annexB()
-
-    expect(parseSpsFromNal(sps)).toEqual({ width: 1280, height: 720 })
-  })
-
-  it('applies frame cropping (1920×1080 from a 1088-tall coded frame)', () => {
-    const sps = baselineHead(new SpsBuilder())
-      .ue(119)  // width → (119+1)*16 = 1920
-      .ue(67)   // map units → (67+1)*16 = 1088 coded height
-      .u(1, 1)  // frame_mbs_only_flag = 1
-      .u(1, 1)  // direct_8x8_inference_flag
-      .u(1, 1)  // frame_cropping_flag = 1
-      .ue(0).ue(0).ue(0) // crop left/right/top = 0
-      .ue(4)    // crop_bottom = 4 → 1088 - 4*2(subHeightC) = 1080
-      .annexB()
-
-    expect(parseSpsFromNal(sps)).toEqual({ width: 1920, height: 1080 })
-  })
-
-  it('returns null for a NAL with no Annex B start code', () => {
-    expect(parseSpsFromNal(Buffer.from([0x67, 0x42, 0xc0, 0x1f]))).toBeNull()
-  })
-
-  it('returns null for a non-SPS NAL unit (type ≠ 7)', () => {
-    // start code + 0x41 (nal_unit_type = 1, a P-slice) → not an SPS
-    expect(parseSpsFromNal(Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x00]))).toBeNull()
-  })
-
-  it('returns null for a truncated SPS instead of throwing', () => {
-    // start code + SPS header but no dimension fields → bit reader runs out → caught → null
-    expect(parseSpsFromNal(Buffer.from([0, 0, 0, 1, 0x67]))).toBeNull()
-  })
-})
-
 describe('connect — error paths', () => {
   let server: WebSocketServer
   let url: string
@@ -5805,7 +5736,7 @@ describe('connect — error paths', () => {
       expect(seen).toBeUndefined()
     })
 
-    it('stream WS(openStreamWs)에도 같은 토큰 헤더가 실린다', async () => {
+    it('stream WS(SessionStream.open)에도 같은 토큰 헤더가 실린다', async () => {
       let seen: string | undefined
       await withRawServer(
         (sock, auth) => {
@@ -5816,10 +5747,12 @@ describe('connect — error paths', () => {
           const agent = new AndroidAgent({ token: 'tflw_pat_android' }, mockAdb())
           const internals = agent as unknown as {
             relayUrl: string | null
-            openStreamWs(state: { sessionId: string; streamWs: WebSocket | null }): Promise<WebSocket>
+            initDeviceStates(sessions: Array<{ deviceId: string; sessionId: string }>): void
+            deviceStates: Map<string, { stream: SessionStream }>
           }
           internals.relayUrl = url
-          const streamWs = await internals.openStreamWs({ sessionId: 's1', streamWs: null })
+          internals.initDeviceStates([{ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1' }])
+          const streamWs = await internals.deviceStates.get('s1')!.stream.open()
           streamWs.close()
         },
       )
@@ -6210,7 +6143,7 @@ describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
   const grpcLeftovers = () => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(), appLogs: { stop: () => {} },
     audio: { cancel: () => {}, unmuteHost: () => {} }, input: { forgetGesture: () => {} },
-    streamWs: null, boots: bootsOf(true), restarting: true,
+    stream: { close: () => {} }, boots: bootsOf(true),
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
   })
@@ -6223,13 +6156,13 @@ describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
   }
 
   it('clears them on the auto-restart, which is a whole separate path', async () => {
-    // The teardown a dying stream takes. It reaches `startVideoStream` again, which may pick
+    // The teardown a dying stream takes. It reaches `SessionStream.start` again, which may pick
     // scrcpy — and a first version of this fix only covered session cleanup, so this path kept
     // handing the emulator's map to the backend that must not have it.
     const agent = new AndroidAgent({}, mockAdb(true))
     const state = grpcLeftovers()
     // No open stream socket, so the teardown runs and the restart stops right after it.
-    await internals(agent).restartVideoStream(state)
+    await streamOn(agent, state).restart()
     cleared(state)
   })
 
@@ -6416,7 +6349,7 @@ describe('what the delta review found', () => {
   })
 
   it('does not unfold the device when a dead stream restarts', async () => {
-    // `startGrpcVideoStream` is reached by the auto-restart as well as by a boot — and there the
+    // `SessionStream.startGrpc` is reached by the auto-restart as well as by a boot — and there the
     // tester is mid-test. A hiccup in the pump is not a reason to throw away the posture and rotation
     // they were working in. Decided by the caller since #587 rather than by a flag on the state,
     // which a new boot arriving during an old restart read as its own.
@@ -6430,11 +6363,9 @@ describe('what the delta review found', () => {
     const agent = new AndroidAgent({}, adb)
     const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), landscape: true, boots: bootsOf(true),
-      reconciling: false, screenWatch: null, audio: { start: () => {} },
+      reconciling: false, screenWatch: null,
     })
-    const start = (restart: boolean) => (agent as unknown as {
-      startGrpcVideoStream(s: TestState, ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void>
-    }).startGrpcVideoStream(tiedTo(agent, state), { readyState: 1, send: () => {} }, 'emulator-5554', () => true, { restart })
+    const start = (restart: boolean) => streamOn(agent, state).startGrpc({ readyState: 1, send: () => {} }, 'emulator-5554', () => true, { restart })
 
     try {
       await start(true)
@@ -6514,13 +6445,11 @@ describe('what the delta review found', () => {
     process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
     const agent = new AndroidAgent({}, adb)
     const state = withScreen<TestState>({
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', audio: { start: () => {} }, backend: servedBy(), boots: bootsOf(true),
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     })
     try {
-      await (agent as unknown as {
-        startGrpcVideoStream(s: TestState, ws: unknown, serial: string): Promise<void>
-      }).startGrpcVideoStream(tiedTo(agent, state), { readyState: 1, send: () => {} }, 'emulator-5554')
+      await streamOn(agent, state).startGrpc({ readyState: 1, send: () => {} }, 'emulator-5554', () => true, { restart: false })
       state.screen.stopWatching()
       const opts = grpcVideoOptions as GrpcVideoOptions | null
       expect(opts?.onSizeChange).toBeTypeOf('function')

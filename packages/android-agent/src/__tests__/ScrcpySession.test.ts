@@ -186,7 +186,7 @@ describe('ScrcpySession', () => {
     //
     // **Mutation:** dropping the `if (this.serverProc)` guard must fail this test.
     //
-    // No caller reaches this today — `cleanupDeviceState` and `restartVideoStream` both null the
+    // No caller reaches this today — `cleanupDeviceState` and `SessionStream.restart` both null the
     // session immediately after stopping it — so this holds an invariant rather than a live bug.
     vi.useFakeTimers()
 
