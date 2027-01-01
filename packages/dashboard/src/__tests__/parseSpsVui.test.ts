@@ -192,4 +192,10 @@ describe('rewriteSpsLowLatency', () => {
     expect(sps[sps.length - 1]).toBe(0) // the fixture carries no rbsp_stop_one_bit
     expect(rewriteSpsLowLatency(sps.subarray(0, -1))).not.toBeNull()
   })
+
+  it('leaves an SPS with more reference frames than the spec allows unrewritten', () => {
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(16))).not.toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(17))).toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(2 ** 31 - 1))).toBeNull()
+  })
 })

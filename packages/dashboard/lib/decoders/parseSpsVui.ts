@@ -25,8 +25,8 @@ export interface SpsVuiInfo {
 // Far larger than any real SPS. Past it, the parse and the rewrite's bit copy would cost time
 // and memory in proportion to whatever the stream sent.
 const MAX_SPS_BYTES = 4096
-// Reads past the end come back as zeros, as FFmpeg's bit reader does over the 64 bytes of zero padding
-// it gives every input: a NAL split can drop a trailing zero byte. Beyond that the parse stops.
+// Reads past the end come back as zeros for up to 64 bytes, so an SPS cut short or missing its
+// rbsp_stop_one_bit still parses as it did before. Beyond that the parse stops.
 const OVERREAD_BITS = 64 * 8
 
 class BitReader {
@@ -251,6 +251,8 @@ export function rewriteSpsLowLatency(spsNal: Uint8Array): Uint8Array | null {
   const { walk, rbsp } = parsed
   if (!walk.vuiPresent || walk.restrictionFlagPos < 0) return null
   if (walk.bitstreamRestriction) return null // already declared — leave as-is
+  // max_num_ref_frames is at most 16. Past 2^30, ue() overflows to a negative number.
+  if (walk.numRefFrames < 0 || walk.numRefFrames > 16) return null
 
   const w = new BitWriter()
   const copy = new BitReader(rbsp)

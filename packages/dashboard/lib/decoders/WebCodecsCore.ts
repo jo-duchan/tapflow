@@ -63,7 +63,7 @@ export class WebCodecsCore {
         const changed = !this.sps || nalData.length !== this.sps.length || nalData.some((b, i) => b !== this.sps![i])
         this.sps = nalData
         if (changed && this.decoder) {
-          this.decoder.close()
+          if (this.decoder.state !== 'closed') this.decoder.close() // close() on a closed codec throws
           this.decoder = null
         }
       } else if (nalType === 8) { // PPS
@@ -132,7 +132,7 @@ export class WebCodecsCore {
   }
 
   close(): void {
-    this.decoder?.close()
+    if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
     this.decoder = null
   }
 
@@ -160,7 +160,11 @@ export class WebCodecsCore {
 
     const decoder = new VideoDecoder({
       output: (frame) => { this.sampleDecode(frame); this.onFrame(frame) },
-      error: (e) => console.error('[WebCodecsCore]', e),
+      error: (e) => {
+        console.error('[WebCodecsCore]', e)
+        // The codec is closed now: drop it so the next IDR builds a new one.
+        if (this.decoder === decoder) this.decoder = null
+      },
     })
     try {
       decoder.configure({ codec, description, optimizeForLatency: true })

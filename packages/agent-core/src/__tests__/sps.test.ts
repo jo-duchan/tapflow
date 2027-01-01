@@ -166,4 +166,10 @@ describe('malformed SPS (agent-core)', () => {
     const frame = annexB(FOUR, endlessCycleSps(), new Uint8Array([0x65, 0x88]))
     expect(rewriteLowLatencySpsInFrame(frame)).toBe(frame)
   })
+
+  it('leaves an SPS with more reference frames than the spec allows unrewritten', () => {
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(16))).not.toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(17))).toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(2 ** 31 - 1))).toBeNull()
+  })
 })
