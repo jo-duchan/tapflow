@@ -37,8 +37,8 @@ interface Internals {
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
   network: Record<string, unknown>
-  observeApp(): Promise<void>
-  accessibilityBeforeLaunch(): Promise<void>
+  observation: { nameApp(): Promise<void> }
+  appAccessibility: { beforeLaunch(): Promise<void> }
   installBuild(): Promise<void>
   runResetHeld(): Promise<{ type: string }>
   endStreamOfQuitDevice(state: State, streamWs: { close(): void }): void
@@ -75,8 +75,8 @@ function setup(retryMs = 1) {
   internals.relayFeatures = ['app-logs']
   internals.ws = { readyState: 1, bufferedAmount: 0 }
   Object.assign(internals.network, { target: async () => {}, markLaunched: () => {}, forget: async () => {} })
-  internals.observeApp = async () => {}
-  internals.accessibilityBeforeLaunch = async () => {}
+  internals.observation.nameApp = async () => {}
+  internals.appAccessibility.beforeLaunch = async () => {}
   internals.installBuild = async () => {}
   internals.runResetHeld = async () => ({ type: 'device:run-reset-done' })
   internals.initDeviceStates([{ deviceId: 'dev-1', sessionId: 's1' }])

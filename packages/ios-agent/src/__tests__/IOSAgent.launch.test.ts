@@ -14,8 +14,8 @@ interface Internals {
   initDeviceStates(sessions: Array<{ deviceId: string; sessionId: string }>): void
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
-  observeApp(deviceId: string, bundleId: string): Promise<void>
-  accessibilityBeforeLaunch(deviceId: string): Promise<void>
+  observation: { nameApp(deviceId: string, bundleId: string): Promise<void> }
+  appAccessibility: { beforeLaunch(deviceId: string): Promise<void> }
   network: { target(udid: string, bundleId: string): Promise<void>; markLaunched(udid: string, pid: number | null): void }
   app: { markLaunched(udid: string, bundleId: string): void }
   inApp: { markLaunched(udid: string, bundleId: string, pid: number | null): void }
@@ -40,8 +40,8 @@ function setup() {
   const sent: AgentControlOutbound[] = []
   internals.sendMsg = (msg) => { log.push(msg.type); sent.push(msg) }
   internals.relayFeatures = ['app-logs']
-  internals.observeApp = (udid, bundleId) => step('observe', `observe ${udid} ${bundleId}`)
-  internals.accessibilityBeforeLaunch = (udid) => step('accessibility', `accessibility ${udid}`)
+  internals.observation.nameApp = (udid, bundleId) => step('observe', `observe ${udid} ${bundleId}`)
+  internals.appAccessibility.beforeLaunch = (udid) => step('accessibility', `accessibility ${udid}`)
   const target = vi.fn((udid: string, bundleId: string) => step('target', `target ${udid} ${bundleId}`))
   Object.assign(internals.network, { target, markLaunched: (udid: string, pid: number | null) => { log.push(`network ${udid} ${pid}`) } })
   internals.app.markLaunched = (udid, bundleId) => { log.push(`app ${udid} ${bundleId}`) }

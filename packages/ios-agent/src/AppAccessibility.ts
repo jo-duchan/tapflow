@@ -1,10 +1,16 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { createLogger } from '@tapflowio/agent-core'
+
+const logger = createLogger('ios-agent')
 
 export type AccessibilityReason = 'boot' | 'observe'
 
 /** How long after a runner's end the setting is read again: past the 0.35–0.4 s its session's write took (measured). */
 const AFTER_RUNNER_WAIT_MS = 1000
+/** The most a launch waits for the setting to be put back (`beforeLaunch`): a write can take seconds, and an app launched
+ *  without it is read by the tree runner, not refused. */
+const LAUNCH_WAIT_MS = 3_000
 
 /** The device side: `SimctlWrapper`'s two calls. */
 export interface AppAccessibilityHost {
@@ -28,6 +34,7 @@ export class AppAccessibility {
     private readonly host: AppAccessibilityHost,
     private readonly root = '/private/var/tmp/tapflow-app-accessibility',
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+    private readonly launchWaitMs = LAUNCH_WAIT_MS,
   ) {}
 
   /**
@@ -67,6 +74,22 @@ export class AppAccessibility {
   ensure(udid: string): Promise<void> {
     if (!this.reasons.has(udid)) return Promise.resolve()
     return this.serial(udid, () => this.ensureNow(udid))
+  }
+
+  /**
+   * App accessibility as tapflow wants it, before a process starts that keeps whatever it starts with: a tree runner
+   * that ended since the boot turned it off (#1505). Bounded: past the wait the app launches anyway, and its tree is the
+   * runner's.
+   */
+  async beforeLaunch(udid: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.ensure(udid).catch((e: unknown) => {
+        logger.warn('could not check app accessibility before a launch:', (e as Error).message)
+      }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, this.launchWaitMs); timer.unref?.() }),
+    ])
+    clearTimeout(timer)
   }
 
   /**
