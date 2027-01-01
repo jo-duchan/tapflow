@@ -112,6 +112,15 @@ describe('IOSAgent: work that waits on a device', () => {
     expect(stale!()).toBe(true)
   })
 
+  it('a held reset gives a new tree runner the time an install does', async () => {
+    const s = setup()
+    s.state.boots.booted = true
+    const waits: number[] = []
+    s.internals.captures.freshRunner = (_udid, _isStale, waitMs) => { waits.push(waitMs); return new Promise(() => {}) }
+    s.internals.handleRelayMessage({ type: 'device:run-reset', sessionId: 's1', requestId: 'r1', payload: { apps: [] } })
+    await vi.waitFor(() => expect(waits).toEqual([30_000]))
+  })
+
   // Unlike the clear above, which counts a quit outside tapflow too.
   it.each([
     ['an observation change', { type: 'capture:observe', sessionId: 's1', payload: { on: true } }],

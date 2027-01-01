@@ -359,8 +359,8 @@ describe('IOSAgent clipboard requests', () => {
     ['a clipboard write', (h) => h.dispatch({ ...paste, payload: { text: 'NEXT' } }), 'NEXT'],
     ['typing', (h) => h.dispatch({ type: 'input:type', sessionId: 's1', requestId: 't', payload: { text: 'NEXT' } }), 'NEXT'],
     ['a run reset', (h) => {
-      void (h.agent as unknown as { clearPasteboardQueued(id: string, stop: () => boolean): Promise<void> })
-        .clearPasteboardQueued('dev-1', () => false)
+      void (h.agent as unknown as { runReset: { clearPasteboard(id: string, stop: () => boolean): Promise<void> } })
+        .runReset.clearPasteboard('dev-1', () => false)
     }, ''],
   ])('%s waits for the clipboard read before it', async (_name, start, written) => {
     const h = makeHarness({ initialPasteboard: 'ORIGINAL' })

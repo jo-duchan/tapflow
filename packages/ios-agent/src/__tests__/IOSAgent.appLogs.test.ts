@@ -40,7 +40,7 @@ interface Internals {
   observation: { nameApp(): Promise<void> }
   appAccessibility: { beforeLaunch(): Promise<void> }
   builds: { install(): Promise<void> }
-  runResetHeld(): Promise<{ type: string }>
+  runReset: { resetHeld(): Promise<{ type: string }> }
   endStreamOfQuitDevice(state: State, streamWs: { close(): void }): void
 }
 
@@ -78,7 +78,7 @@ function setup(retryMs = 1) {
   internals.observation.nameApp = async () => {}
   internals.appAccessibility.beforeLaunch = async () => {}
   internals.builds.install = async () => {}
-  internals.runResetHeld = async () => ({ type: 'device:run-reset-done' })
+  internals.runReset.resetHeld = async () => ({ type: 'device:run-reset-done' })
   internals.initDeviceStates([{ deviceId: 'dev-1', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!
   state.boots.booted = true
@@ -400,10 +400,10 @@ describe('IOSAgent app logs', () => {
       const s = setup()
       await s.watch('w1')
       s.simctl.getAppExecutablePath.mockClear()
-      s.internals.runResetHeld = async () => ({ type: 'device:run-reset-error' })
+      s.internals.runReset.resetHeld = async () => ({ type: 'device:run-reset-error' })
       await s.deliver({ type: 'device:run-reset', requestId: 'r1', payload: { apps: [] } })
       expect(s.simctl.getAppExecutablePath).not.toHaveBeenCalled()
-      s.internals.runResetHeld = async () => ({ type: 'device:run-reset-done' })
+      s.internals.runReset.resetHeld = async () => ({ type: 'device:run-reset-done' })
       await s.deliver({ type: 'device:run-reset', requestId: 'r2', payload: { apps: [] } })
       expect(s.simctl.getAppExecutablePath).toHaveBeenCalledOnce()
     })
