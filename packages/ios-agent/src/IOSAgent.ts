@@ -7,7 +7,7 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, ServiceTier, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 
@@ -20,9 +20,6 @@ const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // 30 s in all, so it waits less and leaves the rest of the start to the steps after it.
 const REINSTALL_RUNNER_WAIT_MS = 30_000
 const CLEAR_RUNNER_WAIT_MS = 15_000
-// A data clear's whole preparation, the capture changes it waits behind included: past it, the clear is refused rather
-// than run after its client gave up at 30 s and maybe started a run the late clear would wipe (CodeRabbit, #1425).
-const CLEAR_PREP_BUDGET_MS = 25_000
 
 // Typed so a typo cannot ship silently — the viewer gates the whole clipboard bridge on this.
 // `full-reset` is honoured in `handleDeviceBoot`, which shuts a running device down before
@@ -73,6 +70,7 @@ import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer
 import { APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
 import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AppInstaller } from './AppInstaller.js'
+import { AppDataClear } from './AppDataClear.js'
 import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -293,6 +291,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appAccessibility: AppAccessibility
   private readonly installer: AppInstaller<DeviceState>
   private readonly launcher: AppLauncher
+  private readonly dataClear: AppDataClear
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
   private readonly rotation: DeviceRotation
@@ -413,6 +412,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.builds.install(deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes }),
       observeApp: (deviceId, bundleId) => this.observation.nameApp(deviceId, bundleId),
       staleFor: (state) => state.boots.staleAfterRestartOrQuit(),
+    })
+    this.dataClear = new AppDataClear({
+      simctl: this.simctl,
+      captures: this.captures,
+      runnerWaitMs: this.runnerReplaceWaitMs.clear,
+      budgetMs: this.runnerReplaceWaitMs.clearBudget,
+      send: (reply) => this.sendMsg(reply),
     })
     this.launcher = new AppLauncher({
       simctl: this.simctl,
@@ -1737,25 +1743,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       case 'app:clear-state': {
         const { bundleId } = (msg.payload ?? {}) as { bundleId?: string }
-        const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
           console.warn('[tapflow] app:clear-state without a requestId — dropped, cannot correlate a reply')
           break
         }
-        const respond = (body: AppClearStateReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
-        if (!state || !bundleId) {
-          respond({ type: 'app:clear-state-error', message: !state ? 'No booted device' : 'bundleId missing' })
-          break
-        }
-        const clear = () => this.simctl.clearAppData(state.deviceId, bundleId)
-        ;(this.captures.reinstallWaits(state.deviceId) ? this.clearAfterRunner(state, clear) : clear())
-          .then(() => respond({ type: 'app:clear-state-done' }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'app:clear-state-error', message })
-          })
+        this.dataClear.clear(this.deviceStates.get(msg.sessionId), { bundleId, sessionId: msg.sessionId, requestId })
         break
       }
       case 'network:set': {
@@ -1867,18 +1860,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.screen.answerTree(this.deviceStates.get(msg.sessionId), msg as unknown as UiTreeRequest)
         break
     }
-  }
-
-  /** A data clear behind `CaptureRunners.freshRunner`, inside a budget its clients still wait for: past it, refused,
-   *  not run late. */
-  private async clearAfterRunner(state: DeviceState, clear: () => Promise<void>): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), this.runnerReplaceWaitMs.clearBudget ?? CLEAR_PREP_BUDGET_MS) })
-    const fresh = await Promise.race([this.captures.freshRunner(state.deviceId, state.boots.staleAfterRestartOrQuit(), this.runnerReplaceWaitMs.clear), late])
-    clearTimeout(timer)
-    if (fresh === 'late') throw new Error('The device took too long to finish its capture change; the data was not cleared')
-    if (!fresh) throw new Error('The device was shut down or booted again while the clear waited')
-    await clear()
   }
 
   /**
