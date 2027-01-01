@@ -3,6 +3,8 @@ import { isClipboardSentinel } from '@tapflowio/agent-core'
 import type { AgentControlOutbound, ClipboardError } from '@tapflowio/protocol'
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
+import type { SessionBackend } from '../SessionBackend'
+import { servedBy } from './servedBy'
 
 // Socket-free unit tests for AndroidAgent's clipboard bridge and #421 fallback-in-queue semantics.
 // Driving `handleRelayMessage` directly avoids binding a RelayServer port while still exercising
@@ -17,7 +19,7 @@ interface MockGrpcClient {
 interface TestDeviceState {
   sessionId: string
   deviceId: string
-  grpcClient: MockGrpcClient | null
+  backend: SessionBackend
 }
 
 interface AgentInternals {
@@ -45,7 +47,7 @@ function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean } = {})
   const state: TestDeviceState = {
     sessionId: 's1',
     deviceId: 'avd:Pixel_8',
-    grpcClient,
+    backend: servedBy({ grpcClient }),
   }
   internals.deviceStates.set('s1', state)
 
@@ -253,7 +255,7 @@ describe('AndroidAgent clipboard fallback in queue (#421)', () => {
     h.internals.deviceStates.set('s2', {
       sessionId: 's2',
       deviceId: 'avd:Pixel_8',
-      grpcClient: h.grpcClient,
+      backend: servedBy({ grpcClient: h.grpcClient }),
     })
     h.dispatch({ type: 'clipboard:read', sessionId: 's2', requestId: 'op2', payload: { press: 'copy' } })
     await vi.advanceTimersByTimeAsync(100)

@@ -57,6 +57,7 @@ import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { toJpeg } from './screenshotJpeg.js'
+import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
@@ -342,7 +343,8 @@ interface DeviceState {
   /** Whether the device is up, and which boot is the latest. */
   boots: SessionBoots
   deviceId: string
-  touchHelper: AndroidTouchHelper | null
+  /** What serves the session's video and input now. */
+  backend: SessionBackend
   /** The last airplane-mode value actually read off this device, and **only** the fallback for a read
    *  that fails — never the answer. `readNetworkState` still asks the device every time, because a
    *  remembered value cannot see one changed outside tapflow.
@@ -361,12 +363,9 @@ interface DeviceState {
    *  instead, and the re-join report stays silent (#667). */
   lastNetworkOffline?: boolean
   streamWs: WebSocket | null
-  scrcpySession: ScrcpySession | null
-  emulatorVideo: EmulatorVideo | null
   emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
   audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
   grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
-  grpcClient: EmulatorGrpcClient | null
   /** The panel's baked rounded-corner radius in **device pixels** (0 = square).
    *
    *  Held in pixels and divided by the *shown* width only when `session:chrome` goes out, because
@@ -413,36 +412,6 @@ interface DeviceState {
   /** The gesture in progress and the backend that opened it (#487). See `gestureOwner`. */
   gesture: { kind: 'touch' | 'pinch' } & GestureBackend | null
   restarting: boolean
-}
-
-// Low-latency pointer injection, satisfied structurally by both ScrcpyControl (scrcpy backend)
-// and EmulatorGrpcClient (gRPC backend) — identical method shapes, so the input handlers stay
-// backend-agnostic. Methods may be sync (scrcpy) or async (gRPC); callers fire-and-forget.
-interface PointerControl {
-  /** Whether a write now reaches the device. Each backend answers from what it actually has — a
-   *  socket's local writability for scrcpy, a closed flag for gRPC — because the two have nothing
-   *  in common: `socket.write()` never throws, and a gRPC call rejects. See the implementations. */
-  isReady(): boolean
-  touchDown(pointerId: number, x: number, y: number): void | Promise<void>
-  touchMove(pointerId: number, x: number, y: number): void | Promise<void>
-  touchUp(pointerId: number, x?: number, y?: number): void | Promise<void>
-  /** Lift the touch as cancelled, so the app does not take it for a tap — or with an up where the backend cannot. */
-  touchCancel(pointerId: number, x?: number, y?: number): void | Promise<void>
-  /** Holds what is sent next until `gate` settles (gRPC only: scrcpy writes at once and has no queue). */
-  holdUntil?(gate: Promise<unknown>): void
-  pinchStart(x1: number, y1: number, x2: number, y2: number): void | Promise<void>
-  pinchMove(x1: number, y1: number, x2: number, y2: number): void | Promise<void>
-  pinchEnd(): void | Promise<void>
-}
-
-// Video backend per device: emulators (serial `emulator-*`) default to the gRPC host-encode path
-// (bypasses the guest SW H.264 encoder); real devices use scrcpy, which ScrcpySession pins to the device's
-// software encoder (OMX.google.h264.encoder), not its hardware one.
-// `TAPFLOW_ANDROID_BACKEND=scrcpy|grpc` overrides either way.
-export function pickAndroidBackend(serial: string, env: NodeJS.ProcessEnv = process.env): 'grpc' | 'scrcpy' {
-  if (env.TAPFLOW_ANDROID_BACKEND === 'scrcpy') return 'scrcpy'
-  if (env.TAPFLOW_ANDROID_BACKEND === 'grpc') return 'grpc'
-  return serial.startsWith('emulator-') ? 'grpc' : 'scrcpy'
 }
 
 export interface AndroidAgentOptions {
@@ -508,14 +477,6 @@ type GestureBackend = { via: 'channel'; owner: PointerControl } | { via: 'helper
  *  catcher decides on `owns`, because a start that lost can also fail with an ordinary error. */
 class StreamSuperseded extends Error {
   constructor() { super('a newer boot took over this device while its stream was starting') }
-}
-
-/** What one stream start created. See `releaseStream`. */
-interface StreamHandles {
-  touchHelper?: AndroidTouchHelper
-  scrcpySession?: ScrcpySession
-  emulatorVideo?: EmulatorVideo
-  grpcClient?: EmulatorGrpcClient
 }
 
 /** adb no longer lists the emulator. Usually it stopped — a Full reset or a shutdown under way — but an
@@ -842,14 +803,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         appLogWatcher: null,
         appLogWatchGeneration: 0,
         appLogWatchRun: null,
-        touchHelper: null,
+        backend: new SessionBackend(),
         streamWs: null,
-        scrcpySession: null,
-        emulatorVideo: null,
         emulatorAudio: null,
         audioMuteQemuPid: null,
         grpcPort: null,
-        grpcClient: null,
         cornerRadiusPx: 0,
         secureContext: false,
         external: false,
@@ -948,7 +906,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       ])
       // A reconnect while sampling replaced the socket: this report has nowhere to go.
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return
-      const bootedCount = Array.from(this.deviceStates.values()).filter((s) => s.scrcpySession !== null || s.emulatorVideo !== null).length
+      const bootedCount = Array.from(this.deviceStates.values()).filter((s) => s.backend.hasVideo).length
       const slotsTotal = this.deviceStates.size
       this.sendOn(ws, {
         type: 'agent:resources',
@@ -976,16 +934,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (state.screenWatch) clearInterval(state.screenWatch)
     state.screenWatch = null
     const serial = this.adb.getSerial(state.deviceId)
-    if (serial && state.scrcpySession) state.scrcpySession.stop(serial)
-    state.scrcpySession = null
-    state.emulatorVideo?.stop()
-    state.emulatorVideo = null
+    state.backend.stopScrcpy(serial)
+    state.backend.stopVideo()
     state.emulatorAudio?.cancel()
     state.emulatorAudio = null
     this.stopHostMute(state)
     this.clearGrpcState(state)
-    state.touchHelper?.stop()
-    state.touchHelper = null
+    state.backend.stopHelper()
     state.boots.booted = false
     state.streamWs?.close()
     state.streamWs = null
@@ -1159,8 +1114,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.reconcileRunning.delete(state.deviceId)
     this.reconcileQueued.delete(state.deviceId)
     this.reconcileToken.delete(state.deviceId)
-    state.grpcClient?.close()
-    state.grpcClient = null
+    state.backend.closeGrpc()
     state.cornerRadiusPx = 0
     state.rotation = null
     state.streamRotation = 0
@@ -1200,7 +1154,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // `EmulatorGrpcClient.getDisplaySize`. They agree unfolded, which is why this was invisible
     // until a foldable folded. scrcpy is excluded: its control channel takes the frame's own
     // pixels, so the panel size is already right there.
-    const grid = state.grpcClient ? state.touchRange : null
+    const grid = state.backend.grpcClient ? state.touchRange : null
     const px = Math.round(p.x * (grid?.width ?? state.videoWidth))
     const py = Math.round(p.y * (grid?.height ?? state.videoHeight))
     // `TAPFLOW_TOUCH_DEBUG=1` prints the whole transform for one tap. Off by default because it is
@@ -1387,12 +1341,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // no session streams over gRPC when it next streams; both draw the body, and a lock there is what made apps stop
     // following it. A real device has no body and keeps the carry.
     if (before === null) return
-    if (serial.startsWith('emulator-') && !state?.scrcpySession) return
+    if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
     const after = await this.stableDisplayMetrics(serial)
     if (!after || after.rotation === before) return
     // Asked again after the settling read: a boot can replace scrcpy with gRPC in that second, after its
     // `prepareBody` has freed the lock this would write back.
-    if (serial.startsWith('emulator-') && !state?.scrcpySession) return
+    if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
     const quarter = (before / 90) as 0 | 1 | 2 | 3
     logger.info(`posture: carrying rotation ${before} across`)
     await this.adb.setRotation(serial, quarter)
@@ -1404,11 +1358,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // also leaves `state.rotation` stale, which is what `toDevicePx` maps every tap through. The
     // report had already gone out by now, so without this the picture is shown a quarter turn out
     // until the watcher's next tick, and taps land there too.
-    if (!state?.grpcClient) return
+    if (!state?.backend.grpcClient) return
     // Owned by this stream: a boot replacing it mid-settle must not get this pass's geometry.
-    const client = state.grpcClient
+    const client = state.backend.grpcClient
     const changed = await this.reconcileSerial(
-      state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.grpcClient === client)
+      state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.backend.grpcClient === client)
     if (changed && state.boots.booted) this.sendChrome(state)
   }
 
@@ -1441,7 +1395,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         streamRotation: state.streamRotation,
         // Body mode is the gRPC backend: its frames arrive as the body is held. Never on scrcpy, whose frames are
         // the natural panel and whose viewer toggles.
-        ...(state.grpcClient ? { bodyRotation: this.bodyRotationOf(state) } : {}),
+        ...(state.backend.grpcClient ? { bodyRotation: this.bodyRotationOf(state) } : {}),
       },
     })
   }
@@ -1752,23 +1706,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
   }
 
-  private forceScrcpy(): boolean {
-    return process.env.TAPFLOW_ANDROID_BACKEND === 'scrcpy'
-  }
-
-  private useGrpc(serial: string): boolean {
-    return pickAndroidBackend(serial) === 'grpc'
-  }
-
-  // The active low-latency pointer backend (gRPC preferred), or null when only the ADB fallback
-  // (AndroidTouchHelper) is available. Coordinates go in state.videoWidth/Height px — the device's
-  // natural space, which is what the emulator's gRPC input takes.
-  private pointerControl(state: DeviceState): PointerControl | null {
-    if (state.grpcClient) return state.grpcClient
-    if (state.scrcpySession) return state.scrcpySession.control
-    return null
-  }
-
   // Clipboard work parks a sentinel on the device while it waits, so two operations on the same
   // device must not interleave — each would read the other's marker instead of the real
   // clipboard. Keyed by device, not session: several sessions (and MCP) can address one device.
@@ -1847,7 +1784,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // Emulator: capture via gRPC streamScreenshot + Mac VideoToolbox (bypasses the guest SW H.264
     // encoder). On any failure (e.g. an externally-booted emulator without `-grpc`), fall back to
     // scrcpy so streaming still works.
-    if (this.useGrpc(serial)) {
+    if (pickAndroidBackend(serial) === 'grpc') {
       try {
         await this.startGrpcVideoStream(state, streamWs, serial, owns, opts)
         return
@@ -1858,9 +1795,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // that had already lost. `startGrpcVideoStream` has released its own handles by now.
         if (!owns()) throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
         logger.warn(`gRPC backend failed (${(e as Error).message}) — falling back to scrcpy`)
-        state.emulatorVideo?.stop(); state.emulatorVideo = null
+        state.backend.stopVideo()
         this.clearGrpcState(state)
-        state.touchHelper?.stop(); state.touchHelper = null
+        state.backend.stopHelper()
       }
     }
 
@@ -1869,7 +1806,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const touchHelper = new AndroidTouchHelper(this.adb, serial)
       touchHelper.start()
       created.touchHelper = touchHelper
-      state.touchHelper = touchHelper
+      state.backend.useHelper(touchHelper)
 
       // **An emulator on scrcpy is not in body mode**: its frames are the natural panel and its viewer toggles,
       // starting upright — so its body is stood up, or a Fold that boots turned a quarter would show sideways.
@@ -1879,7 +1816,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       created.scrcpySession = session
       const info = await session.start(serial)
       if (!owns()) throw new StreamSuperseded()
-      state.scrcpySession = session
+      state.backend.useScrcpy(session)
       // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
       if (!opts.restart) state.landscape = false
 
@@ -1893,50 +1830,28 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // Detect video size changes via H.264 SPS so ScrcpyControl.screenSize always matches what
       // scrcpy is encoding (landscape-aware vs portrait-locked). The SPS leads the keyframe AU.
       const onFrame = (value: ScrcpyFrame) => {
-        if (state.scrcpySession !== session) return
+        if (state.backend.scrcpySession !== session) return
         const parsed = parseSpsFromNal(value.payload)
         if (parsed && (parsed.width !== state.videoWidth || parsed.height !== state.videoHeight)) {
           state.videoWidth = parsed.width
           state.videoHeight = parsed.height
-          state.scrcpySession?.control.updateScreenSize(parsed.width, parsed.height)
+          state.backend.scrcpySession?.control.updateScreenSize(parsed.width, parsed.height)
           logger.info(`video size → ${parsed.width}×${parsed.height}`)
         }
       }
 
       void this.pumpVideo(state, streamWs, reader, onFrame, () => session.control.resetVideo()).then(() => {
-        if (state.scrcpySession === session && !state.restarting) {
+        if (state.backend.scrcpySession === session && !state.restarting) {
           state.restarting = true
           void this.restartVideoStream(state)
         }
       })
     } catch (e) {
       if (!owns()) {
-        this.releaseStream(state, serial, created)
+        state.backend.release(created, serial)
         throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
       }
       throw e
-    }
-  }
-
-  /** Stop what one stream start created, and clear each shared field only while it is still that
-   *  start's — a newer boot may have written its own there already. Everything here is idempotent,
-   *  because the newer boot's cleanup may have stopped some of it first. */
-  private releaseStream(state: DeviceState, serial: string, h: StreamHandles): void {
-    if (h.touchHelper) {
-      h.touchHelper.stop()
-      if (state.touchHelper === h.touchHelper) state.touchHelper = null
-    }
-    if (h.scrcpySession) {
-      h.scrcpySession.stop(serial)
-      if (state.scrcpySession === h.scrcpySession) state.scrcpySession = null
-    }
-    if (h.emulatorVideo) {
-      h.emulatorVideo.stop()
-      if (state.emulatorVideo === h.emulatorVideo) state.emulatorVideo = null
-    }
-    if (h.grpcClient) {
-      h.grpcClient.close()
-      if (state.grpcClient === h.grpcClient) state.grpcClient = null
     }
   }
 
@@ -2010,7 +1925,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // See `startVideoStream`. Released here rather than there so the fallback, which runs only for
       // a start that still owns the state, never has to tell its own handles from a newer boot's.
       if (!owns()) {
-        this.releaseStream(state, serial, created)
+        state.backend.release(created, serial)
         throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
       }
       throw e
@@ -2047,7 +1962,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const touchHelper = new AndroidTouchHelper(this.adb, serial)
     touchHelper.start()
     created.touchHelper = touchHelper
-    state.touchHelper = touchHelper
+    state.backend.useHelper(touchHelper)
 
     const client = new EmulatorGrpcClient(`127.0.0.1:${port}`)
     created.grpcClient = client
@@ -2066,7 +1981,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       onSizeChange: (w, h, skin) => {
         // Asked again inside the reconcile, before it writes: it settles for most of a second, and
         // the stream can be replaced in that time.
-        const mine = () => state.emulatorVideo === video
+        const mine = () => state.backend.emulatorVideo === video
         if (!mine()) return
         state.latestFrame = { w, h, skin }
         void this.reconcileSerial(state, serial, w, h, skin, mine)
@@ -2084,8 +1999,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       ? `${state.touchRange.width}×${state.touchRange.height} (emulator display 0)`
       : 'unknown — falling back to the panel size'}`)
     // Assign before start() so the caller's fallback cleanup can tear these down on failure.
-    state.grpcClient = client
-    state.emulatorVideo = video
+    state.backend.useGrpc(client, video)
     const info = await video.start()
     if (!owns()) throw new StreamSuperseded()
     // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
@@ -2105,13 +2019,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const turned = SKIN_DEGREES[info.rotation] === 90 || SKIN_DEGREES[info.rotation] === 270
       state.cornerRadiusPx = Math.round(info.cornerRadius * (turned ? state.videoHeight : state.videoWidth))
     }
-    this.watchScreen(state, serial, info.rotation, () => state.emulatorVideo === video)
+    this.watchScreen(state, serial, info.rotation, () => state.backend.emulatorVideo === video)
 
     const reader = video.frames().getReader()
     // If the gRPC video ends unexpectedly (emulator crash / disconnect), restart the stream so the
     // session recovers instead of going dead — mirrors the scrcpy pump's auto-restart.
     void this.pumpVideo(state, streamWs, reader, undefined, () => video.requestIdr()).then(() => {
-      if (state.emulatorVideo === video && !state.restarting) {
+      if (state.backend.emulatorVideo === video && !state.restarting) {
         state.restarting = true
         void this.restartVideoStream(state)
       }
@@ -2194,15 +2108,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       return
     }
 
-    state.scrcpySession?.stop(serial)
-    state.scrcpySession = null
-    state.emulatorVideo?.stop()
-    state.emulatorVideo = null
+    state.backend.stopScrcpy(serial)
+    state.backend.stopVideo()
     state.emulatorAudio?.cancel()
     state.emulatorAudio = null
     this.clearGrpcState(state)
-    state.touchHelper?.stop()
-    state.touchHelper = null
+    state.backend.stopHelper()
 
     const { streamWs } = state
     if (!streamWs || streamWs.readyState !== WebSocket.OPEN) {
@@ -2311,7 +2222,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
       steps.push({ item: 'app-data', run: () => resetApps(apps, clear, stop) })
     }
-    const client = state.grpcClient
+    const client = state.backend.grpcClient
     if (client) {
       // Through the clipboard queue: a clipboard read in flight parks a sentinel on this clipboard. Read back, because
       // `setClipboard` resolves when the change is scheduled, not when it is applied — the write path does the same.
@@ -2523,7 +2434,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       let launched = false
       if (target.status !== 'booted' || fullErase) {
         // One unique gRPC port per emulator (undefined when forced to scrcpy → no `-grpc`).
-        const grpcPort = this.forceScrcpy() ? undefined : await this.pickFreeGrpcPort()
+        const grpcPort = scrcpyForced() ? undefined : await this.pickFreeGrpcPort()
         // The port probe is an await, and the launch below is destructive now that it can carry
         // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
         // it would now bring the device back *erased* seconds after the tester asked for it to stop.
@@ -3033,9 +2944,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    * leaving pinch mode, and neither MCP nor the flow runner pinches.
    */
   private openGesture(state: DeviceState, kind: 'touch' | 'pinch'): GestureBackend | null {
-    const pc = this.pointerControl(state)
+    const pc = state.backend.pointer
     const backend: GestureBackend | null = pc && state.videoWidth > 0 ? { via: 'channel', owner: pc }
-      : state.touchHelper ? { via: 'helper', owner: state.touchHelper }
+      : state.backend.touchHelper ? { via: 'helper', owner: state.backend.touchHelper }
       : null
     state.gesture = backend ? { kind, ...backend } : null
     return backend
@@ -3046,7 +2957,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private gestureOwner(state: DeviceState, kind: 'touch' | 'pinch'): GestureBackend | null {
     const g = state.gesture
     if (!g || g.kind !== kind) return null
-    const current = g.via === 'channel' ? g.owner === this.pointerControl(state) : g.owner === state.touchHelper
+    const current = g.via === 'channel' ? g.owner === state.backend.pointer : g.owner === state.backend.touchHelper
     return current ? g : null
   }
 
@@ -3080,11 +2991,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // Best effort, on whatever channel serves now; on scrcpy an unmatched release is harmless. With no
     // channel up yet there is nothing to send it on. It goes on the new client's queue, which cannot order it
     // after a press still in flight on the replaced one — a restart in mid-tap is the window.
-    const pc = this.pointerControl(state)
+    const pc = state.backend.pointer
     if (opened?.via === 'channel' && pc) {
       this.fire(release(pc))
     }
-    if (!opened && !pc && !state.touchHelper) return { via: 'none', outcome: 'channel-down' }
+    if (!opened && !pc && !state.backend.touchHelper) return { via: 'none', outcome: 'channel-down' }
     return { via: 'none', outcome: 'no-gesture' }
   }
 
@@ -3144,9 +3055,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         failure = e
         return
       }
-      const client = state.grpcClient
+      const client = state.backend.grpcClient
       if (!client) return
-      void this.reconcileSerial(state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.grpcClient === client)
+      void this.reconcileSerial(state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.backend.grpcClient === client)
         .then((changed) => { if (changed && state.boots.booted) this.sendChrome(state) })
         .catch((e: unknown) => { logger.warn(`run reset: could not re-read the screen: ${(e as Error).message}`) })
     })
@@ -3449,7 +3360,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // A held up can outlive its channel (a stream restart replaces the client mid-wait): the pointer stays down on
           // the emulator, which outlives the client, so the channel that serves now lets it go (design review). An up
           // the old channel did deliver makes this a second, unmatched up, which is harmless (as in `closeGesture`).
-          const now = held && owner ? this.pointerControl(state) : null
+          const now = held && owner ? state.backend.pointer : null
           if (now && now !== owner) this.fire(now.touchUp(0, upX, upY))
           await this.ackInput(state, outcome, isStale, requestId)
         })().catch((e) => logger.error('input:touch:end ack failed:', e))
@@ -3545,7 +3456,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // that ran after its session was cleaned up. Only a viewer drawing the body sends one, and the toggle below
           // would answer it with `wm user-rotation lock`, the state this model exists to remove. The console needs
           // no gRPC. A device with no body has nothing to turn.
-          const bodyTurn = !!live.grpcClient || (payload?.direction !== undefined && serial.startsWith('emulator-'))
+          const bodyTurn = !!live.backend.grpcClient || (payload?.direction !== undefined && serial.startsWith('emulator-'))
           if (!bodyTurn && payload?.direction !== undefined) {
             logger.warn(`rotate ${serial}: a ${payload.direction} turn for a device with no body to turn, ignoring`)
             return
@@ -3577,13 +3488,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // about — a blank bezel with no way back but pressing rotate again. It would also set
           // `state.rotation` on a backend whose frames are already natural, which `toDevicePx`
           // says must never happen.
-          if (!live.grpcClient) return
-          const client = live.grpcClient
+          if (!live.backend.grpcClient) return
+          const client = live.backend.grpcClient
           // **Outside the queue.** Settling samples the display until it holds still — 0.6s at best,
           // 3.6s at worst — and the next rotation, or a boot waiting to stand the device up, must not
           // wait on that. `reconcileSerial` coalesces per device, so a later pass still runs.
           void this.reconcileSerial(
-            live, serial, live.videoWidth, live.videoHeight, live.skin, () => live.grpcClient === client)
+            live, serial, live.videoWidth, live.videoHeight, live.skin, () => live.backend.grpcClient === client)
             .then((changed) => { if (changed && live.boots.booted) this.sendChrome(live) })
             .catch((e: unknown) => { logger.warn(`rotate: could not re-read the screen: ${(e as Error).message}`) })
         })
@@ -3640,7 +3551,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const isStale = state.boots.staleAfterRestart()
         void (async () => {
           const { name } = (msg.payload ?? {}) as { name?: string }
-          const helper = state.touchHelper
+          const helper = state.backend.touchHelper
           if (name === undefined) return this.ackInput(state, 'malformed', isStale, requestId)
           if (!helper) return this.ackInput(state, 'channel-down', isStale, requestId)
           return this.ackInput(state, await helper.pressButton(name), isStale, requestId)
@@ -3651,8 +3562,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // Relay drop-to-keyframe / join recovery: reset the encoder so it re-emits SPS/PPS + IDR,
         // resyncing fast instead of waiting for the periodic IDR. Throttled by the relay.
         const st = this.deviceStates.get(msg.sessionId)
-        st?.scrcpySession?.control.resetVideo()
-        st?.emulatorVideo?.requestIdr()
+        st?.backend.requestKeyframe()
         break
       }
       case 'open-url': {
@@ -3850,7 +3760,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             this.adb.sendKeyEvent(serial, kind === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
             ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent',
           )
-        if (!state.grpcClient) {
+        if (!state.backend.grpcClient) {
           // `unsupported` means this backend has no clipboard channel at all. For a read that
           // asked to press copy/cut, press it right here inside the per-device queue so the
           // shortcut still works on-device without the viewer sending an unqueued `input:key`
@@ -3870,7 +3780,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           fail(unsupportedMsg, true)
           break
         }
-        const client = state.grpcClient
+        const client = state.backend.grpcClient
         const onError = (e: unknown) => fail(e instanceof Error ? e.message : String(e))
 
         if (msg.type === 'clipboard:read') {
@@ -4460,7 +4370,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // swallowing this method's own message.
     const state = this.soleLiveOrNone()?.state
     // Works on either video backend (scrcpy for real devices, gRPC host-encode for emulators).
-    const frames = state?.scrcpySession?.video.start() ?? state?.emulatorVideo?.frames()
+    const frames = state?.backend.scrcpySession?.video.start() ?? state?.backend.emulatorVideo?.frames()
     if (!frames) throw new ValidationError('no active video stream — call connect() first')
     // DeviceAgent.stream() is the platform-neutral Buffer contract; unwrap ScrcpyFrame payloads.
     return frames.pipeThrough(new TransformStream<ScrcpyFrame, Buffer>({
@@ -4469,21 +4379,21 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   touchStart(x: number, y: number): void {
-    this.soleLiveOrNone()?.state.touchHelper?.touchStart(x, y)
+    this.soleLiveOrNone()?.state.backend.touchHelper?.touchStart(x, y)
   }
 
   // `async`, so the refusal arrives as a rejection rather than escaping at the call site. It declared
   // `Promise<void>` and could not throw before this change; a caller that wrote `.catch()` on the
   // strength of that signature would have been broken by exactly the path this change added.
   async touchMove(x: number, y: number): Promise<void> {
-    this.soleLiveOrNone()?.state.touchHelper?.touchMove(x, y)
+    this.soleLiveOrNone()?.state.backend.touchHelper?.touchMove(x, y)
   }
 
   // The platform-neutral DeviceAgent contract has no ack channel, so the outcome is dropped on
   // purpose — but it must be consumed rather than left floating: the helper now returns a promise,
   // and an adb failure escaping here would be an unhandled rejection.
   async touchEnd(): Promise<void> {
-    await this.soleLiveOrNone()?.state.touchHelper?.touchEnd()
+    await this.soleLiveOrNone()?.state.backend.touchHelper?.touchEnd()
   }
 
   async openUrl(url: string): Promise<void> {

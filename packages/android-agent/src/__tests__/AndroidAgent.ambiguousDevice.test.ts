@@ -16,10 +16,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { AndroidAgent } from '../AndroidAgent'
 import { AdbWrapper } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
+import { servedBy } from './servedBy'
 
 /** The internals these tests seed — the relay would, over a socket this test does not open. */
 interface Internals {
-  deviceStates: Map<string, { sessionId: string; deviceId: string; touchHelper: unknown }>
+  deviceStates: Map<string, { sessionId: string; deviceId: string; backend: unknown }>
   ownedDevices: Set<string>
 }
 const internals = (agent: AndroidAgent) => agent as unknown as Internals
@@ -53,7 +54,7 @@ function agentWith(n: number, live: number, owned = 0) {
   const agent = new AndroidAgent({}, adb)
   const states = internals(agent).deviceStates
   devices.forEach((d, i) => {
-    states.set(`session-${i}`, { sessionId: `session-${i}`, deviceId: d.deviceId, touchHelper: null })
+    states.set(`session-${i}`, { sessionId: `session-${i}`, deviceId: d.deviceId, backend: servedBy() })
     if (i < owned) internals(agent).ownedDevices.add(d.deviceId)
   })
   return { agent, adb, devices }

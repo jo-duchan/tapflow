@@ -145,7 +145,7 @@ vi.mock('../emulator/EmulatorVideo', () => ({
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflowio/agent-core/utils'
-import { AndroidAgent, pickAndroidBackend, parseSpsFromNal, toNaturalPoint } from '../AndroidAgent'
+import { AndroidAgent, parseSpsFromNal, toNaturalPoint } from '../AndroidAgent'
 import { isPosturable, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { SkinRotation } from '../emulator/EmulatorGrpcClient'
 import { AdbWrapper, DumpNoXmlError, StorageFullError } from '../AdbWrapper'
@@ -153,6 +153,8 @@ import { ScrcpySession } from '../scrcpy/ScrcpySession'
 import { EmulatorVideo } from '../emulator/EmulatorVideo'
 import { EmulatorGrpcClient } from '../emulator/EmulatorGrpcClient'
 import { SessionBoots } from '../SessionBoots'
+import { pickAndroidBackend } from '../SessionBackend'
+import { serve, servedBy } from './servedBy'
 import { findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 import { isAudioSupported, launchMuteOnlyTap } from '@tapflowio/audiotap-helper'
 import type { ScrcpyControl } from '../scrcpy/ScrcpyControl'
@@ -165,17 +167,19 @@ import type { NetworkError, NetworkState, SessionJoined } from '@tapflowio/proto
 // Test-only view of a per-device state entry (the real DeviceState is not exported).
 interface TestState {
   restarting: boolean
-  scrcpySession: { control: ScrcpyControl } | null
-  emulatorVideo: unknown | null
-  grpcClient: unknown | null
+  backend: {
+    readonly scrcpySession: { control: ScrcpyControl } | null
+    readonly emulatorVideo: unknown | null
+    readonly grpcClient: unknown | null
+    readonly touchHelper: {
+      pressButton: ReturnType<typeof vi.fn>
+      touchMove: ReturnType<typeof vi.fn>
+      touchEnd: ReturnType<typeof vi.fn>
+      touchCancel: ReturnType<typeof vi.fn>
+      pinchEnd: ReturnType<typeof vi.fn>
+    } | null
+  }
   streamWs: WebSocket | null
-  touchHelper: {
-    pressButton: ReturnType<typeof vi.fn>
-    touchMove: ReturnType<typeof vi.fn>
-    touchEnd: ReturnType<typeof vi.fn>
-    touchCancel: ReturnType<typeof vi.fn>
-    pinchEnd: ReturnType<typeof vi.fn>
-  } | null
   videoWidth: number
   videoHeight: number
   /** What `session:chrome` carries — the rotated size the viewer shows. */
@@ -1981,7 +1985,7 @@ describe('AndroidAgent', () => {
       const sessions = () => vi.mocked(ScrcpySession).mock.results.map((r) => r.value as { stop: ReturnType<typeof vi.fn> })
       const videos = () => vi.mocked(EmulatorVideo).mock.results.map((r) => r.value as { stop: ReturnType<typeof vi.fn> })
       const stateOf = (agent: AndroidAgent) => internals(agent).deviceStates.values().next().value as TestState & {
-        scrcpySession: unknown; emulatorVideo: unknown; grpcClient: unknown; rotation: number | null; skin: unknown
+        rotation: number | null; skin: unknown
       }
       // Read per test, not when this block is collected: the suite's `beforeAll` pins scrcpy after that.
       let pinned: string | undefined
@@ -2009,7 +2013,7 @@ describe('AndroidAgent', () => {
         const [sessionA, sessionB] = sessions().slice(before)
         expect(sessionA!.stop, "A's scrcpy server would outlive the boot that started it").toHaveBeenCalled()
         expect(sessionB!.stop).not.toHaveBeenCalled()
-        expect(stateOf(agent).scrcpySession, 'A must not write over the session B owns').toBe(sessionB)
+        expect(stateOf(agent).backend.scrcpySession, 'A must not write over the session B owns').toBe(sessionB)
 
         agent.disconnect(); browser.close()
       })
@@ -2034,7 +2038,7 @@ describe('AndroidAgent', () => {
         expect((await waitForType(browser, 'device:ready'))['requestId']).toBe('rq-b')
         const [sessionA, sessionB] = sessions().slice(before)
         expect(sessionA!.stop).toHaveBeenCalled()
-        expect(stateOf(agent).scrcpySession).toBe(sessionB)
+        expect(stateOf(agent).backend.scrcpySession).toBe(sessionB)
 
         agent.disconnect(); browser.close()
       })
@@ -2054,14 +2058,14 @@ describe('AndroidAgent', () => {
         const superseded = waitForType(browser, 'device:boot-error')
         browser.send(boot(agent.sessionId, 'rq-b'))
         expect((await waitForType(browser, 'device:ready'))['requestId']).toBe('rq-b')
-        const touchB = stateOf(agent).touchHelper
+        const touchB = stateOf(agent).backend.touchHelper
 
         a.fail(new Error('capture ended'))
         expect((await superseded)['requestId']).toBe('rq-a')
         const videoB = videos()[videosBefore + 1]!
         expect(videoB.stop).not.toHaveBeenCalled()
-        expect(stateOf(agent).emulatorVideo).toBe(videoB)
-        expect(stateOf(agent).touchHelper, "A's fallback stopped B's touch channel").toBe(touchB)
+        expect(stateOf(agent).backend.emulatorVideo).toBe(videoB)
+        expect(stateOf(agent).backend.touchHelper, "A's fallback stopped B's touch channel").toBe(touchB)
         expect(sessions().length, 'A started a scrcpy session for a boot it had lost').toBe(sessionsBefore)
 
         agent.disconnect(); browser.close()
@@ -2664,8 +2668,8 @@ describe('AndroidAgent', () => {
 
         // Wait for the scrcpy session to settle before reading it — guards against reading during a
         // transient null window if a (re)start is still in flight.
-        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
-        const control = getState().scrcpySession!.control
+        await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
+        const control = getState().backend.scrcpySession!.control
         expect(control.resetVideo).not.toHaveBeenCalled()
 
         // Relay sends this agent-ward during drop-to-keyframe recovery.
@@ -2780,7 +2784,7 @@ describe('AndroidAgent', () => {
         await restartPromise
 
         expect(vi.mocked(ScrcpySession)).toHaveBeenCalledOnce() // cleared before test; one new session
-        expect(state.scrcpySession).not.toBeNull()
+        expect(state.backend.scrcpySession).not.toBeNull()
         expect(state.restarting).toBe(false)
       })
     })
@@ -2905,7 +2909,7 @@ describe('AndroidAgent', () => {
       }))
       await waitForType(browser, 'device:ready')
       // scrcpy mock reports a 1080×2400 display; touch coords map against these.
-      await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+      await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
       expect(getState().videoWidth).toBe(1080)
       expect(getState().videoHeight).toBe(2400)
     })
@@ -2926,7 +2930,7 @@ describe('AndroidAgent', () => {
         const ready = waitForType(browser, 'device:ready')
         inject({ type: 'device:boot', requestId: `rq-${Object.keys(payload).join('-')}`, payload: { deviceId: 'avd:Pixel_8_API_34', ...payload } })
         await ready
-        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
       }
 
       it('is off for a boot that is not a recorded person\'s, or a relay that keeps no observations', async () => {
@@ -2983,7 +2987,7 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
         await bootWith({ touchObservations: true })
         inject({ type: 'capture:observe', requestId: 'o1', payload: { on: true } })
-        const control = getState().scrcpySession!.control as unknown as { holdUntil?: (g: Promise<unknown>) => void; touchUp: (...a: unknown[]) => unknown }
+        const control = getState().backend.scrcpySession!.control as unknown as { holdUntil?: (g: Promise<unknown>) => void; touchUp: (...a: unknown[]) => unknown }
         const order: string[] = []
         control.holdUntil = vi.fn(() => { order.push('hold') })
         const up = vi.spyOn(control, 'touchUp').mockImplementation(() => { order.push('up') })
@@ -3003,7 +3007,7 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
         await bootWith({ touchObservations: true })
         inject({ type: 'capture:observe', requestId: 'o1', payload: { on: true } })
-        const control = getState().scrcpySession!.control as unknown as { touchDown: (...a: unknown[]) => unknown }
+        const control = getState().backend.scrcpySession!.control as unknown as { touchDown: (...a: unknown[]) => unknown }
         let sent!: () => void
         vi.spyOn(control, 'touchDown').mockImplementation(() => new Promise<void>((r) => { sent = r }))
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
@@ -3045,8 +3049,8 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
         await bootWith({ touchObservations: true })
         inject({ type: 'capture:observe', requestId: 'o1', payload: { on: true } })
-        const state = getState() as unknown as { scrcpySession: { control: unknown } }
-        const old = state.scrcpySession.control as { holdUntil?: (g: Promise<unknown>) => void; touchUp: (...a: unknown[]) => unknown }
+        const state = getState() as unknown as { backend: { scrcpySession: { control: unknown } } }
+        const old = state.backend.scrcpySession.control as { holdUntil?: (g: Promise<unknown>) => void; touchUp: (...a: unknown[]) => unknown }
         old.holdUntil = vi.fn()
         let fail!: (e: Error) => void
         vi.spyOn(old, 'touchUp').mockImplementation(() => new Promise<void>((_r, reject) => { fail = reject }))
@@ -3054,7 +3058,7 @@ describe('AndroidAgent', () => {
         inject({ type: 'input:touch:end', requestId: 'rq-restart', machine: true })
         await vi.waitFor(() => expect(fail).toBeDefined())
         const fresh = { isReady: () => true, touchUp: vi.fn() }
-        state.scrcpySession = { ...state.scrcpySession, control: fresh }
+        serve(state.backend, { scrcpySession: { ...state.backend.scrcpySession, control: fresh } })
         fail(new Error('client closed'))
         await vi.waitFor(() => expect(fresh.touchUp).toHaveBeenCalledTimes(1))
       })
@@ -3097,23 +3101,23 @@ describe('AndroidAgent', () => {
         await bootWith({ observed: true, touchObservations: true })
         const state = getState()
         state.videoWidth = 0
-        state.touchHelper = { touchStart: vi.fn(), touchMove: vi.fn(), touchEnd: vi.fn(async () => 'delivered'), touchCancel: vi.fn(), pinchEnd: vi.fn(), pressButton: vi.fn(), stop: vi.fn() } as unknown as TestState['touchHelper']
+        serve(state.backend, { touchHelper: { touchStart: vi.fn(), touchMove: vi.fn(), touchEnd: vi.fn(async () => 'delivered'), touchCancel: vi.fn(), pinchEnd: vi.fn(), pressButton: vi.fn(), stop: vi.fn() } })
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
-        expect((state.touchHelper as unknown as { touchStart: ReturnType<typeof vi.fn> }).touchStart).toHaveBeenCalled()
+        expect((state.backend.touchHelper as unknown as { touchStart: ReturnType<typeof vi.fn> }).touchStart).toHaveBeenCalled()
         expect(hit).not.toHaveBeenCalled()
       })
     })
 
     describe('input — touch', () => {
       it('maps normalized touch:start to device px via scrcpy control', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
         // 0.25*1080 = 270, 0.75*2400 = 1800
         expect(control.touchDown).toHaveBeenCalledWith(0, 270, 1800)
       })
 
       it('maps touch:move to device px', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         // Opened first: a move with no gesture behind it is dropped (#487).
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
         inject({ type: 'input:touch:move', payload: { x: 0.5, y: 0.5 } })
@@ -3121,7 +3125,7 @@ describe('AndroidAgent', () => {
       })
 
       it('touch:end lifts at the last touched px', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2 } })
         inject({ type: 'input:touch:end', requestId: 'rq-lift' })
         // last px from start: 0.1*1080 = 108, 0.2*2400 = 480
@@ -3131,7 +3135,7 @@ describe('AndroidAgent', () => {
       // A client leaving mid-gesture sends a cancel, then an end (#1115). The cancel closes the gesture's record before
       // anything awaits, so the end finds nothing to complete and lifts nothing.
       it('touch:cancel cancels at the last touched px, and the end after it lifts nothing', async () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2 } })
         inject({ type: 'input:touch:cancel' })
@@ -3143,18 +3147,17 @@ describe('AndroidAgent', () => {
 
       it('touch:cancel on the adb path drops the gesture instead of replaying it', () => {
         const state = getState()
-        state.scrcpySession = null
-        state.grpcClient = null
+        serve(state.backend, { scrcpySession: null, grpcClient: null })
         inject({ type: 'input:touch:start', payload: { x: 0.5, y: 0.5 } })
         inject({ type: 'input:touch:cancel' })
         inject({ type: 'input:touch:end', requestId: 'rq-adb-cancel' })
-        expect(state.touchHelper!.touchCancel).toHaveBeenCalledTimes(1)
-        expect(state.touchHelper!.touchEnd).not.toHaveBeenCalled()
+        expect(state.backend.touchHelper!.touchCancel).toHaveBeenCalledTimes(1)
+        expect(state.backend.touchHelper!.touchEnd).not.toHaveBeenCalled()
       })
 
       // A touch cancel closes a touch only: taking an open pinch's record would leave its second pointer down.
       it('touch:cancel leaves an open pinch to its own end', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         inject({ type: 'input:pinch:start', payload: { f0: { x: 0.4, y: 0.5 }, f1: { x: 0.6, y: 0.5 } } })
         inject({ type: 'input:touch:cancel' })
         inject({ type: 'input:pinch:end', requestId: 'rq-pinch-after' })
@@ -3181,7 +3184,7 @@ describe('AndroidAgent', () => {
       // Mutation: drop `fromFrame` from either handler, or read `state.skin` (the chrome's) instead of the frame's.
       describe('a point measured on the frame', () => {
         it('is turned by the frame\'s skin', () => {
-          const control = getState().scrcpySession!.control
+          const control = getState().backend.scrcpySession!.control
           getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           // frame (0.1,0.2) on a body a quarter clockwise is screen (0.2,0.9): 216, 2160
@@ -3191,21 +3194,21 @@ describe('AndroidAgent', () => {
         })
 
         it('lands the same while the screen\'s rotation still lags the frame', () => {
-          const control = getState().scrcpySession!.control
+          const control = getState().backend.scrcpySession!.control
           Object.assign(getState(), { latestFrame: { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }, rotation: 90 })
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenCalledWith(0, 216, 2160)
         })
 
         it('is not turned by a stale chrome skin', () => {
-          const control = getState().scrcpySession!.control
+          const control = getState().backend.scrcpySession!.control
           Object.assign(getState(), { latestFrame: { w: 1080, h: 2400, skin: 'PORTRAIT' }, skin: 'REVERSE_LANDSCAPE' })
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenCalledWith(0, 108, 480)
         })
 
         it('is the screen when no skin is known, and when the sender names no space', () => {
-          const control = getState().scrcpySession!.control
+          const control = getState().backend.scrcpySession!.control
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenLastCalledWith(0, 108, 480)
           getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
@@ -3217,14 +3220,14 @@ describe('AndroidAgent', () => {
 
     describe('input — pinch', () => {
       it('maps pinch:start two-finger coords to device px', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         inject({ type: 'input:pinch:start', payload: { f0: { x: 0.2, y: 0.3 }, f1: { x: 0.8, y: 0.9 } } })
         // f0: (216, 720), f1: (864, 2160)
         expect(control.pinchStart).toHaveBeenCalledWith(216, 720, 864, 2160)
       })
 
       it('maps pinch:move and pinch:end', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         inject({ type: 'input:pinch:start', payload: { f0: { x: 0.4, y: 0.4 }, f1: { x: 0.6, y: 0.6 } } })
         inject({ type: 'input:pinch:move', payload: { f0: { x: 0.5, y: 0.5 }, f1: { x: 0.5, y: 0.5 } } })
         expect(control.pinchMove).toHaveBeenCalledWith(540, 1200, 540, 1200)
@@ -3233,7 +3236,7 @@ describe('AndroidAgent', () => {
       })
 
       it('turns both fingers of a frame pinch by the frame\'s skin', () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
         const payload = { f0: { x: 0.2, y: 0.3 }, f1: { x: 0.8, y: 0.9 }, space: 'frame' }
         inject({ type: 'input:pinch:start', payload })
@@ -3730,7 +3733,7 @@ describe('AndroidAgent', () => {
       /** The gRPC backend's two halves the reset reaches: the clipboard and the body. */
       function grpc() {
         let clip = 'copied'
-        getState().grpcClient = { setClipboard: vi.fn(async (t: string) => { clip = t }), getClipboard: vi.fn(async () => clip), close: vi.fn() } as never
+        serve(getState().backend, { grpcClient: { setClipboard: vi.fn(async (t: string) => { clip = t }), getClipboard: vi.fn(async () => clip), close: vi.fn() } as never })
       }
 
       it('clears the app, turns airplane mode off, stands the body up, and reports each item', async () => {
@@ -3797,7 +3800,7 @@ describe('AndroidAgent', () => {
 
     describe('input — button', () => {
       it('forwards a named button press to the touch helper', () => {
-        const helper = getState().touchHelper!
+        const helper = getState().backend.touchHelper!
         inject({ type: 'input:button', requestId: 'rq-in5', payload: { name: 'home' } })
         expect(helper.pressButton).toHaveBeenCalledWith('home')
       })
@@ -4059,7 +4062,7 @@ describe('AndroidAgent', () => {
     // that has no process, or a resolvable serial — rather than from what the dispatch reported.
     describe('input acks report the dispatch, not a proxy', () => {
       it('answers channel-down without writing when the channel is not ready', async () => {
-        const control = getState().scrcpySession!.control
+        const control = getState().backend.scrcpySession!.control
         vi.mocked(control.isReady).mockReturnValue(false)
 
         const errored = waitForType(browser, 'input:error')
@@ -4080,9 +4083,8 @@ describe('AndroidAgent', () => {
       // genuinely reject, and `EmulatorGrpcClient.test.ts` covers that end of it.
       it('answers failed when a dispatch rejects on a live path', async () => {
         const state = getState()
-        state.scrcpySession = null
-        state.grpcClient = null
-        state.touchHelper!.touchEnd.mockResolvedValue('failed')
+        serve(state.backend, { scrcpySession: null, grpcClient: null })
+        state.backend.touchHelper!.touchEnd.mockResolvedValue('failed')
 
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:touch:start', payload: { x: 0.5, y: 0.5 } })
@@ -4094,7 +4096,7 @@ describe('AndroidAgent', () => {
       it('answers failed when the button dispatch rejects', async () => {
         // Buttons go through the adb helper on both backends — the path that actually runs a
         // command in production.
-        const helper = getState().touchHelper!
+        const helper = getState().backend.touchHelper!
         helper.pressButton.mockResolvedValue('failed')
 
         const errored = waitForType(browser, 'input:error')
@@ -4104,7 +4106,7 @@ describe('AndroidAgent', () => {
       })
 
       it('answers unsupported for a button name the helper has no mapping for', async () => {
-        const helper = getState().touchHelper!
+        const helper = getState().backend.touchHelper!
         helper.pressButton.mockResolvedValue('unsupported')
 
         const errored = waitForType(browser, 'input:error')
@@ -4117,8 +4119,7 @@ describe('AndroidAgent', () => {
         // No pointer channel → the adb helper, which implements no pinch at all and used to accept
         // the frames and answer success.
         const state = getState()
-        state.scrcpySession = null
-        state.grpcClient = null
+        serve(state.backend, { scrcpySession: null, grpcClient: null })
 
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:pinch:start', payload: { f0: { x: 0.4, y: 0.4 }, f1: { x: 0.6, y: 0.6 } } })
@@ -4129,9 +4130,7 @@ describe('AndroidAgent', () => {
 
       it('answers channel-down for a tap with neither a channel nor a helper', async () => {
         const state = getState()
-        state.scrcpySession = null
-        state.grpcClient = null
-        state.touchHelper = null
+        serve(state.backend, { scrcpySession: null, grpcClient: null, touchHelper: null })
 
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:touch:end', requestId: 'rq-in20', payload: { x: 0.5, y: 0.5 } })
@@ -4155,11 +4154,10 @@ describe('AndroidAgent', () => {
         // Caching `booted` from a verify that raced it would let every later input on the session
         // skip the check while the device is still coming up.
         const state = getState()
-        state.scrcpySession = null
-        state.grpcClient = null
+        serve(state.backend, { scrcpySession: null, grpcClient: null })
         state.boots.booted = false
         let release: (v: string) => void = () => {}
-        state.touchHelper!.touchEnd.mockReturnValue(new Promise((r) => { release = r }))
+        state.backend.touchHelper!.touchEnd.mockReturnValue(new Promise((r) => { release = r }))
 
         const done = waitForType(browser, 'input:done')
         inject({ type: 'input:touch:start', payload: { x: 0.5, y: 0.5 } })
@@ -4195,19 +4193,19 @@ describe('AndroidAgent', () => {
     // touch-up with no touch-down answered `delivered`, and the helper left mid-gesture tapped the
     // abandoned position on the next end it got. The backend is now chosen once, when it opens.
     describe('a gesture stays on the backend that opened it', () => {
-      const control = () => getState().scrcpySession!.control as unknown as Record<string, ReturnType<typeof vi.fn>>
-      const helper = () => getState().touchHelper!
+      const control = () => getState().backend.scrcpySession!.control as unknown as Record<string, ReturnType<typeof vi.fn>>
+      const helper = () => getState().backend.touchHelper!
       const replaceSession = () => {
         // A fresh channel, as a stream restart leaves behind: same kind, different identity.
-        getState().scrcpySession = new ScrcpySession() as unknown as TestState['scrcpySession']
+        serve(getState().backend, { scrcpySession: new ScrcpySession() })
       }
 
       it('closes on the helper a gesture that opened there, even once the channel is back', async () => {
         const state = getState()
-        const session = state.scrcpySession
-        state.scrcpySession = null            // the restart window: helper up, channel not yet
+        const session = state.backend.scrcpySession
+        serve(state.backend, { scrcpySession: null })            // the restart window: helper up, channel not yet
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
-        state.scrcpySession = session         // the channel arrives before the finger lifts
+        serve(state.backend, { scrcpySession: session })         // the channel arrives before the finger lifts
 
         const done = waitForType(browser, 'input:done')
         inject({ type: 'input:touch:end', requestId: 'rq-g1', payload: { x: 0.25, y: 0.75 } })
@@ -4247,8 +4245,7 @@ describe('AndroidAgent', () => {
         // a moment later. `channel-down` would toast "not reaching this device" and tell MCP to reconnect.
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
         const state = getState()
-        state.scrcpySession = null
-        state.touchHelper = null
+        serve(state.backend, { scrcpySession: null, touchHelper: null })
 
         const err = waitForType(browser, 'input:error')
         inject({ type: 'input:touch:end', requestId: 'rq-g3', payload: { x: 0.25, y: 0.75 } })
@@ -4257,10 +4254,10 @@ describe('AndroidAgent', () => {
 
       it('does not tap where an abandoned helper gesture was', async () => {
         const state = getState()
-        const session = state.scrcpySession
-        state.scrcpySession = null
+        const session = state.backend.scrcpySession
+        serve(state.backend, { scrcpySession: null })
         inject({ type: 'input:touch:start', payload: { x: 0.9, y: 0.1 } }) // opens on the helper…
-        state.scrcpySession = session
+        serve(state.backend, { scrcpySession: session })
         inject({ type: 'input:touch:start', payload: { x: 0.5, y: 0.5 } }) // …and a new one replaces it
         const done = waitForType(browser, 'input:done')
         inject({ type: 'input:touch:end', requestId: 'rq-g4a', payload: { x: 0.5, y: 0.5 } })
@@ -4268,7 +4265,7 @@ describe('AndroidAgent', () => {
 
         // The stray end arrives while the channel is down again, so it can only fall to the helper — the one
         // left armed with the abandoned gesture's position. That is where the phantom tap came from.
-        state.scrcpySession = null
+        serve(state.backend, { scrcpySession: null })
         const err = waitForType(browser, 'input:error')
         inject({ type: 'input:touch:end', requestId: 'rq-g4b', payload: { x: 0.5, y: 0.5 } }) // a stray end
         expect((await err)['reason']).toBe('no-gesture')
@@ -4285,7 +4282,7 @@ describe('AndroidAgent', () => {
         // The helper's end takes hundreds of ms (a size lookup and an adb child), and the viewer does
         // not wait for acks between taps — so the record is released before the dispatch, not after.
         const state = getState()
-        state.scrcpySession = null
+        serve(state.backend, { scrcpySession: null })
         let release: (v: 'delivered') => void = () => {}
         helper().touchEnd
           .mockImplementationOnce(() => new Promise((r) => { release = r }))
@@ -5075,17 +5072,17 @@ describe('AndroidAgent', () => {
       await bootDevice()
       // Not a boot failure: `toDevicePx` falls back to the panel, which is what it always used.
       expect(getState().touchRange).toBeNull()
-      expect(getState().emulatorVideo).not.toBeNull()
+      expect(getState().backend.emulatorVideo).not.toBeNull()
     })
 
     it('routes an emulator serial through the gRPC video path (no scrcpy session)', async () => {
       await bootDevice()
-      await vi.waitFor(() => expect(getState().emulatorVideo).not.toBeNull(), { timeout: 1000 })
+      await vi.waitFor(() => expect(getState().backend.emulatorVideo).not.toBeNull(), { timeout: 1000 })
 
       expect(vi.mocked(EmulatorVideo)).toHaveBeenCalled()
       expect(vi.mocked(EmulatorGrpcClient)).toHaveBeenCalled()
-      expect(getState().grpcClient).not.toBeNull()
-      expect(getState().scrcpySession).toBeNull() // gRPC path never opens scrcpy
+      expect(getState().backend.grpcClient).not.toBeNull()
+      expect(getState().backend.scrcpySession).toBeNull() // gRPC path never opens scrcpy
       // native screen size from adb drives the touch-mapping dimensions
       expect(getState().videoWidth).toBe(1080)
       expect(getState().videoHeight).toBe(2400)
@@ -5172,7 +5169,7 @@ describe('AndroidAgent', () => {
         browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-taken', sessionId: agent.sessionId, payload: { deviceId: AVD } }))
         await ready
         expect(EmulatorGrpcClient).not.toHaveBeenCalled()
-        expect(getState().scrcpySession).not.toBeNull()
+        expect(getState().backend.scrcpySession).not.toBeNull()
       })
 
       it('is read again when the stream restarts', async () => {
@@ -5276,7 +5273,7 @@ describe('AndroidAgent', () => {
       it('clipboard:read returns the guest clipboard as clipboard:data', async () => {
         grpcClipboardText = '한글 テスト 🎉\nline2'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a1' }))
         const data = await waitForType(browser, 'clipboard:data')
@@ -5288,13 +5285,13 @@ describe('AndroidAgent', () => {
       // reading before it does returns the PREVIOUS clipboard.
       it('press:copy sends KEYCODE_COPY before it reads', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         const order: string[] = []
         // the guest "copies" when the keyevent lands
         vi.spyOn(adb, 'sendKeyEvent').mockImplementation(async (_s, k) => {
           order.push(String(k)); grpcClipboardText = 'copied'
         })
-        const client = getState().grpcClient as unknown as { getClipboard: ReturnType<typeof vi.fn> }
+        const client = getState().backend.grpcClient as unknown as { getClipboard: ReturnType<typeof vi.fn> }
         const realGet = client.getClipboard.getMockImplementation()! as () => Promise<string>
         client.getClipboard.mockImplementation(async () => { order.push('read'); return realGet() })
 
@@ -5309,9 +5306,9 @@ describe('AndroidAgent', () => {
       // The core guarantee: no answer until the guest clipboard actually changed.
       it('keeps watching until the clipboard actually changes', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         let reads = 0
-        const client = getState().grpcClient as unknown as { getClipboard: ReturnType<typeof vi.fn> }
+        const client = getState().backend.grpcClient as unknown as { getClipboard: ReturnType<typeof vi.fn> }
         const realGet = client.getClipboard.getMockImplementation()! as () => Promise<string>
         client.getClipboard.mockImplementation(async () => (++reads <= 3 ? realGet() : 'what the app copied'))
         vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
@@ -5330,7 +5327,7 @@ describe('AndroidAgent', () => {
       it('waits for the sentinel to be applied before pressing the chord', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         grpcClipboardApplyDelayMs = 60          // the guest lags behind the resolved call
         vi.spyOn(adb, 'sendKeyEvent').mockImplementation(async () => {
           setTimeout(() => { grpcClipboardText = 'WHAT THE APP COPIED' }, 60)
@@ -5350,9 +5347,9 @@ describe('AndroidAgent', () => {
       it('answers before it restores, and still restores before releasing the device', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)   // the guest never copies
-        const client = getState().grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
+        const client = getState().backend.grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
         const realSet = client.setClipboard.getMockImplementation() as ((t: string) => Promise<void>) | undefined
         let restoreDone = false
         // Make the restore slow enough that "reply first" cannot be a scheduling artefact.
@@ -5376,7 +5373,7 @@ describe('AndroidAgent', () => {
       // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
       it('presses the fallback chord inside the queue when reading the original fails', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         grpcClipboardError = new Error('UNAVAILABLE: no connection')
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
@@ -5393,7 +5390,7 @@ describe('AndroidAgent', () => {
       it('does not press a second chord after the sentinel went down', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
@@ -5410,7 +5407,7 @@ describe('AndroidAgent', () => {
       it('never hands a foreign sentinel back as copied text', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         vi.spyOn(adb, 'sendKeyEvent').mockImplementation(async () => {
           grpcClipboardText = '\u200Btapflow-clipboard-someone-else'   // another operation's marker
         })
@@ -5425,7 +5422,7 @@ describe('AndroidAgent', () => {
       it('does not restore a foreign sentinel as if it were the user text', async () => {
         grpcClipboardText = '\u200Btapflow-clipboard-someone-else'   // already parked on arrival
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)   // the guest never copies
 
         browser.send(JSON.stringify({
@@ -5439,7 +5436,7 @@ describe('AndroidAgent', () => {
       it('serialises overlapping reads so they cannot trade sentinels', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)   // the guest never copies
 
         const seen: string[] = []
@@ -5464,7 +5461,7 @@ describe('AndroidAgent', () => {
       it('fails and restores the original when the device never copies', async () => {
         grpcClipboardText = 'untouched original'
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)   // the guest ignores it
 
         browser.send(JSON.stringify({
@@ -5477,7 +5474,7 @@ describe('AndroidAgent', () => {
 
       it('press:cut sends KEYCODE_CUT instead', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockImplementation(async () => { grpcClipboardText = 'cut text' })
 
         browser.send(JSON.stringify({
@@ -5489,8 +5486,8 @@ describe('AndroidAgent', () => {
 
       it('clipboard:write sets the guest clipboard and acks only after it landed', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        const client = getState().grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
+        const client = getState().backend.grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
         let release!: () => void
         const gate = new Promise<void>((r) => { release = r })
         client.setClipboard.mockReturnValue(gate)
@@ -5509,7 +5506,7 @@ describe('AndroidAgent', () => {
 
       it('pasteAfter sends KEYCODE_PASTE after the write', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         const done = waitForType(browser, 'clipboard:write-done')
@@ -5523,7 +5520,7 @@ describe('AndroidAgent', () => {
 
       it('does not press paste when pasteAfter is not asked for', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         const done = waitForType(browser, 'clipboard:write-done')
@@ -5536,8 +5533,8 @@ describe('AndroidAgent', () => {
 
       it('rejects an oversized clipboard instead of forwarding it', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        const client = getState().grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
+        const client = getState().backend.grpcClient as unknown as { setClipboard: ReturnType<typeof vi.fn> }
         client.setClipboard.mockClear()
 
         browser.send(JSON.stringify({
@@ -5555,7 +5552,7 @@ describe('AndroidAgent', () => {
       it('caps a press-less read too, not just the sentinel path', async () => {
         grpcClipboardText = 'x'.repeat(1024 * 1024 + 1)
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'cap' }))
         const err = await waitForType(browser, 'clipboard:error')
@@ -5564,7 +5561,7 @@ describe('AndroidAgent', () => {
 
       it('an empty clipboard is data, not an error', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a8' }))
         const data = await waitForType(browser, 'clipboard:data')
@@ -5573,7 +5570,7 @@ describe('AndroidAgent', () => {
 
       it('surfaces a gRPC failure as clipboard:error', async () => {
         await bootDevice()
-        await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
+        await vi.waitFor(() => expect(getState().backend.grpcClient).not.toBeNull(), { timeout: 1000 })
         grpcClipboardError = new Error('UNAVAILABLE: no connection')
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a9' }))
@@ -5591,8 +5588,8 @@ describe('AndroidAgent', () => {
       it('reports the backend limitation on scrcpy, distinctly from a missing device', async () => {
         grpcStartError = new Error('emulator -grpc not available')
         await bootDevice()
-        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
-        expect(getState().grpcClient).toBeNull()
+        await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
+        expect(getState().backend.grpcClient).toBeNull()
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10' }))
@@ -5610,8 +5607,8 @@ describe('AndroidAgent', () => {
       it('presses the copy/cut chord on scrcpy when clipboard:read asks for press', async () => {
         grpcStartError = new Error('emulator -grpc not available')
         await bootDevice()
-        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
-        expect(getState().grpcClient).toBeNull()
+        await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
+        expect(getState().backend.grpcClient).toBeNull()
         const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
@@ -5637,13 +5634,13 @@ describe('AndroidAgent', () => {
       grpcStartError = new Error('emulator -grpc not available')
 
       await bootDevice()
-      await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+      await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
 
       // gRPC was attempted then torn down, scrcpy took over so streaming still works.
       expect(vi.mocked(EmulatorVideo)).toHaveBeenCalled()
       expect(vi.mocked(ScrcpySession)).toHaveBeenCalled()
-      expect(getState().emulatorVideo).toBeNull()
-      expect(getState().grpcClient).toBeNull()
+      expect(getState().backend.emulatorVideo).toBeNull()
+      expect(getState().backend.grpcClient).toBeNull()
     })
 
     // #341: with audio on, mute the emulator's host output on the agent Mac via a mute-only tap.
@@ -6218,8 +6215,7 @@ describe('what a rotation does on each backend', () => {
     deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: null, streamRotation: 0, skin: null, reconciling: false, screenWatch: null,
-    grpcClient: backend === 'grpc' ? {} : null,
-    scrcpySession: backend === 'scrcpy' ? { control: {} } : null,
+    backend: servedBy(backend === 'grpc' ? { grpcClient: {} } : { scrcpySession: { control: {} } }),
   }) as unknown as TestState
 
   const rotate = async (backend: 'grpc' | 'scrcpy') => {
@@ -6288,8 +6284,8 @@ describe('what a rotation does on each backend', () => {
 
 describe('clearGrpcState — every teardown that can come back on scrcpy', () => {
   const grpcLeftovers = () => ({
-    deviceId: 'avd:Pixel_8_API_34', screenWatch: null, scrcpySession: null,
-    emulatorVideo: null, emulatorAudio: null, grpcClient: null, touchHelper: null,
+    deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(),
+    emulatorAudio: null,
     streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
@@ -6356,7 +6352,7 @@ describe('a posture change reports as soon as the guest commits', () => {
       send: (d: string) => { if ((JSON.parse(d) as { type: string }).type === 'device:postures') order.push('device:postures') },
     }
     // On scrcpy: the rotation carry these tests time runs only there.
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), scrcpySession: {} } as unknown as TestState
+    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) } as unknown as TestState
     internals(agent).deviceStates.set('s1', state)
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
     return order
@@ -6485,7 +6481,7 @@ describe('what the delta review found', () => {
     // backend it belonged to and keeps a dead stream's skin alive for the session.
     const agent = new AndroidAgent({}, mockAdb(true))
     const timer = setInterval(() => {}, 60_000)
-    const state = { deviceId: 'avd:Pixel_8_API_34', screenWatch: timer, grpcClient: null } as unknown as TestState
+    const state = { deviceId: 'avd:Pixel_8_API_34', screenWatch: timer, backend: servedBy() } as unknown as TestState
     ;(agent as unknown as { clearGrpcState(s: TestState): void }).clearGrpcState(state)
     expect(state.screenWatch).toBeNull()
     clearInterval(timer)
@@ -6505,7 +6501,7 @@ describe('what the delta review found', () => {
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: true, boots: bootsOf(true),
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), landscape: true, boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     } as unknown as TestState
     const start = (restart: boolean) => (agent as unknown as {
@@ -6532,7 +6528,7 @@ describe('what the delta review found', () => {
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), grpcClient: {},
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), backend: servedBy({ grpcClient: {} }),
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424,
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
     } as unknown as TestState
@@ -6589,7 +6585,7 @@ describe('what the delta review found', () => {
     process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true),
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     } as unknown as TestState
     try {
@@ -6696,7 +6692,7 @@ describe('the corner radius on the wire', () => {
     return (chrome?.['payload'] as Record<string, unknown> | undefined)?.['cornerRadius']
   }
   const folded = (displayWidth: number, displayHeight: number) => ({
-    sessionId: 's1', cornerRadiusPx: 115, displayWidth, displayHeight,
+    sessionId: 's1', backend: servedBy(), cornerRadiusPx: 115, displayWidth, displayHeight,
     streamRotation: 0, videoWidth: 1080, videoHeight: 2424,
   }) as unknown as TestState
 
@@ -6861,7 +6857,7 @@ describe('toNaturalPoint', () => {
 // this branch: deleting the call left every test green.
 describe('toDevicePx (the input wiring)', () => {
   const stateFor = (rotation: 0 | 90 | 180 | 270 | null) => ({
-    videoWidth: 2076, videoHeight: 2152, rotation,
+    videoWidth: 2076, videoHeight: 2152, backend: servedBy(), rotation,
   }) as unknown as TestState
 
   it('maps through the display rotation', () => {
@@ -6887,7 +6883,7 @@ describe('toDevicePx (the input wiring)', () => {
   // bug hid for so long is that unfolded they agree exactly.
   const folded = (over: Partial<Record<string, unknown>> = {}) => ({
     videoWidth: 1080, videoHeight: 2424, rotation: 270,
-    touchRange: { width: 2076, height: 2152 }, grpcClient: {}, ...over,
+    touchRange: { width: 2076, height: 2152 }, backend: servedBy({ grpcClient: {} }), ...over,
   }) as unknown as TestState
 
   it('scales by the emulator\'s display, not the guest\'s panel, on the gRPC backend', () => {
@@ -6902,7 +6898,7 @@ describe('toDevicePx (the input wiring)', () => {
     const agent = new AndroidAgent({}, mockAdb())
     // Same state, no gRPC client. scrcpy's control channel takes the frame's own pixels, so
     // applying the emulator's display size there would break the backend that works.
-    expect(internals(agent).toDevicePx(folded({ grpcClient: null }), 0.3785, 0.7113))
+    expect(internals(agent).toDevicePx(folded({ backend: servedBy() }), 0.3785, 0.7113))
       .toEqual({ px: Math.round(0.7113 * 1080), py: Math.round(0.6215 * 2424) })
   })
 
@@ -6918,7 +6914,7 @@ describe('toDevicePx (the input wiring)', () => {
     const agent = new AndroidAgent({}, mockAdb())
     const same = {
       videoWidth: 2076, videoHeight: 2152, rotation: 0,
-      touchRange: { width: 2076, height: 2152 }, grpcClient: {},
+      touchRange: { width: 2076, height: 2152 }, backend: servedBy({ grpcClient: {} }),
     } as unknown as TestState
     const panel = { ...same, touchRange: null } as unknown as TestState
     expect(internals(agent).toDevicePx(same, 0.25, 0.75))
@@ -6968,7 +6964,7 @@ describe('PosturableAgent (the wiring)', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValueOnce(before).mockResolvedValue(after)
     const agent = new AndroidAgent({}, adb)
     // On scrcpy, where the viewer's toggle is the rotation — the only backend this carry is for.
-    internals(agent).deviceStates.set('s1', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: {} } as unknown as TestState)
+    internals(agent).deviceStates.set('s1', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) } as unknown as TestState)
 
     await agent.setPosture('avd:Pixel_8_API_34', '1')
 
@@ -6981,8 +6977,8 @@ describe('PosturableAgent (the wiring)', () => {
   // drawn by its body when it next streams; a restarting gRPC stream has no client for a moment. Mutations: pass no
   // state; carry when no session says otherwise; ask "is it gRPC" instead of "is it scrcpy".
   it.each([
-    ['a gRPC session', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: {} }],
-    ['a gRPC stream restarting', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: null }],
+    ['a gRPC session', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ grpcClient: {} }) }],
+    ['a gRPC stream restarting', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy() }],
     ['no session', null],
   ])('carries no lock across a fold on an emulator with %s', async (_name, live) => {
     const adb = posturableAdb()
@@ -7003,11 +6999,11 @@ describe('PosturableAgent (the wiring)', () => {
   it('carries no lock when the stream turns gRPC while the carry settles', async () => {
     const adb = posturableAdb()
     const dm = await import('../displayMetrics')
-    const live = { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: {} as unknown }
+    const live = { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) }
     vi.spyOn(adb, 'getDisplayMetrics')
       .mockResolvedValueOnce(dm.parseDisplayMetrics('    init=2076x2152 cur=2152x2076\n mRotation=ROTATION_270'))
       .mockImplementation(async () => {
-        Object.assign(live, { scrcpySession: null, grpcClient: {} })
+        serve(live.backend, { scrcpySession: null, grpcClient: {} })
         return dm.parseDisplayMetrics('    init=1080x2424 cur=1080x2424\n mRotation=ROTATION_0')
       })
     const agent = new AndroidAgent({}, adb)
@@ -7068,7 +7064,7 @@ describe('an emulator\'s body', () => {
     deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: 0, streamRotation: 0, skin: null, body, reconciling: false, screenWatch: null, cornerRadiusPx: 0,
-    grpcClient: {}, scrcpySession: null,
+    backend: servedBy({ grpcClient: {} }),
   }) as unknown as TestState
   const sentChromes = (agent: AndroidAgent) => {
     const sent: Array<Record<string, unknown>> = []
@@ -7084,7 +7080,7 @@ describe('an emulator\'s body', () => {
     const agent = new AndroidAgent({}, mockAdb(true))
     const sent = sentChromes(agent)
     internals(agent).sendChrome(grpcState(90))
-    internals(agent).sendChrome({ ...grpcState(90), grpcClient: null } as unknown as TestState)
+    internals(agent).sendChrome({ ...grpcState(90), backend: servedBy() } as unknown as TestState)
     expect(sent[0]!['bodyRotation']).toBe(90)
     expect('bodyRotation' in sent[1]!).toBe(false)
   })
