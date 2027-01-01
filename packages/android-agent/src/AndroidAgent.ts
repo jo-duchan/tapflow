@@ -81,7 +81,8 @@ import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
 import { LEAN_MARKER_PATH, reconcileLean, type LeanDevice } from './LeanPackages.js'
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
-import { TouchWatch } from './TouchWatch.js'
+import { AppObservation } from './AppObservation.js'
+import { AppUnderTest } from './AppUnderTest.js'
 
 const logger = createLogger('android-agent')
 
@@ -503,18 +504,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
   private deviceStates = new Map<string, DeviceState>()
   private readonly actions = new ActionClock()
-  /** A recorded person's touches, per device (Flow Capture P4): only for a boot the relay marked `observed` and that
-   *  keeps observations (`touchObservations`), as iOS. */
-  private readonly touchWatches = new Map<string, TouchWatch>()
   /** The relay takes `capture:landed` (#1214): said at registration, as `device-updates` is. */
   private relayTakesLandings = false
   /** The relay takes `capture:missed`, said the same way. */
   private relayTakesMissed = false
-  /** The app under test per device, as last installed or launched here: the only app whose touches are reported. Kept
-   *  across sessions, as iOS's `AppUnderTest`: a person may open the app from its icon. */
-  private readonly appPackages = new Map<string, string>()
-  /** The latest launch begun per device: an older one finishing after it does not name the app under test. */
-  private readonly launchSeq = new Map<string, number>()
+  private readonly appUnderTest = new AppUnderTest()
   /**
    * One queue of rotation commands per device (#910). Each `setRotation` is its own `adb` process, so
    * two sent back to back can land in either order, and a held ⌘⇧O or a boot reset racing the first
@@ -547,6 +541,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly handshakeTimeoutMs: number
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
+  private readonly observation: AppObservation
   private readonly lean: boolean
   private readonly avdFormFactor: (avdName: string) => FormFactor | undefined
   private readonly avdOsVersion: (avdName: string) => string | undefined
@@ -577,6 +572,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.runResetCmdTimeoutMs = options.runResetCmdTimeoutMs ?? RUN_RESET_CMD_TIMEOUT_MS
     this.dataClear = new AppDataClear({ adb: this.adb, waitMs: this.runResetCmdTimeoutMs, send: (m) => this.sendMsg(m) })
+    this.observation = new AppObservation({
+      adb: this.adb, app: this.appUnderTest, send: (m) => this.sendMsg(m),
+      relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
+    })
     this.lean = options.lean ?? false
     this.avdFormFactor = options.avdFormFactor ?? ((name) => formFactorOf(name))
     // Never the developer's real AVDs under vitest: a suite's expectations would follow whatever images this Mac has.
@@ -912,8 +911,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /** Does not retire the session's boots: a boot calls this itself, and would make itself stale. */
   private cleanupDeviceState(state: DeviceState): void {
     state.appLogs.stop()
-    this.touchWatches.get(state.deviceId)?.stop()
-    this.touchWatches.delete(state.deviceId)
+    this.observation.stop(state.deviceId)
     if (state.screenWatch) clearInterval(state.screenWatch)
     state.screenWatch = null
     const serial = this.adb.getSerial(state.deviceId)
@@ -2123,29 +2121,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
-  /**
-   * The touch watch on or off for a device (record-time observation): by a boot, which always starts a new one, or by
-   * `capture:observe` (MCP Flow Capture, L6a, `keepWatch`), which keeps one already on so a gesture in flight keeps its
-   * report. Only touches on the gRPC channel are observed, and only for the app this agent last installed or launched.
-   */
-  private applyObservation(avdId: string, observe: boolean, keepWatch = false): void {
-    const current = this.touchWatches.get(avdId)
-    if (observe && keepWatch && current) return
-    current?.stop()
-    this.touchWatches.delete(avdId)
-    const serial = this.adb.getSerial(avdId)
-    if (!observe || !serial) return
-    this.touchWatches.set(avdId, new TouchWatch({
-      hit: (sr, x, y) => this.adb.hitTest(sr, x, y),
-      framestats: (sr, pkg) => this.adb.framestats(sr, pkg),
-      ping: (sr) => this.adb.pingFocusedServer(sr),
-      hold: (sr, on) => this.adb.holdConnection(sr, on),
-      send: (m) => this.sendMsg(m),
-      ...(this.relayTakesLandings ? { landings: { send: (m) => this.sendMsg(m), home: (sr) => this.adb.homePackage(sr) } } : {}),
-      ...(this.relayTakesMissed ? { missed: (m) => this.sendMsg(m) } : {}),
-    }, serial, () => this.appPackages.get(avdId)))
-  }
-
   private async handleDeviceBoot(sessionId: string, avdId: string, fullErase = false, tier?: { secureContext: boolean; external: boolean }, requestId?: string, runReset?: RunResetRequest, observeTouches = false): Promise<void> {
     const state = this.deviceStates.get(sessionId)
     // Split, because the two halves are not the same kind of nothing. No open control channel means the
@@ -2306,7 +2281,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
       // person, as iOS: turning capturing on mid-session is observed from the next boot. An MCP client arms a running
       // device with `capture:observe`. The stream's teardown (`cleanupDeviceState`) ends it.
-      this.applyObservation(avdId, observeTouches)
+      this.observation.boot(avdId, observeTouches)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
       state.appLogs.resumeWatch()
       // The first of the three unsolicited producers the protocol names. Without it a viewer opening a session has no
@@ -3014,7 +2989,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         }
         doInstall()
           .then(() => {
-            if (bundleId) this.appPackages.set(state.deviceId, bundleId)
+            if (bundleId) this.appUnderTest.markInstalled(state.deviceId, bundleId)
             respond({ type: 'app:install-done' })
             state.appLogs.resumeWatch()
           })
@@ -3050,8 +3025,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           break
         }
         const options = compactLaunchOptions({ arguments: args, env, restart })
-        const launchNo = (this.launchSeq.get(state!.deviceId) ?? 0) + 1
-        this.launchSeq.set(state!.deviceId, launchNo)
+        const launch = this.appUnderTest.startLaunch(state!.deviceId, bundleId)
         // Flow Capture's Match saw a launch go unanswered for its 30 s in 4 of 28 replays on an emulator (2026-11-17),
         // with the app on screen and nothing in this log. Where it waits is logged once it is slow, so the next one says.
         const started = Date.now()
@@ -3071,7 +3045,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           .then(({ applied, logStartTime }) => {
             // The app under test once it launched: a launch that failed leaves the one before, and one overtaken by a
             // later launch does not take it back (CodeRabbit on #1187).
-            if (this.launchSeq.get(state!.deviceId) === launchNo) this.appPackages.set(state!.deviceId, bundleId)
+            launch.launched()
             if (this.relayFeatures.includes('app-logs')) {
               state!.appLogs.streamLaunch(appLogGeneration, { serial, bundleId, launchId: requestId, startTime: logStartTime })
             }
@@ -3109,7 +3083,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // down queued behind a held up (`TouchWatch.heldUp`) would otherwise be asked about the screen before that up.
         // Not on the adb fallback (`helper`), which plays the whole gesture once its end arrives, so the down's time is
         // not when the app saw it.
-        if (g?.via === 'channel') this.touchWatches.get(state.deviceId)?.down(x, y, state.rotation ? toNaturalPoint(state.rotation, x, y) : { x, y }, sent || undefined)
+        if (g?.via === 'channel') this.observation.watchOf(state.deviceId)?.down(x, y, state.rotation ? toNaturalPoint(state.rotation, x, y) : { x, y }, sent || undefined)
         break
       }
       case 'input:touch:move': {
@@ -3120,7 +3094,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // A move with no gesture behind it — or one whose backend has since been replaced — is not the
         // gesture the tester made. Dropped, as iOS drops it.
         const g = this.gestureOwner(state, 'touch')
-        if (g) this.touchWatches.get(state.deviceId)?.move(x, y)
+        if (g) this.observation.watchOf(state.deviceId)?.move(x, y)
         if (g?.via === 'helper') {
           g.owner.touchMove(x, y)
         } else if (g?.via === 'channel') {
@@ -3136,7 +3110,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
         const closed = this.closeGesture(state, 'touch')
-        const watch = this.touchWatches.get(state.deviceId)
+        const watch = this.observation.watchOf(state.deviceId)
         // A machine's tap (the relay's mark) observed on the gRPC channel: its up waits in the channel's queue for its
         // down's hit, which it otherwise always beats (`TouchWatch.heldUp`). A person's tap is never held.
         const owner = closed.via === 'channel' ? closed.owner : undefined
@@ -3170,7 +3144,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const { x, y } = state.lastTouchPx
-        this.touchWatches.get(state.deviceId)?.cancel()
+        this.observation.watchOf(state.deviceId)?.cancel()
         const closed = this.closeGesture(state, 'touch', (pc) => pc.touchCancel(0, x, y))
         if (closed.via === 'helper') closed.owner.touchCancel()
         else if (closed.via === 'channel') {
@@ -3745,7 +3719,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // an armed MCP holder.
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
-        this.applyObservation(state.deviceId, (msg.payload as { on?: unknown } | undefined)?.on === true, true)
+        this.observation.arm(state.deviceId, (msg.payload as { on?: unknown } | undefined)?.on === true)
         break
       }
       case 'device:run-reset': {

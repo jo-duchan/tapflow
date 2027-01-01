@@ -148,6 +148,8 @@ import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflow
 import { AndroidAgent, parseSpsFromNal, toNaturalPoint } from '../AndroidAgent'
 import { isPosturable, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { SkinRotation } from '../emulator/EmulatorGrpcClient'
+import type { AppObservation } from '../AppObservation'
+import type { AppUnderTest } from '../AppUnderTest'
 import { AdbWrapper, DumpNoXmlError, StorageFullError } from '../AdbWrapper'
 import { ScrcpySession } from '../scrcpy/ScrcpySession'
 import { EmulatorVideo } from '../emulator/EmulatorVideo'
@@ -2962,17 +2964,17 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
         await bootWith({ touchObservations: true })
         expect(hold).not.toHaveBeenCalled()
-        const watches = () => (agent as unknown as { touchWatches: Map<string, unknown> }).touchWatches
+        const watch = () => (agent as unknown as { observation: AppObservation }).observation.watchOf('avd:Pixel_8_API_34')
         inject({ type: 'capture:observe', requestId: 'o1', payload: { on: true } })
         expect(hold).toHaveBeenCalledWith('emulator-5554', true)
-        const armed = watches().get('avd:Pixel_8_API_34')
+        const armed = watch()
         expect(armed).toBeDefined()
         inject({ type: 'capture:observe', requestId: 'o2', payload: { on: true } })
-        expect(watches().get('avd:Pixel_8_API_34')).toBe(armed)
+        expect(watch()).toBe(armed)
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
         expect(hit).toHaveBeenCalledWith('emulator-5554', 0.25, 0.75)
         inject({ type: 'capture:observe', requestId: 'o3', payload: { on: false } })
-        expect(watches().has('avd:Pixel_8_API_34')).toBe(false)
+        expect(watch()).toBeUndefined()
         expect(hold).toHaveBeenLastCalledWith('emulator-5554', false)
       })
 
@@ -3018,16 +3020,16 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'holdConnection').mockResolvedValue(undefined)
         const hit = vi.spyOn(adb, 'hitTest').mockResolvedValue(null)
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
-        const inside = agent as unknown as { appPackages: Map<string, string>; relayTakesMissed: boolean; sendMsg: (m: unknown) => void; touchWatches: Map<string, { settled(): Promise<void> }> }
+        const inside = agent as unknown as { appUnderTest: AppUnderTest; observation: AppObservation; relayTakesMissed: boolean; sendMsg: (m: unknown) => void }
         const send = vi.spyOn(inside, 'sendMsg')
         const missed = () => send.mock.calls.map(([m]) => m as { type: string; requestId?: string }).filter((m) => m.type === 'capture:missed').map((m) => m.requestId)
         const tap = async (requestId: string) => {
-          inside.appPackages.set('avd:Pixel_8_API_34', 'dev.tapflow.a')
+          inside.appUnderTest.markInstalled('avd:Pixel_8_API_34', 'dev.tapflow.a')
           hit.mockClear()
           inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
           inject({ type: 'input:touch:end', requestId })
           expect(hit).toHaveBeenCalledTimes(1)
-          await inside.touchWatches.get('avd:Pixel_8_API_34')!.settled()
+          await inside.observation.watchOf('avd:Pixel_8_API_34')!.settled()
         }
         await bootWith({ observed: true, touchObservations: true })
         await tap('rq-new')
@@ -3062,19 +3064,19 @@ describe('AndroidAgent', () => {
 
       // CodeRabbit on #1187: the app under test is the one that launched, not the one a failed launch named.
       it('takes the app under test from a launch that succeeded, and keeps the one before when it fails', async () => {
-        const packages = () => (agent as unknown as { appPackages: Map<string, string> }).appPackages
+        const app = () => (agent as unknown as { appUnderTest: AppUnderTest }).appUnderTest.current('avd:Pixel_8_API_34')
         const launch = vi.spyOn(adb, 'launchApp').mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('not installed'))
         inject({ type: 'app:launch', requestId: 'rq-a', payload: { bundleId: 'dev.tapflow.a' } })
-        await vi.waitFor(() => expect(packages().get('avd:Pixel_8_API_34')).toBe('dev.tapflow.a'))
+        await vi.waitFor(() => expect(app()).toBe('dev.tapflow.a'))
         const failed = waitForType(browser, 'app:launch-error')
         inject({ type: 'app:launch', requestId: 'rq-b', payload: { bundleId: 'dev.tapflow.b' } })
         await failed
-        expect(packages().get('avd:Pixel_8_API_34')).toBe('dev.tapflow.a')
+        expect(app()).toBe('dev.tapflow.a')
       })
 
       // CodeRabbit on #1187: two launches at once, the earlier one answering last.
       it('does not let a launch overtaken by a later one name the app under test', async () => {
-        const packages = () => (agent as unknown as { appPackages: Map<string, string> }).appPackages
+        const app = () => (agent as unknown as { appUnderTest: AppUnderTest }).appUnderTest.current('avd:Pixel_8_API_34')
         let finishA: () => void = () => {}
         vi.spyOn(adb, 'launchApp')
           .mockImplementationOnce(() => new Promise((r) => { finishA = () => r(undefined) }))
@@ -3083,11 +3085,11 @@ describe('AndroidAgent', () => {
         inject({ type: 'app:launch', requestId: 'rq-a', payload: { bundleId: 'dev.tapflow.a' } })
         inject({ type: 'app:launch', requestId: 'rq-b', payload: { bundleId: 'dev.tapflow.b' } })
         await done
-        await vi.waitFor(() => expect(packages().get('avd:Pixel_8_API_34')).toBe('dev.tapflow.b'))
+        await vi.waitFor(() => expect(app()).toBe('dev.tapflow.b'))
         const second = waitForType(browser, 'app:launch-done')
         finishA()
         await second
-        expect(packages().get('avd:Pixel_8_API_34')).toBe('dev.tapflow.b')
+        expect(app()).toBe('dev.tapflow.b')
       })
 
       // Review of P4: the adb fallback plays a gesture only once its end arrives, so its down's time is not the app's.

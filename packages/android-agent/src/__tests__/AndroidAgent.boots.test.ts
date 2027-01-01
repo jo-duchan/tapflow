@@ -61,7 +61,7 @@ function setup(at?: Step) {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
     resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     clearNetworkAtBoot: vi.fn(() => step('network', undefined)), reportNetworkState: vi.fn(async () => {}), sendPostures: vi.fn(async () => {}),
-    reconcileLeanForSession: vi.fn(async () => {}), applyObservation: vi.fn(), sendChrome: vi.fn(),
+    reconcileLeanForSession: vi.fn(async () => {}), observation: { boot: vi.fn(), stop: vi.fn() }, sendChrome: vi.fn(),
   }
   Object.assign(internals, stubs)
   internals.initDeviceStates!(...[[SESSION]] as never[])
