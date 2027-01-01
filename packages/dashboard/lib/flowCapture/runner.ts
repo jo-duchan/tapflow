@@ -227,8 +227,8 @@ function heldTurn(chrome: ChromePayload | null): number | undefined {
   return 'framePng' in chrome ? chrome.streamRotation : (chrome as AndroidChrome).bodyRotation
 }
 
-/** What a recorded rotate asked for: a quarter turn, as both agents turn it — clockwise adds 90 (`AndroidAgent`'s body
- *  turn, iOS's `PhysicalOrientation.turned`) — or an older viewer's target orientation. */
+/** What a recorded rotate asked for: a quarter turn, as both agents turn it — clockwise adds 90 (Android's
+ *  `DeviceRotation`, iOS's `PhysicalOrientation.turned`) — or an older viewer's target orientation. */
 type Turn = { direction: 'clockwise' | 'counterclockwise' } | { orientation: 'portrait' | 'landscape' }
 function turnAskedFor(raw: RawStep): Turn | undefined {
   return raw.kind === 'rotate' && raw.to ? raw.to : undefined

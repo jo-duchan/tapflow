@@ -156,7 +156,7 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
   wrote `wm user-rotation lock 3`.
 - **Who stands the body up**: a boot that started the emulator (`launched`) and a run (`runReset`), console
   only and ahead of the backend split, so an emulator that falls back to scrcpy starts upright for its
-  toggle too. Any other session joins the body where it is held. Real devices keep `uprightOnBoot`.
+  toggle too. Any other session joins the body where it is held. Real devices keep `DeviceRotation.uprightOnBoot`.
 
 ### An entry point with no session refuses rather than choosing
 

@@ -34,7 +34,7 @@ export interface DeviceRotationDeps {
 
 /**
  * Turning a device: what a viewer asks for, and standing one up for a boot or a run. An emulator's body is turned through
- * its console; an emulator streaming without gRPC, and a real device, are locked to a rotation instead.
+ * its console. A real device, and for a viewer's toggle an emulator streaming without gRPC, is locked to a rotation instead.
  *
  * **One per agent, and every turn of a device goes through its one queue here**, whoever asks. It outlives a relay
  * reconnect with the turns already in it. A lock a fold carries across is `AndroidAgent`'s to write, outside the queue, and

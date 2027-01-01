@@ -20,7 +20,7 @@ function setup(serial: string | undefined = 'emulator-5554') {
   }
   const adb = new Proxy(known, { get: (k, name: string) => (name in k ? k[name] : (k[name] = async () => { did.push(name) })) })
   const agent = new AndroidAgent({ runResetCmdTimeoutMs: WAIT_MS }, adb as unknown as AdbWrapper)
-  const internals = agent as unknown as { ws: unknown; initDeviceStates(s: object[]): void; handleRelayMessage(m: object): void; standUpHeld(): Promise<void> }
+  const internals = agent as unknown as { ws: unknown; initDeviceStates(s: object[]): void; handleRelayMessage(m: object): void }
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) } }
   internals.initDeviceStates([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
   const ask = (type: string, payload: object, requestId: unknown = 'r1') => {

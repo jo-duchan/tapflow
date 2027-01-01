@@ -1020,8 +1020,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // started (#611). The boot checks this before describing the device or declaring it ready; this is the backstop.
     if (!serial) throw new PlatformError(EMULATOR_GONE)
     // Ahead of the backend split, so it covers an emulator that ends up on scrcpy too. Queued with the
-    // rotations, so an undo from the viewer this boot replaced lands first. Stood up only for a boot that
-    // brought the emulator up or a run.
+    // rotations, so an undo from the viewer this boot replaced lands first. An emulator's body is stood up
+    // only for a boot that brought it up or a run.
     if (!opts.restart) await this.rotation.beforeFirstFrame(state, serial, opts.upright === true)
 
     // Emulator: capture via gRPC streamScreenshot + Mac VideoToolbox (bypasses the guest SW H.264
