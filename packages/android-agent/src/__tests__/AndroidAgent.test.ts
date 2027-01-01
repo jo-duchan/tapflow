@@ -1333,7 +1333,7 @@ describe('AndroidAgent', () => {
 
         const err = await errored
         expect(err.requestId).toBe('rq-bad')
-        // Not just *an* error: the no-device case at the top of `handleNetworkSet` sends the same
+        // Not just *an* error: the no-device case (`NetworkRequests.setAndAnswer`) sends the same
         // label, and the two are a different fix for the tester. The message is the only thing
         // that separates them, so collapsing the guard into that path has to fail here.
         expect(err.message).toContain('offline')
@@ -1372,6 +1372,22 @@ describe('AndroidAgent', () => {
     // repeat worse than the drift it describes: a caller reading it as permanent would be told a
     // rebooting device can never do this.
     describe('capability path', () => {
+      it('throws for a device that stopped while the switch waited its turn', async () => {
+        adb = mockAdb(true)
+        let land!: () => void
+        vi.spyOn(adb, 'airplaneMode').mockResolvedValue(false)
+        await session(adb)
+        await booted()
+        const write = vi.spyOn(adb, 'setAirplaneMode').mockImplementation(() => new Promise((r) => { land = () => r({ confirmed: true, offline: true }) }))
+        set(true)
+        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+        const switched = agent.setNetworkOffline(false)
+        vi.spyOn(adb, 'getSerial').mockReturnValue(undefined)
+        land()
+        await expect(switched).rejects.toThrow('No booted device')
+        expect(write).toHaveBeenCalledTimes(1)
+      })
+
       it('classifies an accepted write that did nothing the same as the WS path', async () => {
         adb = mockAdb(true)
         vi.spyOn(adb, 'airplaneMode').mockResolvedValue(false)

@@ -23,6 +23,7 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
+import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { SessionBackend } from '../SessionBackend'
 import { serve } from './servedBy'
@@ -49,25 +50,26 @@ function setup(at?: Step) {
   const step = async <T>(name: Step, value: T): Promise<T> => { trace.push(name); if (name === at) await hold.wait; return value }
   const device = { id: SESSION.deviceId, name: 'Pixel', platform: 'android', status: 'booted' }
   const listDevices = vi.fn(() => step(trace.includes('list') ? 'list again' : 'list', [device]))
-  const adb = new Proxy({ listDevices, getSerial: () => 'emulator-5554', setSerial: () => {}, clearSerial: () => {}, then: undefined } as Record<string, unknown>,
+  const adb = new Proxy({ listDevices, getSerial: () => 'emulator-5554', setAirplaneMode: vi.fn(async (_s: string, offline: boolean) => ({ confirmed: true, offline })), setSerial: () => {}, clearSerial: () => {}, then: undefined } as Record<string, unknown>,
     { get: (known, name: string) => (name in known ? known[name] : (known[name] = vi.fn(async () => undefined))) })
   const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
   const internals = agent as unknown as Internals
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   internals.launcher = { waitForExit: () => step('exit', undefined), launch: () => {}, findSerial: () => step('serial', 'emulator-5554'), waitForBoot: () => step('booted', undefined) }
   const streamWs = { readyState: WebSocket.OPEN, close: vi.fn() }
-  const real = { clearNetworkAtBoot: internals.clearNetworkAtBoot!.bind(agent) as (...args: never[]) => unknown }
+  const network = (internals as unknown as { networkRequests: NetworkRequests }).networkRequests
+  const clearAtBoot = vi.spyOn(network, 'clearAtBoot').mockImplementation(() => step('network', undefined))
   const stubs = {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
     resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
-    clearNetworkAtBoot: vi.fn(() => step('network', undefined)), reportNetworkState: vi.fn(async () => {}), sendPostures: vi.fn(async () => {}),
+    sendPostures: vi.fn(async () => {}),
     reconcileLeanForSession: vi.fn(async () => {}), observation: { boot: vi.fn(), stop: vi.fn() }, sendChrome: vi.fn(),
   }
   Object.assign(internals, stubs)
   internals.initDeviceStates!(...[[SESSION]] as never[])
   const state = internals.deviceStates.get('s1')!
   const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
-  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, real, streamWs, trace, sent, hold, boot,
+  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
 type Setup = ReturnType<typeof setup>
@@ -147,25 +149,29 @@ describe('AndroidAgent: work that waits on a device', () => {
   it.each([[false, 1], [true, 0]])('the network report after the ready is not sent for a boot overtaken before its turn (%s)', async (overtaken, reports) => {
     const s = setup()
     const before = gate()
-    void call(s, 'networkQueue', SESSION.deviceId, () => before.wait)
+    s.adb.airplaneMode!.mockImplementationOnce(() => before.wait)
+    call(s, 'handleRelayMessage', { type: 'network:set', sessionId: 's1', requestId: 'n1', payload: { offline: true } })
     await s.boot()
     if (overtaken) retire(s, 'shut-down')
     before.open()
     await settle()
-    expect(s.stubs.reportNetworkState).toHaveBeenCalledTimes(reports)
+    expect(s.sent.filter((m) => m.type === 'network:state' && !m.requestId)).toHaveLength(reports)
   })
 
-  it.each([[false, 1], [true, 0]])('a boot overtaken before its turn does not touch airplane mode (%s)', async (overtaken, reads) => {
+  // The switch ahead of it reads once; the boot's clear and its report once each.
+  it.each([[false, 3], [true, 1]])('a boot overtaken before its turn does not touch airplane mode (%s)', async (overtaken, reads) => {
     const s = setup()
-    s.internals.clearNetworkAtBoot = s.real.clearNetworkAtBoot
+    s.clearAtBoot.mockRestore()
     const before = gate()
-    void call(s, 'networkQueue', SESSION.deviceId, () => before.wait)
+    s.adb.airplaneMode!.mockImplementationOnce(() => before.wait)
+    call(s, 'handleRelayMessage', { type: 'network:set', sessionId: 's1', requestId: 'n1', payload: { offline: true } })
     const boot = s.boot()
     await vi.waitFor(() => expect(s.trace.at(-1)).toBe('late clears'))
     await settle()
     if (overtaken) retire(s, 'shut-down')
     before.open()
     await boot
+    await settle()
     expect(s.adb.airplaneMode).toHaveBeenCalledTimes(reads)
   })
 

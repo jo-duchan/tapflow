@@ -53,7 +53,7 @@ interface Marker {
 
 /**
  * Bring the device to what `lean` asks for. Called after every boot through a session, the way
- * `resetNetworkForSession` is: a shutdown path does not run after a crash, a closed terminal or
+ * `NetworkRequests.clearAtBoot` is: a shutdown path does not run after a crash, a closed terminal or
  * `dev:down`, and a boot always comes.
  *
  * `launched` says this call started the emulator. Lean mode is applied only then — an emulator
