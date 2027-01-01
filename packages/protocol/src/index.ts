@@ -1230,7 +1230,7 @@ export interface AppClearStateError extends SessionScoped {
  * holds, and "absence means unknown" has to be re-derived by each new one.
  *
  * **Measured before flipping it: all six in-repo producers already send a reason**, two of them with
- * `satisfies InputErrorReason` on the literal — `IOSAgent.ts` (three sites), `AndroidAgent.ts` (two) and
+ * `satisfies InputErrorReason` on the literal — ios-agent's `SessionInput.ts` (three sites), `AndroidAgent.ts` (two) and
  * `RelayServer.refuseInput`. The prerequisite was the relay, which used to send prose alone (#492, closed).
  * So this costs no in-repo change; what it buys is that an agent outside this repo cannot omit it, and that
  * a consumer written tomorrow cannot be handed an unanswerable failure.
@@ -2508,7 +2508,7 @@ export type AnyWireMessage =
  *
  *  The dashboard union declared `{ key: string }` while every sender and both agents used
  *  `{ code, modifiers }`; the mismatch survived because `send()` took `object`. The authority is
- *  the consumer: `IOSAgent.ts` reads `{ code: string; modifiers?: number }` and passes the number
+ *  the consumer: ios-agent's `SessionInput.ts` reads `{ code: string; modifiers?: number }` and passes the number
  *  straight to `touchHelper.sendKey(usage, modifiers ?? 0)`, where it is the HID modifier bitmap
  *  documented in packages/ios-agent/AGENTS.md (touch-helper type 9). */
 export interface InputKey {

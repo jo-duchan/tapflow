@@ -39,11 +39,11 @@ H.264 was added to iOS to cut bandwidth (especially on LAN). The migration shows
 
 So `TAPFLOW_IOS_CODEC=jpeg` is **not** a pre-H.264 vestige — before H.264, JPEG was the only path and needed no toggle. The knob was born with H.264. Its *original* purpose (gating opt-in to the new encoder) is obsolete now that H.264 is the default; today it survives as a force-JPEG debug escape hatch.
 
-Current semantics (`packages/ios-agent/src/IOSAgent.ts`):
+Current semantics (`packages/ios-agent/src/SessionStream.ts`):
 
 ```ts
 const envAllowsH264 = process.env.TAPFLOW_IOS_CODEC !== 'jpeg'   // default H.264; =jpeg forces JPEG
-const useH264 = this.intervalMs === undefined && envAllowsH264 && state.acceptH264
+const useH264 = intervalMs === undefined && envAllowsH264 && this.acceptH264
 ```
 
 ## 3. Why JPEG survived on iOS — it's the legacy-browser floor
@@ -87,5 +87,5 @@ Both are net-negative. The JPEG fallback is a near-zero-cost asset iOS already o
 - `packages/dashboard/hooks/useDecoderStream.ts` — `onJpegFrame` ("iOS-only"), `onUnsupported`
 - `packages/dashboard/hooks/useIOSScreen.ts` — JPEG render path (`createImageBitmap`)
 - `packages/dashboard/hooks/useAndroidScreen.ts` — no JPEG handler; `components/device/shared/SimulatorInfoCard.tsx` — unsupported notice
-- `packages/ios-agent/src/IOSAgent.ts` — `envAllowsH264` / `useH264` / `acceptH264`
+- `packages/ios-agent/src/SessionStream.ts` — `envAllowsH264` / `useH264` / `acceptH264`
 - `packages/ios-agent/AGENTS.md` — `TAPFLOW_IOS_CODEC` env documentation
