@@ -145,7 +145,7 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
   after every turn. `fromFrame` turns by `skin − rotation` and `toDevicePx` by `rotation`, so the two compose
   to the skin and the lag of `rotation` cancels on the channel path too.
 - **No `wm user-rotation lock` on this path** — not on Rotate, not on a foldable's boot, not carried across
-  a fold (`finishPosture`). The lock is what kept apps from following the body. Earlier versions wrote one
+  a fold (`DevicePostures`). The lock is what kept apps from following the body. Earlier versions wrote one
   and a lock tapflow wrote cannot be told from one a person chose, so `DeviceRotation` frees it **once per AVD**
   (`RotationLockMemory`, a marker beside the AVD; never the real AVD directories under vitest). The toggle on an
   emulator streaming without gRPC still writes a lock, so writing one **forgets** the AVD (`DeviceRotation.lockWritten`) and the

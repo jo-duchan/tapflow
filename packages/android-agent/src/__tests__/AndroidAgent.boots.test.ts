@@ -27,6 +27,7 @@ import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { DeviceRotation, RotatedDevice } from '../DeviceRotation'
 import type { SessionBackend } from '../SessionBackend'
+import type { SettledDisplay } from '../SettledDisplay'
 import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
 
@@ -64,15 +65,16 @@ function setup(at?: Step) {
   const stubs = {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
     resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
-    sendPostures: vi.fn(async () => {}),
     deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() },
   }
   Object.assign(internals, stubs)
+  const postures = (internals as unknown as { postures: Record<string, unknown> }).postures
+  postures['report'] = vi.fn(async () => {})
   internals.initDeviceStates!(...[[SESSION]] as never[])
   const state = internals.deviceStates.get('s1')!
   const sendChrome = vi.spyOn(state.screen, 'sendChrome').mockImplementation(() => {})
   const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
-  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
+  return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
 type Setup = ReturnType<typeof setup>
@@ -234,9 +236,9 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   it.each([[true], [false]])('a posture change is finished for the session only when its device is up (%s)', async (up) => {
     const s = setup()
     setUp(s, up)
-    s.internals.beginPosture = async () => ({ serial: 'emulator-5554', before: null })
+    s.postures['beginPosture'] = async () => ({ serial: 'emulator-5554', before: null })
     const finish = vi.fn(async (..._args: unknown[]) => {})
-    s.internals.finishPosture = finish
+    s.postures['carryRotation'] = finish
     await s.agent.setPosture(SESSION.deviceId, '1')
     expect(finish.mock.calls[0]![0]).toBe(up ? s.state : null)
   })
@@ -254,8 +256,8 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   const reads: Array<[string, (s: Setup) => unknown]> = [
     ['a fold', (s) => {
       serve(s.state.backend, { scrcpySession: {} })
-      Object.assign(s.internals, { settled: { read: async () => ({ rotation: 0 }) } })
-      return call(s, 'finishPosture', s.state, 'emulator-5554', 90)
+      vi.spyOn((s.internals as unknown as { settled: SettledDisplay }).settled, 'read').mockResolvedValue({ rotation: 0 } as never)
+      return (s.postures as { carryRotation(...args: unknown[]): unknown }).carryRotation(s.state, 'emulator-5554', 90)
     }],
     ['the screen watch', (s) => { s.state.screen.watch('emulator-5554', 'PORTRAIT', () => true); return vi.advanceTimersByTimeAsync(2500) }],
     ['a frame of another size', async (s) => {
