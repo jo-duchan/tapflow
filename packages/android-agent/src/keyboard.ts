@@ -4,7 +4,7 @@ import type { FocusedRead } from './AdbWrapper.js'
 type Rect = NonNullable<KeyboardState['rect']>
 type Turn = 0 | 90 | 180 | 270
 
-// `AndroidAgent.toNaturalPoint`'s turn, here so this file does not import the agent that imports it.
+// `toNaturalPoint`'s turn (`SessionScreen.ts`), here so this file knows nothing of sessions.
 function turnPoint(turn: Turn, x: number, y: number): { x: number; y: number } {
   switch (turn) {
     case 0: return { x, y }
@@ -21,7 +21,7 @@ export function normalizeRect(r: Rect, screen: { width: number; height: number }
 
 /**
  * A screen rect in the frame's space: where the dashboard's body mode measures a touch (`space: 'frame'`). The inverse
- * of `AndroidAgent.fromFrame`, which turns a frame point onto the screen by `turn`; so the same skin and rotation have
+ * of `SessionScreen.fromFrame`, which turns a frame point onto the screen by `turn`; so the same skin and rotation have
  * to be passed in.
  */
 export function toFrameRect(r: Rect, turn: Turn): Rect {

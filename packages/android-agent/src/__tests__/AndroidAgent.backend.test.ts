@@ -58,12 +58,13 @@ vi.mock('../emulator/discovery', async (original) => ({ ...await original<typeof
 
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
+import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
 
 const HANDLES = ['touchHelper', 'scrcpySession', 'emulatorVideo', 'grpcClient'] as const
 type Handle = (typeof HANDLES)[number]
 type Source = { source: { stream: ReadableStream; end(): void; send(payload: Buffer): void }; onSizeChange(w: number, h: number, skin: string): void }
-type State = Record<string, unknown> & { backend: Record<Handle, unknown> }
+type State = Record<string, unknown> & { backend: Record<Handle, unknown>; screen: TestScreen }
 type Internals = Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown }
 
 const SERIAL = 'emulator-5554'
@@ -82,16 +83,17 @@ function setup(serial: string | undefined = SERIAL) {
   const internals = agent as unknown as Internals
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   const stubs = {
-    enqueueRotation: vi.fn(async () => {}), normaliseOnBoot: vi.fn(async () => {}), reconcileScreen: vi.fn(async () => false), reconcileSerial: vi.fn(async () => false),
-    watchScreen: vi.fn(), audioEnabled: () => false, sendChrome: vi.fn(),
+    enqueueRotation: vi.fn(async () => {}), normaliseOnBoot: vi.fn(async () => {}), audioEnabled: () => false,
   }
   Object.assign(internals, stubs)
+  const screen = { reconcileScreen: vi.fn(async () => false), reconcileSerial: vi.fn(async () => false), watch: vi.fn(), sendChrome: vi.fn() }
   internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!
+  Object.assign(state.screen, screen)
   const streamWs = { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn(), bufferedAmount: 0 }
   const owner = { owns: true }
   const start = (restart = false) => internals.startVideoStream!(state, streamWs, () => owner.owns, { restart }) as Promise<void>
-  return { agent, internals, state, stubs, streamWs, owner, start, device, sent }
+  return { agent, internals, state, stubs, screen, streamWs, owner, start, device, sent }
 }
 type Setup = ReturnType<typeof setup>
 
@@ -135,7 +137,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     await video.reached()
     expect(log).toEqual(['helper1.start', 'grpc1.size', 'video1.start'])
     expect(s.state.backend).toMatchObject({ touchHelper: made('helper1'), emulatorVideo: made('video1'), grpcClient: made('grpc1') })
-    expect(s.state.touchRange).toEqual({ width: 1080, height: 2400 })
+    expect(s.state.screen.touchRange).toEqual({ width: 1080, height: 2400 })
     video.open()
     await started
     expect(serving(s)).toEqual(['touchHelper', 'emulatorVideo', 'grpcClient'])
@@ -263,7 +265,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     made('scrcpy1').source.send(SPS_320x240)
     await settle()
     expect(log).toEqual(replaced ? [] : ['scrcpy1.size 320 240'])
-    expect(s.state.videoWidth).toBe(replaced ? 1080 : 320)
+    expect(s.state.screen.videoWidth).toBe(replaced ? 1080 : 320)
   })
 
   it.each([false, true])('a frame of another size is read only from the video that serves (replaced: %s)', async (replaced) => {
@@ -272,8 +274,8 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     await s.start()
     if (replaced) serve(s.state.backend, { emulatorVideo: {} })
     made('video1').onSizeChange(10, 20, 'PORTRAIT')
-    expect(s.stubs.reconcileSerial).toHaveBeenCalledTimes(replaced ? 0 : 1)
-    expect(s.state.latestFrame).toEqual(replaced ? null : { w: 10, h: 20, skin: 'PORTRAIT' })
+    expect(s.screen.reconcileSerial).toHaveBeenCalledTimes(replaced ? 0 : 1)
+    expect(s.state.screen.latestFrame).toEqual(replaced ? null : { w: 10, h: 20, skin: 'PORTRAIT' })
   })
 
   it('a keyframe is asked of whichever encoder serves', async () => {
@@ -289,7 +291,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     const s = setup()
     const channel = (name: string) => ({ isReady: () => true, touchDown: () => { log.push(name) } })
     serve(s.state.backend, { grpcClient: channel('grpc'), scrcpySession: { control: channel('scrcpy') } })
-    Object.assign(s.state, { videoWidth: 1080, videoHeight: 2400 })
+    Object.assign(s.state.screen, { videoWidth: 1080, videoHeight: 2400 })
     s.internals.handleRelayMessage!({ type: 'input:touch:start', sessionId: 's1', payload: { x: 0.5, y: 0.5 } })
     await settle()
     expect(log).toEqual(['grpc'])

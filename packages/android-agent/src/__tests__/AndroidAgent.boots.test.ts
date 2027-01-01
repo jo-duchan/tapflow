@@ -26,10 +26,11 @@ import type { SessionBoots } from '../SessionBoots'
 import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { SessionBackend } from '../SessionBackend'
+import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
 
 type Session = { deviceId: string; sessionId: string }
-type State = Record<string, unknown> & { boots: SessionBoots }
+type State = Record<string, unknown> & { boots: SessionBoots; screen: TestScreen }
 type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown }
 
 const SESSION: Session = { deviceId: 'avd:Pixel', sessionId: 's1' }
@@ -63,13 +64,14 @@ function setup(at?: Step) {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
     resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     sendPostures: vi.fn(async () => {}),
-    deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() }, sendChrome: vi.fn(),
+    deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() },
   }
   Object.assign(internals, stubs)
   internals.initDeviceStates!(...[[SESSION]] as never[])
   const state = internals.deviceStates.get('s1')!
+  const sendChrome = vi.spyOn(state.screen, 'sendChrome').mockImplementation(() => {})
   const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
-  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, clearAtBoot, streamWs, trace, sent, hold, boot,
+  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
 type Setup = ReturnType<typeof setup>
@@ -251,17 +253,17 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   const reads: Array<[string, (s: Setup) => unknown]> = [
     ['a fold', (s) => {
       serve(s.state.backend, { scrcpySession: {} })
-      s.internals.stableDisplayMetrics = async () => ({ rotation: 0 })
+      Object.assign(s.internals, { settled: { read: async () => ({ rotation: 0 }) } })
       return call(s, 'finishPosture', s.state, 'emulator-5554', 90)
     }],
-    ['the screen watch', (s) => { call(s, 'watchScreen', s.state, 'emulator-5554', 'PORTRAIT'); return vi.advanceTimersByTimeAsync(2500) }],
+    ['the screen watch', (s) => { s.state.screen.watch('emulator-5554', 'PORTRAIT', () => true); return vi.advanceTimersByTimeAsync(2500) }],
     ['a frame of another size', async (s) => {
       void call(s, 'startGrpcVideoStreamOwned', s.state, s.streamWs, 'emulator-5554', () => true, { restart: true }, {})
       await vi.waitFor(() => expect((s.state.backend as SessionBackend).emulatorVideo).not.toBeNull())
       video.sizeChange!(1, 2, 'PORTRAIT')
     }],
     ['a run standing the body up', (s) => call(s, 'standUpHeld', s.state, 'emulator-5554', () => false)],
-    ['a rotation', (s) => { s.state.body = 0; return call(s, 'handleRelayMessage', { type: 'input:rotate', sessionId: 's1', payload: { orientation: 'landscape' } }) }],
+    ['a rotation', (s) => { s.state.screen.body = 0; return call(s, 'handleRelayMessage', { type: 'input:rotate', sessionId: 's1', payload: { orientation: 'landscape' } }) }],
   ]
   it.each(reads.flatMap(([what, read]) => [true, false].map((up) => ({ what, read, up }))))('a screen that changed with $what is described only when the device is up ($up)', async ({ read, up }) => {
     vi.useFakeTimers()
@@ -269,11 +271,12 @@ describe('AndroidAgent: what asks whether the device is up', () => {
     setUp(s, up)
     serve(s.state.backend, { grpcClient: { close: () => {} } })
     const reconcile = vi.fn(async () => true)
-    Object.assign(s.internals, { reconcileSerial: reconcile, turnBodyTo: async () => 0 })
+    Object.assign(s.internals, { turnBodyTo: async () => 0 })
+    Object.assign(s.state.screen, { reconcileSerial: reconcile })
     await read(s)
     await vi.advanceTimersByTimeAsync(10)
     expect(reconcile).toHaveBeenCalled()
-    expect(s.stubs.sendChrome).toHaveBeenCalledTimes(up ? 1 : 0)
-    if (s.state.screenWatch) clearInterval(s.state.screenWatch as NodeJS.Timeout)
+    expect(s.sendChrome).toHaveBeenCalledTimes(up ? 1 : 0)
+    s.state.screen.stopWatching()
   })
 })

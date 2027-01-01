@@ -67,7 +67,7 @@ export class SessionBackend {
   get grpcClient(): EmulatorGrpcClient | null { return this.now.grpcClient }
 
   /** The active low-latency pointer backend (gRPC preferred), or null when only the adb helper is available. The
-   *  two take different pixels: scrcpy the frame's own, gRPC those of the emulator's display (`toDevicePx` in the agent). */
+   *  two take different pixels: scrcpy the frame's own, gRPC those of the emulator's display (`SessionScreen.toDevicePx`). */
   get pointer(): PointerControl | null {
     return this.now.grpcClient ?? this.now.scrcpySession?.control ?? null
   }

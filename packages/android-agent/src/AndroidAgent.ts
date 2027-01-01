@@ -1,14 +1,14 @@
 import os from 'os'
 import { WebSocket } from 'ws'
 import type {
-  AndroidButton, Device, DeviceAgent,
+  Device, DeviceAgent,
   NetworkControlCapability, NetworkStatePayload, UIElement,
 } from '@tapflowio/agent-core'
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
-  InputPinchStart, InputTouchStart, PointSpace,
+  InputPinchStart, InputTouchStart,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import fs from 'fs'
@@ -53,6 +53,8 @@ import { toJpeg } from './screenshotJpeg.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
+import { SessionScreen } from './SessionScreen.js'
+import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
@@ -67,8 +69,6 @@ import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
 import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
-import type { SkinRotation } from './emulator/EmulatorGrpcClient.js'
-import type { DisplayMetrics } from './displayMetrics.js'
 import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
@@ -99,68 +99,9 @@ const AGENT_CAPABILITIES: AgentCapability[] = [
 // scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
 // e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
 // actual video dimensions and keep ScrcpyControl.screenSize in sync without guessing.
-/**
- * A normalised point on the **displayed** screen, mapped to the display's **natural** space.
- *
- * The emulator's gRPC `sendTouch` takes pixels in the natural orientation — measured, not assumed:
- * sending x=2100 to a Pixel 9 Pro Fold produced `ABS_MT_POSITION_X = 33145` against a 32767 axis
- * maximum, and `2100 × 32767 / 33145 = 2076`, the natural width, while the live display was 2152
- * wide. The viewer normalises against what Android is drawing. Without this map the axes are
- * swapped, which is a tap landing 90° from the finger.
- *
- * **Keyed on Android's display rotation, not the emulator's frame rotation.** The gRPC frame
- * carries a rotation field and it is the device's physical orientation: folded, it still reports
- * `REVERSE_LANDSCAPE` while Android has rotated the screen back to 0. Keying on it was right
- * unfolded and wrong folded.
- *
- * Rotation 0 is the identity, which is why an ordinary phone never needed this.
- */
-/**
- * The emulator's per-frame rotation, in degrees clockwise.
- *
- * This is the **skin's** orientation — the proto says it is "derived from the sensor state of the
- * emulator" — and the capture follows it rather than the display. Measured on a Pixel 9 Pro Fold:
- * natural 2076x2152 arrived as 2152x2076 unfolded and natural 1080x2424 arrived as 2424x1080
- * folded, the same turn in both postures, while Android's own rotation went from 270 to 0.
- *
- * **Read per frame, not assumed.** A first version hard-coded 270 from this AVD, which is a value
- * that AVD's startup orientation produced — a device created in portrait would have made it wrong,
- * silently, on a machine nobody was testing on.
- */
-/** How often a live session re-reads the display while it is being watched.
- *
- *  **The screen is polled because no single reading can be trusted to be final.** Android rotates a
- *  few hundred milliseconds after the panel changes, and nothing in `dumpsys` marks the gap: sampled
- *  150ms into an unfold, `init`, `cur`, `app` and `mRotation` are all consistent with each other and
- *  all describe the posture being left. So "has it settled?" is not a question the device answers —
- *  it is only answerable in hindsight, by the value changing.
- *
- *  Polling turns that from a race into a delay. A reading taken too early is corrected on the next
- *  pass instead of persisting, which is what made the error look like it accumulated: every other
- *  fold landed inside the gap and stayed wrong until the one after it happened to land outside.
- *
- *  It also covers the case folding merely exposed. `mRotation` changes without any fold — the
- *  toolbar's rotate button, an app asking for a different orientation — and nothing here was
- *  watching for that either. */
-const SCREEN_WATCH_INTERVAL_MS = 2_000
 /** How long a keyboard read waits for the device's home package (`onHome`): the first read's PackageManager query, ~50 ms. */
 const HOME_WAIT_MS = 300
 
-/** How `stableDisplayMetrics` decides the display has settled.
- *
- *  **Two equal readings was not enough, and the reason is worth keeping.** The rotation lags the
- *  panel by ~300ms on this machine; with a 250ms gap, the first two samples both land inside that
- *  window, agree with each other, and describe the posture the device is leaving. Measured across
- *  seven folds: six correct and one — an unfold — reading `rot 0` where it should have read 270,
- *  which is a visible quarter turn.
- *
- *  So the run has to be longer than the lag: three readings 300ms apart span 600ms, past the point
- *  where both values had caught up in every sample taken. The ceiling is generous because the cost
- *  of waiting is a spinner the viewer is already showing, while the cost of being early is a
- *  picture rotated the wrong way. */
-const METRICS_STABLE_RUN = 3
-const METRICS_SAMPLES = 12
-const METRICS_SAMPLE_GAP_MS = 300
 // A posture is committed by the guest a moment after the emulator console takes it. Polled
 // because there is no push, and cheaply: `cmd device_state state` measures 20ms, so the wait is
 // the guest's own latency rather than a sampling schedule. The stop is long because a device that
@@ -179,22 +120,6 @@ const KEYGUARD_DISMISS_MS = 1_000
 // is tens of ms. The stop is for an emulator that took the command and did not turn.
 const BODY_TURN_POLL_MS = 50
 const BODY_TURN_SETTLE_MS = 2_000
-
-const SKIN_DEGREES: Record<SkinRotation, 0 | 90 | 180 | 270> = {
-  PORTRAIT: 0,
-  LANDSCAPE: 90,
-  REVERSE_PORTRAIT: 180,
-  REVERSE_LANDSCAPE: 270,
-}
-
-export function toNaturalPoint(rotation: 0 | 90 | 180 | 270, x: number, y: number): { x: number; y: number } {
-  switch (rotation) {
-    case 0: return { x, y }
-    case 90: return { x: 1 - y, y: x }
-    case 180: return { x: 1 - x, y: 1 - y }
-    case 270: return { x: y, y: 1 - x }
-  }
-}
 
 export function parseSpsFromNal(nal: Buffer): { width: number; height: number } | null {
   // Locate NAL header byte after Annex B start code
@@ -270,15 +195,6 @@ export function parseSpsFromNal(nal: Buffer): { width: number; height: number } 
   } catch { return null }
 }
 
-const ANDROID_BUTTONS: AndroidButton[] = [
-  { name: 'home',        accessibilityTitle: 'Home',        keyCode: 3 },
-  { name: 'back',        accessibilityTitle: 'Back',        keyCode: 4 },
-  { name: 'recent_apps', accessibilityTitle: 'Recent Apps', keyCode: 187 },
-  { name: 'volume_up',   accessibilityTitle: 'Volume Up',   keyCode: 24 },
-  { name: 'volume_down', accessibilityTitle: 'Volume Down', keyCode: 25 },
-  { name: 'power',       accessibilityTitle: 'Power',       keyCode: 26 },
-]
-
 interface DeviceState {
   sessionId: string
   /** The app output it sends: a launched app's, and the watched one's. */
@@ -288,54 +204,20 @@ interface DeviceState {
   deviceId: string
   /** What serves the session's video and input now. */
   backend: SessionBackend
+  /** Its device's screen: sizes, how it is turned, and what the viewer is told of it. */
+  screen: SessionScreen
   /** Its device's network, as last observed. */
   network: ObservedNetwork
   streamWs: WebSocket | null
   emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
   audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
   grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
-  /** The panel's baked rounded-corner radius in **device pixels** (0 = square).
-   *
-   *  Held in pixels and divided by the *shown* width only when `session:chrome` goes out, because
-   *  that is the number the viewer scales it against and it swaps when the display rotates. Held
-   *  as a fraction it was silently a fraction of the natural width, which is right in portrait and
-   *  2.24x too round in landscape on a folded Pixel 9 Pro Fold. */
-  cornerRadiusPx: number
   secureContext: boolean // viewer context → downscale tier (native / 1280 / 1000)
   external: boolean
-  displayWidth: number
-  displayHeight: number
-  /** Quarter turns from the panel's natural orientation to what Android is drawing, or null on the
-   *  scrcpy backend (which captures natural, so input needs no map). */
-  rotation: 0 | 90 | 180 | 270 | null
-  /** Quarter turns clockwise the viewer must apply to the video to match the screen. See
-   *  `AndroidChrome.streamRotation`. */
-  streamRotation: 0 | 90 | 180 | 270
-  /** The skin orientation the last frame reported, so a reconcile triggered by something other
-   *  than a frame — a rotation, the watcher — can still compute the correction. */
-  skin: SkinRotation | null
-  /** How far the emulator's body is turned clockwise, from the console accelerometer — read at boot and after a
-   *  turn, so a chrome sent before the first frame (which carries the skin) already says where the body is. */
-  body: 0 | 90 | 180 | 270 | null
-  /** The newest frame's size and skin, recorded the moment it arrives — not when a reconcile commits it. A reconcile
-   *  reads this when it starts, whoever asked for it: see `startReconcile`. */
-  latestFrame: { w: number; h: number; skin: SkinRotation | null } | null
-  /** The size the **emulator** has display 0 configured at, which is what it divides injected
-   *  touch pixels by — see `EmulatorGrpcClient.getDisplaySize`. Not the panel the guest is drawing
-   *  on: on a foldable those differ, and this is the one input is measured in. Read once per
-   *  stream; null means the read failed and the panel size is used instead. */
-  touchRange: { width: number; height: number } | null
   /** A posture change is in flight. The device can only be in one posture, and the carry that
    *  follows reads a rotation from before the change — so a second request overlapping the first
    *  restores an orientation the device has already left. */
   posturing: boolean
-  /** Polls the display while the session is live. See `SCREEN_WATCH_INTERVAL_MS`. */
-  screenWatch: ReturnType<typeof setInterval> | null
-  /** A reconcile is in flight; the fold's own and the watcher's must not overlap. */
-  reconciling: boolean
-  videoWidth: number   // actual scrcpy video frame dimensions — used for touch coordinates
-  videoHeight: number
-  landscape: boolean   // rotation intent toggle — only to request device rotation on input:rotate
   lastTouchPx: { x: number; y: number }
   /** The gesture in progress and the backend that opened it (#487). See `gestureOwner`. */
   gesture: { kind: 'touch' | 'pinch' } & GestureBackend | null
@@ -470,6 +352,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly networkRequests: NetworkRequests
   private readonly clipboard: DeviceClipboard
   private readonly typer: TextTyper
+  private readonly settled: SettledDisplay
   private readonly keys: KeyPresses
   private readonly gboard: GboardLanguage
   private readonly reconnectDelays: number[]
@@ -507,6 +390,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
     this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
+    this.settled = new SettledDisplay(this.adb)
     this.keys = new KeyPresses(this.adb)
     this.gboard = new GboardLanguage({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.typer = new TextTyper({ adb: this.adb, send: (m) => this.sendMsg(m) })
@@ -690,6 +574,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   ): void {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
       const boots = new SessionBoots()
+      const backend = new SessionBackend()
       const state: DeviceState = {
         sessionId,
         deviceId,
@@ -697,29 +582,18 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         appLogs: new SessionAppLogs({
           sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
         }, this.appLogsDeps),
-        backend: new SessionBackend(),
+        backend,
+        screen: new SessionScreen({
+          sessionId, adb: this.adb, settled: this.settled, backend, booted: () => boots.booted, send: (m) => this.sendMsg(m),
+        }),
         network: {},
         streamWs: null,
         emulatorAudio: null,
         audioMuteQemuPid: null,
         grpcPort: null,
-        cornerRadiusPx: 0,
         secureContext: false,
         external: false,
-        rotation: null,
-        streamRotation: 0,
-        skin: null,
-        body: null,
-        latestFrame: null,
-        touchRange: null,
         posturing: false,
-        screenWatch: null,
-        reconciling: false,
-        displayWidth: 0,
-        displayHeight: 0,
-        videoWidth: 0,
-        videoHeight: 0,
-        landscape: false,
         lastTouchPx: { x: 0, y: 0 },
         gesture: null,
         restarting: false,
@@ -825,15 +699,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private cleanupDeviceState(state: DeviceState): void {
     state.appLogs.stop()
     this.observation.stop(state.deviceId)
-    if (state.screenWatch) clearInterval(state.screenWatch)
-    state.screenWatch = null
+    state.screen.stopWatching()
     const serial = this.adb.getSerial(state.deviceId)
     state.backend.stopScrcpy(serial)
     state.backend.stopVideo()
     state.emulatorAudio?.cancel()
     state.emulatorAudio = null
     this.stopHostMute(state)
-    this.clearGrpcState(state)
+    state.screen.forgetGrpc()
+    state.backend.closeGrpc()
     state.backend.stopHelper()
     state.boots.booted = false
     state.streamWs?.close()
@@ -844,84 +718,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     state.restarting = false
   }
 
-  /**
-   * Drop everything only the gRPC backend writes, alongside the client itself.
-   *
-   * **Three paths tear a stream down and any of them can come back on scrcpy** — session
-   * cleanup, the auto-restart, and the fallback taken when an emulator's gRPC endpoint cannot be
-   * reached (booted externally, moved port). A stream that switches backend while these survive
-   * inherits the emulator's coordinate map: a non-null `rotation` double-maps every tap against
-   * frames that are already natural, a stale `skin` computes a correction for a capture that does
-   * not turn, and `touchRange` divides by a grid scrcpy never injects into. One helper rather than
-   * three copies, because the first version fixed the path that was easiest to see.
-   */
-  private clearGrpcState(state: DeviceState): void {
-    // **The watcher is part of this too.** It is started only by the gRPC stream and it writes
-    // the very fields below, so leaving it running while they are cleared lets its next tick put
-    // them straight back — and a restart that lands on scrcpy never starts a new one, so the old
-    // interval keeps a dead stream's `skin` alive for the rest of the session.
-    if (state.screenWatch) clearInterval(state.screenWatch)
-    state.screenWatch = null
-    this.reconcileRunning.delete(state.deviceId)
-    this.reconcileQueued.delete(state.deviceId)
-    this.reconcileToken.delete(state.deviceId)
-    state.backend.closeGrpc()
-    state.cornerRadiusPx = 0
-    state.rotation = null
-    state.streamRotation = 0
-    state.skin = null
-    state.latestFrame = null
-    state.touchRange = null
-  }
-
-  /** Send `session:chrome` for this device's current screen.
-   *
-   *  Called at boot and again whenever the screen changes under the session — a foldable swaps which
-   *  physical display is on, so the size it carries is not settled once per boot the way it was when
-   *  this payload only ever described a phone. The relay re-caches it (`setChromeData`) and the
-   *  viewer replaces its copy, so re-sending is the whole update path. */
-  /** A point the dashboard measured on the frame (`space: 'frame'`), as the screen Android draws — the space
-   *  everything below takes. **Turned by the newest frame's skin, not by the chrome's correction**, which lags a
-   *  turn by 0.6–3.6 s; a touch turned by that was a quarter off until it caught up, so the dashboard had to drop
-   *  every touch in between. With `toDevicePx`'s own turn by `rotation` the two compose to the skin alone, so on
-   *  the channel the rotation's lag cancels too. No skin known means the frame is the screen, as the chrome says. */
-  private fromFrame(state: DeviceState, x: number, y: number, space: PointSpace | undefined): { x: number; y: number } {
-    if (space !== 'frame') return { x, y }
-    const skin = state.latestFrame?.skin ?? null
-    const skinDegrees = skin === null ? null : SKIN_DEGREES[skin] ?? null
-    if (skinDegrees === null) return { x, y }
-    const turn = ((((skinDegrees - (state.rotation ?? 0)) % 360) + 360) % 360) as 0 | 90 | 180 | 270
-    return toNaturalPoint(turn, x, y)
-  }
-
-  /** A normalised viewer point in device pixels, applying the display rotation when one is known.
-   *
-   *  Only the gRPC backend sets `state.rotation`. scrcpy captures with `capture_orientation=@0`, so
-   *  its frames are already in the natural orientation and a rotation here would double-apply. */
-  private toDevicePx(state: DeviceState, x: number, y: number): { px: number; py: number } {
-    const p = state.rotation ? toNaturalPoint(state.rotation, x, y) : { x, y }
-    // **The emulator's display, not the guest's panel.** The emulator converts these pixels into
-    // its touch device's range, so the divisor has to be the size *it* holds — see
-    // `EmulatorGrpcClient.getDisplaySize`. They agree unfolded, which is why this was invisible
-    // until a foldable folded. scrcpy is excluded: its control channel takes the frame's own
-    // pixels, so the panel size is already right there.
-    const grid = state.backend.grpcClient ? state.touchRange : null
-    const px = Math.round(p.x * (grid?.width ?? state.videoWidth))
-    const py = Math.round(p.y * (grid?.height ?? state.videoHeight))
-    // `TAPFLOW_TOUCH_DEBUG=1` prints the whole transform for one tap. Off by default because it is
-    // a line per touch, and worth having at all because every stage of this chain is invisible: a
-    // tap that lands in the wrong place says nothing about *which* stage moved it, and the case
-    // that fails is always a rotated one, where the viewer's space and the panel's disagree.
-    if (process.env.TAPFLOW_TOUCH_DEBUG === '1') {
-      logger.info(`touch → viewer ${x.toFixed(4)},${y.toFixed(4)}`
-        + ` · shown ${state.displayWidth}×${state.displayHeight} rot ${state.rotation ?? 0}`
-        + ` · natural ${p.x.toFixed(4)},${p.y.toFixed(4)}`
-        + ` of ${grid ? `${grid.width}×${grid.height} (emulator display)` : `${state.videoWidth}×${state.videoHeight}`}`
-        + ` · px ${px},${py}`)
-    }
-    return { px, py }
-  }
-
   // ── PosturableAgent ────────────────────────────────────────────────────────
   // Android exposes postures through `cmd device_state`. Ordering and labelling live in
   // `postures.ts`; this half is only the adb round trip.
@@ -930,9 +726,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    *  state, and an uncached read put three adb round trips into every fold — enough for the control
    *  to feel like it had not registered the press. */
   private readonly postureCache = new Map<string, DevicePosture[]>()
-
-  /** Injectable so the suite does not pay the real settling delay on every boot test. */
-  private readonly metricsGapMs: number = Number(process.env.TAPFLOW_METRICS_GAP_MS) || METRICS_SAMPLE_GAP_MS
 
   async listPostures(deviceId: string): Promise<DevicePosture[]> {
     const cached = this.postureCache.get(deviceId)
@@ -1093,7 +886,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // following it. A real device has no body and keeps the carry.
     if (before === null) return
     if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
-    const after = await this.stableDisplayMetrics(serial)
+    const after = await this.settled.read(serial)
     if (!after || after.rotation === before) return
     // Asked again after the settling read: a boot can replace scrcpy with gRPC in that second, after its
     // `prepareBody` has freed the lock this would write back.
@@ -1106,15 +899,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // **And say so, for the same reason `input:rotate` does.** A rotation changes the correction
     // the viewer applies but not the frame's dimensions — the capture is the skin, which does not
     // move — so nothing in the stream reveals it, and an idle screen sends no frame either. It
-    // also leaves `state.rotation` stale, which is what `toDevicePx` maps every tap through. The
+    // also leaves the screen's `rotation` stale, which is what `toDevicePx` maps every tap through. The
     // report had already gone out by now, so without this the picture is shown a quarter turn out
     // until the watcher's next tick, and taps land there too.
-    if (!state?.backend.grpcClient) return
-    // Owned by this stream: a boot replacing it mid-settle must not get this pass's geometry.
-    const client = state.backend.grpcClient
-    const changed = await this.reconcileSerial(
-      state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.backend.grpcClient === client)
-    if (changed && state.boots.booted) this.sendChrome(state)
+    await state?.screen.refresh(serial)
   }
 
   /** Tell the viewer which postures exist and which one the device is in. Sent at boot and after a
@@ -1129,86 +917,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       sessionId: state.sessionId,
       payload: { postures, currentId: current?.id ?? null },
     })
-  }
-
-  private sendChrome(state: DeviceState): void {
-    this.sendMsg({
-      type: 'session:chrome',
-      sessionId: state.sessionId,
-      payload: {
-        buttons: ANDROID_BUTTONS,
-        streamType: 'h264',
-        screenWidth: state.displayWidth,
-        screenHeight: state.displayHeight,
-        // A fraction of the width the viewer is about to lay out, computed here rather than
-        // stored, so a rotation re-sends the right one without anything having to remember to.
-        cornerRadius: state.displayWidth > 0 ? state.cornerRadiusPx / state.displayWidth : 0,
-        streamRotation: state.streamRotation,
-        // Body mode is the gRPC backend: its frames arrive as the body is held. Never on scrcpy, whose frames are
-        // the natural panel and whose viewer toggles.
-        ...(state.backend.grpcClient ? { bodyRotation: this.bodyRotationOf(state) } : {}),
-      },
-    })
-  }
-
-  /** The body's clockwise turn: whichever came last of a console reading (boot, a turn) and a frame's skin
-   *  inverted (REVERSE_LANDSCAPE is a quarter clockwise — measured; `reconcileScreen` writes it). Upright when
-   *  neither has answered — the body is never sent as "not known". */
-  private bodyRotationOf(state: DeviceState): 0 | 90 | 180 | 270 {
-    return state.body ?? 0
-  }
-
-  /**
-   * `getDisplayMetrics`, sampled until two consecutive reads agree.
-   *
-   * **A fold changes the panel before Android rotates onto it.** Measured on a Pixel 9 Pro Fold:
-   * 300ms after unfolding, `init` was already the inner panel while `cur` and `mRotation` still
-   * described the cover; by 600ms both had caught up. Reading inside that window returns the new
-   * size with the old rotation, and since the viewer turns the picture by the difference between
-   * the two, the error is a visible quarter turn — and it alternates, because the next fold reads
-   * cleanly and the one after does not.
-   *
-   * Sampling rather than a fixed sleep: the lag is a few hundred milliseconds on this machine and
-   * nothing says it is that everywhere. **A run of equal reads, not a pair** — a pair taken inside
-   * the lag agrees with itself about the posture being left, which is how one unfold in seven came
-   * out a quarter turn wrong. See `METRICS_STABLE_RUN`.
-   */
-  private async stableDisplayMetrics(serial: string): Promise<DisplayMetrics | null> {
-    const same = (a: DisplayMetrics, b: DisplayMetrics) =>
-      a.natural.width === b.natural.width && a.natural.height === b.natural.height
-      && a.current.width === b.current.width && a.current.height === b.current.height
-      && a.rotation === b.rotation
-    let previous: DisplayMetrics | null = null
-    let run = 1
-    // Reported because the cost of this loop is **entirely** the waiting: `dumpsys window
-    // displays` measures 20ms on a Pixel 9 Pro Fold, so a settle that takes seconds took them in
-    // `metricsGapMs`, once per sample the reading refused to repeat. A fold that feels slow and
-    // one that feels instant differ only in this number, and nothing else says what it was.
-    const started = Date.now()
-    const report = (n: number, why: string) =>
-      logger.info(`display settled after ${n} sample${n === 1 ? '' : 's'} in ${Date.now() - started}ms (${why})`)
-    for (let attempt = 0; attempt < METRICS_SAMPLES; attempt++) {
-      const next = await this.adb.getDisplayMetrics(serial).catch(() => null)
-      const repeated = next !== null && previous !== null && same(previous, next)
-      // Which field moved, when one did. A panel that keeps changing shape and a panel whose
-      // rotation keeps being re-decided are different problems with the same symptom.
-      if (previous && next && !repeated) {
-        const moved = [
-          previous.natural.width !== next.natural.width || previous.natural.height !== next.natural.height ? 'panel' : null,
-          previous.current.width !== next.current.width || previous.current.height !== next.current.height ? 'screen' : null,
-          previous.rotation !== next.rotation ? `rotation ${previous.rotation}→${next.rotation}` : null,
-        ].filter(Boolean).join(', ')
-        logger.info(`display still moving at sample ${attempt + 1}: ${moved}`)
-      }
-      run = repeated ? run + 1 : 1
-      if (next && run >= METRICS_STABLE_RUN) { report(attempt + 1, 'stable'); return next }
-      previous = next
-      await new Promise((resolve) => setTimeout(resolve, this.metricsGapMs))
-    }
-    report(METRICS_SAMPLES, 'gave up, using the last reading')
-    // Ran out of attempts: the last reading is still better than the frame's own dimensions, which
-    // are the emulator's orientation rather than Android's.
-    return previous
   }
 
   /**
@@ -1241,205 +949,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // `setPosture` records why: a lock written while the panels are swapping is overwritten by
       // whatever the incoming panel had. Paid only on the rare boot that inherits a folded device
       // — the settling read is what kept the stream waiting when it ran on every boot.
-      await this.stableDisplayMetrics(serial)
+      await this.settled.read(serial)
     }
     // **No rotation lock any more.** This used to lock a foldable to 0, because a posture change was unreadable
     // from an unknown starting state while the viewer drew Android's display. A gRPC viewer now draws the body,
     // which folding does not move (measured), and Android rotates the display itself; the body was stood up
     // before the stream started (`prepareBody`), and the lock is what kept apps from following it.
-  }
-
-  /** Re-read the display on a timer for as long as the session lives, and tell the viewer when it
-   *  moved. See `SCREEN_WATCH_INTERVAL_MS` for why this is a poll rather than a one-shot read. */
-  private watchScreen(state: DeviceState, serial: string, skin: SkinRotation, owns: () => boolean = () => true): void {
-    if (state.screenWatch) clearInterval(state.screenWatch)
-    // periodic: android-screen-watch
-    state.screenWatch = setInterval(() => {
-      // A reconcile may still be running from a fold; skipping a tick is free, since the next one
-      // is two seconds away and the fold's own reconcile is doing the same work.
-      // A reconcile already running is the answer this tick would have asked for, and
-      // `reconcileSerial` would coalesce onto it anyway; skipping saves the cheap read too.
-      if (state.reconciling) return
-      void (async () => {
-        // **One cheap read first, and settle only if it moved.** `reconcileScreen` samples until
-        // three readings agree, which costs ~700ms of waiting — and this poll paid it every two
-        // seconds for the life of the session, on a device that had not changed. Measured: the
-        // read itself is 20ms, so a steady-state tick is now 3% of what it was, and the sampling
-        // it used to do no longer competes with a fold's own.
-        const quick = await this.adb.getDisplayMetrics(serial).catch(() => null)
-        if (quick
-          && quick.natural.width === state.videoWidth && quick.natural.height === state.videoHeight
-          && quick.current.width === state.displayWidth && quick.current.height === state.displayHeight
-          && quick.rotation === state.rotation) return
-        // It moved, or could not be read. Either way the settling pass is the one that answers,
-        // because a single reading taken mid-fold describes the posture being left.
-        // `owns`: a tick that settles across a boot replacing this stream must not write into it.
-        const changed = await this.reconcileSerial(
-          state, serial, state.videoWidth, state.videoHeight, state.skin ?? skin, owns)
-        if (changed && state.boots.booted) this.sendChrome(state)
-      })()
-        .catch((e: unknown) => logger.debug(`screen watch: ${(e as Error).message}`))
-    }, SCREEN_WATCH_INTERVAL_MS)
-    // Never hold the process open for a poll.
-    state.screenWatch.unref?.()
-  }
-
-  /**
-   * One reconcile per device at a time, with at most one waiting behind it.
-   *
-   * **Four callers read the same display and write the same fields**, and only two of them took
-   * the `reconciling` flag: the watcher and the frame's own `onSizeChange`. `input:rotate` and
-   * the posture carry did not, so a rotate landing during a watcher tick put two settling passes
-   * in flight over one `DeviceState` — and the one that finished last won, which is not the one
-   * that read last. The loser's dimensions, rotation and corner radius were committed, and a
-   * `session:chrome` went out describing them.
-   *
-   * **Coalesced rather than queued, because a reconcile is a question and not a command.** Every
-   * caller asks "what is the display now"; three asked while one runs are one question with one
-   * answer, and running three settling passes back to back would cost seconds reading a value
-   * that did not change between them. So the first request while one is running schedules the
-   * single pass that follows it, and later ones join that same pass — they get a *fresh* read
-   * rather than the running pass's answer, because the change they are asking about may have
-   * landed after it sampled.
-   *
-   * This also retires the dropped-callback problem `skinDirty` existed for: `onSizeChange` no
-   * longer loses a change it arrived too early for — it waits for one.
-   */
-  private reconcileSerial(
-    state: DeviceState, serial: string, w: number, h: number, skin: SkinRotation | null,
-    owns: () => boolean = () => true,
-  ): Promise<boolean> {
-    const key = state.deviceId
-    const running = this.reconcileRunning.get(key)
-    if (!running) return this.startReconcile(state, serial, w, h, skin, key, owns)
-    const queued = this.reconcileQueued.get(key)
-    if (queued) return queued
-    const next = running
-      // The trailing pass runs whatever the running one did, including throw.
-      .catch(() => false)
-      .then(() => {
-        this.reconcileQueued.delete(key)
-        return this.startReconcile(state, serial, w, h, skin, key, owns)
-      })
-    this.reconcileQueued.set(key, next)
-    return next
-  }
-
-  private startReconcile(
-    state: DeviceState, serial: string, w: number, h: number, skin: SkinRotation | null, key: string,
-    owns: () => boolean,
-  ): Promise<boolean> {
-    // A token rather than the promise itself: the cleanup runs inside the promise it would have
-    // to name, and comparing identity is all it needs — "is the map still pointing at me".
-    const token = Symbol('reconcile')
-    const running = (async () => {
-      state.reconciling = true
-      try {
-        // **The newest frame, not the asker's.** A pass started by a rotate or the watcher carries the skin last
-        // *committed*, and a trailing pass carries whatever its first joiner brought — so a frame's new skin that
-        // joined the queue second, or arrived while a rotate's pass was being asked for, was lost, and that pass
-        // committed the old skin: the viewer framed a turned body the old way (measured on a Galaxy S23, a
-        // landscape frame stretched into a portrait shell). The latest frame is always the right question.
-        const latest = state.latestFrame
-        return await this.reconcileScreen(state, serial, latest?.w ?? w, latest?.h ?? h, latest ? latest.skin : skin, true, owns)
-      } finally {
-        state.reconciling = false
-        // Only if this is still the current one: a trailing pass may already have replaced it.
-        if (this.reconcileToken.get(key) === token) {
-          this.reconcileToken.delete(key)
-          this.reconcileRunning.delete(key)
-        }
-      }
-    })()
-    this.reconcileToken.set(key, token)
-    this.reconcileRunning.set(key, running)
-    return running
-  }
-
-  /** In-flight and trailing reconciles, per device. See `reconcileSerial`. */
-  private readonly reconcileRunning = new Map<string, Promise<boolean>>()
-  private readonly reconcileQueued = new Map<string, Promise<boolean>>()
-  private readonly reconcileToken = new Map<string, symbol>()
-
-  /** Bring the device's coordinate spaces in step with what Android is drawing.
-   *
-   *  Three facts, read together because no two of them determine the third:
-   *  - **natural** (`videoWidth/Height`) is the panel unrotated, and what the emulator's gRPC input
-   *    takes.
-   *  - **current** (`displayWidth/Height`) is what Android draws, so it is what a viewer frames and
-   *    what a person points at.
-   *  - **rotation** bridges them at input time.
-   *
-   *  Folding changes all three — the cover panel is a different display, and Android rotates back to
-   *  0 on it — so they are re-read rather than derived from the frame. Returns true when anything
-   *  changed. */
-  private async reconcileScreen(
-    state: DeviceState, serial: string, frameW: number, frameH: number, skin: SkinRotation | null,
-    settle = true,
-    // **Asked after each read and before each batch of writes.** A reconcile started by a stream that
-    // has since been replaced — its first frame, or its boot — would otherwise write its geometry into
-    // the session that replaced it, and those fields are exactly what `clearGrpcState` exists to clear.
-    owns: () => boolean = () => true,
-  ): Promise<boolean> {
-    // The frame is the fallback, not the source: it arrives in the emulator's physical orientation,
-    // which folded is 90° from what Android is drawing.
-    // **Boot does not wait.** Settling can take a few seconds, and boot has a deadline it has to
-    // answer inside — spending that budget here left the session with no stream at all, which is a
-    // far worse failure than a screen that is briefly a quarter turn out. The watcher corrects it
-    // within its interval, which is the whole point of polling.
-    const m = settle
-      ? await this.stableDisplayMetrics(serial)
-      : await this.adb.getDisplayMetrics(serial).catch(() => null)
-    if (!owns()) return false
-    const natural = m?.natural ?? { width: frameW, height: frameH }
-    const current = m?.current ?? { width: frameW, height: frameH }
-    const rotation = m?.rotation ?? 0
-    // **`skin − rotation`, and the sign has been flipped twice while chasing a moving target.**
-    //
-    // The corrections that are settled: at rotation 0 the picture needs 270 (folded and unfolded
-    // alike — boot lands here, and it is correct). What is not settled is rotation 270, where
-    // observations of the same posture have come back both "0 is wrong" and "180 is wrong", which
-    // cannot both hold. Those readings were taken from sessions that had been folded and rotated
-    // several times over, so the device was not in a state either of us could name.
-    //
-    // This is the form that matches every reading taken from a *known* state, and the session now
-    // starts from one — see `normaliseOnBoot`. The landscape case is tracked separately rather than
-    // fitted to readings that contradict each other.
-    // `SKIN_DEGREES` is keyed by the emulator's own enum, and an entry it does not carry gives
-    // `undefined` — which propagates as `NaN` through the arithmetic below and out to the viewer
-    // as a correction nobody can apply, silently. The type says that cannot happen; the value
-    // comes off the wire, so it can. An unknown skin means no correction, which is what a
-    // device whose capture does not turn already gets.
-    const skinDegrees = skin === null ? null : SKIN_DEGREES[skin] ?? null
-    if (skin !== null && skinDegrees === null) logger.warn(`unknown skin orientation ${skin}; not correcting`)
-    const streamRotation = skinDegrees === null
-      ? 0
-      : ((((skinDegrees - rotation) % 360) + 360) % 360) as 0 | 90 | 180 | 270
-    const same = natural.width === state.videoWidth && natural.height === state.videoHeight
-      && current.width === state.displayWidth && current.height === state.displayHeight
-      && rotation === state.rotation && streamRotation === state.streamRotation && skin === state.skin
-    if (same) return false
-    state.videoWidth = natural.width
-    state.videoHeight = natural.height
-    state.displayWidth = current.width
-    state.displayHeight = current.height
-    state.rotation = rotation
-    // The emulator's capture is the panel in its fixed physical orientation — measured as a
-    // constant quarter turn from natural on this backend — so the correction is whatever is left
-    // between that and the rotation Android is applying. scrcpy captures natural itself and gets 0,
-    // which is also the value a device that never rotates ends up with.
-    // The panel changed, so its curve may have too. Read from Android rather than kept from the
-    // frame measurement, which cannot survive the capture being a quarter turn from the screen.
-    const radius = await this.adb.getCornerRadius(serial, natural.width, natural.height).catch(() => null)
-    if (!owns()) return false
-    if (radius !== null) state.cornerRadiusPx = radius
-    state.streamRotation = streamRotation
-    state.skin = skin
-    // The frame's skin is the body too, and newer than a console read when it lands — a turn made in the
-    // emulator's own controls reaches the agent only this way.
-    if (skinDegrees !== null) state.body = ((360 - skinDegrees) % 360) as 0 | 90 | 180 | 270
-    logger.info(`screen → touch ${natural.width}×${natural.height}, shown ${current.width}×${current.height}, rot ${rotation}, correct ${state.streamRotation}`)
-    return true
   }
 
   private sendDeviceInfo(state: DeviceState, device: Device): void {
@@ -1542,7 +1057,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         if (!owns()) throw e instanceof StreamSuperseded ? e : new StreamSuperseded()
         logger.warn(`gRPC backend failed (${(e as Error).message}) — falling back to scrcpy`)
         state.backend.stopVideo()
-        this.clearGrpcState(state)
+        state.screen.forgetGrpc()
+        state.backend.closeGrpc()
         state.backend.stopHelper()
       }
     }
@@ -1564,12 +1080,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (!owns()) throw new StreamSuperseded()
       state.backend.useScrcpy(session)
       // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
-      if (!opts.restart) state.landscape = false
+      if (!opts.restart) state.screen.landscape = false
 
-      state.displayWidth = info.width
-      state.displayHeight = info.height
-      state.videoWidth = info.width
-      state.videoHeight = info.height
+      state.screen.showsNatural(info.width, info.height)
 
       const reader = session.video.start().getReader()
 
@@ -1578,9 +1091,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const onFrame = (value: ScrcpyFrame) => {
         if (state.backend.scrcpySession !== session) return
         const parsed = parseSpsFromNal(value.payload)
-        if (parsed && (parsed.width !== state.videoWidth || parsed.height !== state.videoHeight)) {
-          state.videoWidth = parsed.width
-          state.videoHeight = parsed.height
+        if (parsed && state.screen.resized(parsed.width, parsed.height)) {
           state.backend.scrcpySession?.control.updateScreenSize(parsed.width, parsed.height)
           logger.info(`video size → ${parsed.width}×${parsed.height}`)
         }
@@ -1729,9 +1240,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // the stream can be replaced in that time.
         const mine = () => state.backend.emulatorVideo === video
         if (!mine()) return
-        state.latestFrame = { w, h, skin }
-        void this.reconcileSerial(state, serial, w, h, skin, mine)
-          .then((changed) => { if (changed && state.boots.booted) this.sendChrome(state) })
+        void state.screen.frameChanged(serial, { w, h, skin }, mine)
           .catch((e: unknown) => logger.warn(`screen reconcile failed: ${(e as Error).message}`))
       },
     })
@@ -1740,32 +1249,22 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // unary RPC, and the answer does not change for the life of the emulator.
     const touchRange = await client.getDisplaySize()
     if (!owns()) throw new StreamSuperseded()
-    state.touchRange = touchRange
-    logger.info(`input scale ${state.touchRange
-      ? `${state.touchRange.width}×${state.touchRange.height} (emulator display 0)`
-      : 'unknown — falling back to the panel size'}`)
+    state.screen.touchesIn(touchRange)
     // Assign before start() so the caller's fallback cleanup can tear these down on failure.
     state.backend.useGrpc(client, video)
     const info = await video.start()
     if (!owns()) throw new StreamSuperseded()
     // A restart is not a boot: the viewer stays mounted and keeps the orientation it shows.
-    if (!opts.restart) state.landscape = false
-    // Orientation from the frame, magnitude from `wm size` — see `reconcileScreen` for why neither
+    if (!opts.restart) state.screen.landscape = false
+    // Orientation from the frame, magnitude from `wm size` — see `SessionScreen` for why neither
     // alone is right. The first frame has already fired `onSizeChange`, but that ran before
     // `state.boots.booted`, so nothing was sent; this settles the values the boot `session:chrome` carries.
-    await this.reconcileScreen(state, serial, info.width, info.height, info.rotation, false, owns)
+    await state.screen.readOnce(serial, { w: info.width, h: info.height, skin: info.rotation }, owns)
     // The last await: everything below starts synchronously, so nothing it starts can outlive a
     // check that passed.
     if (!owns()) throw new StreamSuperseded()
-    // **After the reconcile, and only if it came back empty.** `detectCornerRadius` answers a
-    // fraction of the *frame's* width, and the frame is both server-side downscaled and a quarter
-    // turn from natural — so the pixels it names are neither device pixels nor the right axis.
-    // Converting needs the natural size and the skin, which the reconcile has just established.
-    if (state.cornerRadiusPx === 0 && info.cornerRadius > 0) {
-      const turned = SKIN_DEGREES[info.rotation] === 90 || SKIN_DEGREES[info.rotation] === 270
-      state.cornerRadiusPx = Math.round(info.cornerRadius * (turned ? state.videoHeight : state.videoWidth))
-    }
-    this.watchScreen(state, serial, info.rotation, () => state.backend.emulatorVideo === video)
+    state.screen.cornerMeasured(info.cornerRadius, info.rotation)
+    state.screen.watch(serial, info.rotation, () => state.backend.emulatorVideo === video)
 
     const reader = video.frames().getReader()
     // If the gRPC video ends unexpectedly (emulator crash / disconnect), restart the stream so the
@@ -1858,7 +1357,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     state.backend.stopVideo()
     state.emulatorAudio?.cancel()
     state.emulatorAudio = null
-    this.clearGrpcState(state)
+    state.screen.forgetGrpc()
+    state.backend.closeGrpc()
     state.backend.stopHelper()
 
     const { streamWs } = state
@@ -2149,7 +1649,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // on the way up survives however the last one died; clearing on the way out only works when someone was there.
       await this.networkRequests.clearAtBoot(state, boot.isStale)
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      this.sendChrome(state)
+      state.screen.sendChrome()
       void this.sendPostures(state)
       state.boots.booted = true
       // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
@@ -2368,7 +1868,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    */
   private openGesture(state: DeviceState, kind: 'touch' | 'pinch'): GestureBackend | null {
     const pc = state.backend.pointer
-    const backend: GestureBackend | null = pc && state.videoWidth > 0 ? { via: 'channel', owner: pc }
+    const backend: GestureBackend | null = pc && state.screen.sized ? { via: 'channel', owner: pc }
       : state.backend.touchHelper ? { via: 'helper', owner: state.backend.touchHelper }
       : null
     state.gesture = backend ? { kind, ...backend } : null
@@ -2478,10 +1978,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         failure = e
         return
       }
-      const client = state.backend.grpcClient
-      if (!client) return
-      void this.reconcileSerial(state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.backend.grpcClient === client)
-        .then((changed) => { if (changed && state.boots.booted) this.sendChrome(state) })
+      void state.screen.refresh(serial)
         .catch((e: unknown) => { logger.warn(`run reset: could not re-read the screen: ${(e as Error).message}`) })
     })
     if (failure !== undefined) throw failure
@@ -2509,13 +2006,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
     }
     if (upright) await this.turnBodyTo(state, serial, 0)
-    else state.body = await this.adb.readBodyRotation(serial).catch(() => null)
+    else state.screen.body = await this.adb.readBodyRotation(serial).catch(() => null)
   }
 
   /**
    * Turn an emulator's body to `want`, a quarter clockwise at a time (`emu rotate` is relative), **from a fresh
    * reading** and confirming each step — a remembered start is what #910 was, and a lost step is put right by
-   * the next turn's read. Returns where the body ended up, also kept in `state.body`.
+   * the next turn's read. Returns where the body ended up, also kept in the session's screen (`body`).
    */
   private async turnBodyTo(state: DeviceState, serial: string, want: 0 | 90 | 180 | 270): Promise<0 | 90 | 180 | 270 | null> {
     let held = await this.adb.readBodyRotation(serial).catch(() => null)
@@ -2532,7 +2029,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (read !== next) { logger.warn(`rotate ${serial}: asked for ${next}, body reads ${read ?? 'unreadable'}`); held = read ?? held; break }
       held = next
     }
-    state.body = held
+    state.screen.body = held
     return held
   }
 
@@ -2711,13 +2208,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const p = msg.payload as InputTouchStart['payload']
-        const { x, y } = this.fromFrame(state, p.x, p.y, p.space)
+        const { x, y } = state.screen.fromFrame(p.x, p.y, p.space)
         const g = this.openGesture(state, 'touch')
         let sent: void | Promise<void> = undefined
         if (g?.via === 'helper') {
           g.owner.touchStart(x, y)
         } else if (g?.via === 'channel') {
-          const { px, py } = this.toDevicePx(state, x, y)
+          const { px, py } = state.screen.toDevicePx(x, y)
           state.lastTouchPx = { x: px, y: py }
           sent = g.owner.touchDown(0, px, py)
           this.fire(sent)
@@ -2726,14 +2223,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // down queued behind a held up (`TouchWatch.heldUp`) would otherwise be asked about the screen before that up.
         // Not on the adb fallback (`helper`), which plays the whole gesture once its end arrives, so the down's time is
         // not when the app saw it.
-        if (g?.via === 'channel') this.observation.watchOf(state.deviceId)?.down(x, y, state.rotation ? toNaturalPoint(state.rotation, x, y) : { x, y }, sent || undefined)
+        if (g?.via === 'channel') this.observation.watchOf(state.deviceId)?.down(x, y, state.screen.toNatural(x, y), sent || undefined)
         break
       }
       case 'input:touch:move': {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const p = msg.payload as InputTouchStart['payload']
-        const { x, y } = this.fromFrame(state, p.x, p.y, p.space)
+        const { x, y } = state.screen.fromFrame(p.x, p.y, p.space)
         // A move with no gesture behind it — or one whose backend has since been replaced — is not the
         // gesture the tester made. Dropped, as iOS drops it.
         const g = this.gestureOwner(state, 'touch')
@@ -2741,7 +2238,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         if (g?.via === 'helper') {
           g.owner.touchMove(x, y)
         } else if (g?.via === 'channel') {
-          const { px, py } = this.toDevicePx(state, x, y)
+          const { px, py } = state.screen.toDevicePx(x, y)
           state.lastTouchPx = { x: px, y: py }
           this.fire(g.owner.touchMove(0, px, py))
         }
@@ -2800,14 +2297,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const p = msg.payload as InputPinchStart['payload']
-        const f0 = this.fromFrame(state, p.f0.x, p.f0.y, p.space)
-        const f1 = this.fromFrame(state, p.f1.x, p.f1.y, p.space)
+        const f0 = state.screen.fromFrame(p.f0.x, p.f0.y, p.space)
+        const f1 = state.screen.fromFrame(p.f1.x, p.f1.y, p.space)
         const g = this.openGesture(state, 'pinch')
         if (g?.via === 'helper') {
           g.owner.pinchStart(f0.x, f0.y, f1.x, f1.y)
         } else if (g?.via === 'channel') {
-          const { px: px1, py: py1 } = this.toDevicePx(state, f0.x, f0.y)
-          const { px: px2, py: py2 } = this.toDevicePx(state, f1.x, f1.y)
+          const { px: px1, py: py1 } = state.screen.toDevicePx(f0.x, f0.y)
+          const { px: px2, py: py2 } = state.screen.toDevicePx(f1.x, f1.y)
           this.fire(g.owner.pinchStart(px1, py1, px2, py2))
         }
         break
@@ -2816,14 +2313,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
         const p = msg.payload as InputPinchStart['payload']
-        const f0 = this.fromFrame(state, p.f0.x, p.f0.y, p.space)
-        const f1 = this.fromFrame(state, p.f1.x, p.f1.y, p.space)
+        const f0 = state.screen.fromFrame(p.f0.x, p.f0.y, p.space)
+        const f1 = state.screen.fromFrame(p.f1.x, p.f1.y, p.space)
         const g = this.gestureOwner(state, 'pinch')
         if (g?.via === 'helper') {
           g.owner.pinchMove(f0.x, f0.y, f1.x, f1.y)
         } else if (g?.via === 'channel') {
-          const { px: px1, py: py1 } = this.toDevicePx(state, f0.x, f0.y)
-          const { px: px2, py: py2 } = this.toDevicePx(state, f1.x, f1.y)
+          const { px: px1, py: py1 } = state.screen.toDevicePx(f0.x, f0.y)
+          const { px: px2, py: py2 } = state.screen.toDevicePx(f1.x, f1.y)
           this.fire(g.owner.pinchMove(px1, py1, px2, py2))
         }
         break
@@ -2876,7 +2373,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             return
           }
           if (bodyTurn) {
-            const held = await this.adb.readBodyRotation(serial).catch(() => null) ?? live.body
+            const held = await this.adb.readBodyRotation(serial).catch(() => null) ?? live.screen.body
             if (held === null) { logger.warn(`rotate ${serial}: could not read where the body is, not turning`); return }
             const landscape = held === 90 || held === 270
             const want = payload?.direction === 'clockwise' ? (held + 90) % 360
@@ -2886,30 +2383,18 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
               : (landscape ? 0 : 90)
             if (want !== null) await this.turnBodyTo(live, serial, want as 0 | 90 | 180 | 270)
           } else {
-            const next = target ? target === 'landscape' : !live.landscape
+            const next = target ? target === 'landscape' : !live.screen.landscape
             await this.adb.setRotation(serial, next ? 3 : 0)
-            live.landscape = next
+            live.screen.landscape = next
             this.lockWritten(live, serial)
           }
           // **Report it, rather than leaving it to the watcher's next tick.** The viewer releases its turn
           // when a chrome says the body got there (`bodyRotation`), and the display's rotation follows the
           // body a few hundred milliseconds later; this pass reports both without waiting for the watcher.
-          // **gRPC only, and the guard is the point.** scrcpy captures with
-          // `capture_orientation=@0`, so its frame never changes shape and the viewer's CSS
-          // quarter is the only thing that rotates it. Reconciling here would report the
-          // rotated `cur=` as the screen: the viewer would then see landscape content, switch
-          // that CSS quarter *off*, and find the frame no longer matches the screen it was told
-          // about — a blank bezel with no way back but pressing rotate again. It would also set
-          // `state.rotation` on a backend whose frames are already natural, which `toDevicePx`
-          // says must never happen.
-          if (!live.backend.grpcClient) return
-          const client = live.backend.grpcClient
           // **Outside the queue.** Settling samples the display until it holds still — 0.6s at best,
           // 3.6s at worst — and the next rotation, or a boot waiting to stand the device up, must not
-          // wait on that. `reconcileSerial` coalesces per device, so a later pass still runs.
-          void this.reconcileSerial(
-            live, serial, live.videoWidth, live.videoHeight, live.skin, () => live.backend.grpcClient === client)
-            .then((changed) => { if (changed && live.boots.booted) this.sendChrome(live) })
+          // wait on that. The screen coalesces its passes, so a later pass still runs.
+          void live.screen.refresh(serial)
             .catch((e: unknown) => { logger.warn(`rotate: could not re-read the screen: ${(e as Error).message}`) })
         })
         this.actions.track(state.deviceId, turned)
@@ -3115,7 +2600,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // What a person typed can be in the answer: it goes to the relay only, and is never logged here.
         void Promise.all([this.adb.readFocused(serial).catch(() => null), this.screenSize(serial)])
           .then(([read, screen]) => this.sendMsg({
-            type: 'ui:field:response', sessionId, requestId, ...fieldResponseOf(read, screen, this.frameTurn(state)),
+            type: 'ui:field:response', sessionId, requestId, ...fieldResponseOf(read, screen, state.screen.frameTurn()),
           }))
         break
       }
@@ -3134,7 +2619,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const home = Promise.race([this.adb.homePackage(serial), new Promise<null>((r) => setTimeout(() => r(null), HOME_WAIT_MS))])
         void Promise.all([this.adb.imeWindow(serial), this.screenSize(serial), home])
           .then(([ime, screen, home]) => this.sendMsg({
-            type: 'ui:keyboard:response', sessionId, requestId, keyboard: keyboardStateOf(ime, screen, this.frameTurn(state), home),
+            type: 'ui:keyboard:response', sessionId, requestId, keyboard: keyboardStateOf(ime, screen, state.screen.frameTurn(), home),
           }))
           .catch(() => this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } }))
         break
@@ -3230,14 +2715,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /** The screen Android draws, in device pixels: what a tree's and a keyboard's bounds are fractions of. */
   private async screenSize(serial: string): Promise<{ width: number; height: number } | null> {
     return (await this.adb.getDisplayMetrics(serial).catch(() => null))?.current ?? null
-  }
-
-  /** The turn `fromFrame` applies to a frame point, for the keyboard's rect in the frame's space. */
-  private frameTurn(state: DeviceState): 0 | 90 | 180 | 270 {
-    const skin = state.latestFrame?.skin ?? null
-    const skinDegrees = skin === null ? null : SKIN_DEGREES[skin] ?? null
-    if (skinDegrees === null) return 0
-    return ((((skinDegrees - (state.rotation ?? 0)) % 360) + 360) % 360) as 0 | 90 | 180 | 270
   }
 
   listDevices(): Promise<Device[]> { return this.adb.listDevices() }

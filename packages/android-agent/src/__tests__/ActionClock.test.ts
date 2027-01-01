@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ACTION_KINDS, ActionClock } from '../ActionClock.js'
 import { AndroidAgent } from '../AndroidAgent.js'
 import type { AdbWrapper } from '../AdbWrapper.js'
+import { withScreen } from './screenOf'
 import { serve } from './servedBy'
 
 const kindsOf = (...wanted: string[]) => Object.entries(ACTION_KINDS).filter(([, kind]) => wanted.includes(kind)).map(([type]) => type)
@@ -143,7 +144,7 @@ describe('the agent and its clock', () => {
     const agent = new AndroidAgent({}, { getSerial: () => 'emulator-5554', dumpUiHierarchy } as unknown as AdbWrapper) as unknown as {
       deviceStates: Map<string, object>; handleRelayMessage(m: object): void
     }
-    agent.deviceStates.set('s1', { sessionId: 's1', deviceId: 'avd:Pixel', lastTouchPx: { x: 0, y: 0 } })
+    agent.deviceStates.set('s1', withScreen({ sessionId: 's1', deviceId: 'avd:Pixel', lastTouchPx: { x: 0, y: 0 } }))
     agent.handleRelayMessage({ type: 'ui:tree:request', sessionId: 's1', requestId: 'r1' })
     const keep = dumpUiHierarchy.mock.calls[0]![2] as { actedRecently: () => boolean }
     expect(keep.actedRecently()).toBe(false)

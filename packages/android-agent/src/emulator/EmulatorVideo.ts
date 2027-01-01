@@ -76,7 +76,7 @@ export interface EmulatorVideoInfo {
   width: number
   height: number
   /** The display's rotation on the first frame. Input has to be mapped through it — see
-   *  `AndroidAgent.toNaturalPoint`. */
+   *  `toNaturalPoint` in `SessionScreen.ts`. */
   rotation: SkinRotation
   /** Rounded-corner radius as a fraction of width (0 = square). The emulator bakes the device's
    *  rounded corners into the framebuffer as opaque black; the viewer clips them with border-radius. */
