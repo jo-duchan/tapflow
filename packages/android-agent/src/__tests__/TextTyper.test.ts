@@ -16,7 +16,7 @@ function setup(result: Set = 'ok') {
     inputText: vi.fn(async (_serial: string, _text: string) => {}),
   }
   const typer = new TextTyper({ adb, send: (m) => { sent.push(m) } })
-  return { sent, adb, type: async (payload: unknown, deviceId: string | undefined = 'd1') => { typer.type(deviceId, { sessionId: 's1', requestId: 'r1', payload }); await new Promise((r) => setTimeout(r, 0)) } }
+  return { sent, adb, type: async (payload: unknown, deviceId: string | null = 'd1') => { typer.type(deviceId ?? undefined, { sessionId: 's1', requestId: 'r1', payload }); await new Promise((r) => setTimeout(r, 0)) } }
 }
 const done = [{ type: 'input:type-done', sessionId: 's1', requestId: 'r1' }]
 const failed = (message: unknown) => [{ type: 'input:type-error', sessionId: 's1', requestId: 'r1', message }]
@@ -49,6 +49,13 @@ describe('TextTyper', () => {
     await t.type({ text: '' })
     expect(t.sent).toEqual(failed('No booted device'))
     expect(t.adb.setFocusedText).not.toHaveBeenCalled()
+  })
+
+  it('answers an error for a session the agent does not hold', async () => {
+    const t = setup()
+    await t.type({ text: 'a' }, null)
+    expect(t.sent).toEqual(failed('No booted device'))
+    expect(t.adb.getSerial).not.toHaveBeenCalled()
   })
 
   it('passes a field that changed the text, and says so in the log without it', async () => {

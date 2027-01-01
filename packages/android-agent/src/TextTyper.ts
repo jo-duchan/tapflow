@@ -22,8 +22,8 @@ export class TextTyper {
     }
     // Empty text is a successful no-op, not a failure: the caller asked for nothing and nothing
     // was needed, so there is no claim to be false about. iOS answers the same way, and both the
-    // flow schema and the MCP `type_text` tool accept `""`. (What an ack must not be is
-    // "dispatched nothing while claiming otherwise" — not "dispatched nothing".)
+    // flow schema and the MCP `type_text` tool accept `""`. (An ack must not claim
+    // a dispatch that did not happen; for empty text it claims none.)
     // Ack on completion so a following input step (e.g. pressKey Enter) is
     // only sent after the text has actually landed.
     Promise.resolve(text ? this.typeText(serial, text) : undefined)
