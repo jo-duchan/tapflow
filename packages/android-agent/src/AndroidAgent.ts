@@ -59,11 +59,12 @@ import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
 import { bounded } from './bounded.js'
 import { toJpeg } from './screenshotJpeg.js'
+import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
-import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
+import { APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
-import { AppLogWatch, type AppLogWatchDeps } from './AppLogWatch.js'
+import type { AppLogWatchDeps } from './AppLogWatch.js'
 import { getAdbPath } from './sdk.js'
 import { EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
 import { ensureHelperApp, launchMuteOnlyTap, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -83,9 +84,6 @@ import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } fro
 import { TouchWatch } from './TouchWatch.js'
 
 const logger = createLogger('android-agent')
-const APP_LOG_DISCOVERY_TIMEOUT_MS = 5_000
-const APP_LOG_ADB_COMMAND_TIMEOUT_MS = 2_000
-const APP_LOG_PID_RETRY_INTERVAL_MS = 250
 
 // Typed so a typo cannot ship silently — the viewer gates the whole clipboard bridge on this, and
 // since #447 the Full reset toggle too. `full-reset` is honoured in `handleDeviceBoot`, which stops
@@ -333,15 +331,8 @@ const ANDROID_BUTTONS: AndroidButton[] = [
 
 interface DeviceState {
   sessionId: string
-  appLogStream: AppLogStream | null
-  appLogGeneration: number
-  /** The app the relay asked to watch (`app:logs:watch`): wanted state, kept while the stream is down (a boot, an
-   *  install, which can give the package a new uid) and raised again after. */
-  appLogWatch: { watchId: string; bundleId: string } | null
-  appLogWatcher: AppLogWatch | null
-  appLogWatchGeneration: number
-  /** The run the last stream of this watch left unfinished, handed to the next so it says `exited` first. */
-  appLogWatchRun: { watchId: string; pid: number } | null
+  /** The app output it sends: a launched app's, and the watched one's. */
+  appLogs: SessionAppLogs
   /** Whether the device is up, and which boot is the latest. */
   boots: SessionBoots
   deviceId: string
@@ -475,7 +466,7 @@ const EMULATOR_GONE_RESTART =
 
 export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly adb: AdbWrapper
-  private readonly appLogWatchDeps: Pick<AppLogWatchDeps, 'spawn' | 'adbPath'>
+  private readonly appLogsDeps: SessionAppLogsDeps
   private readonly launcher: EmulatorLauncher
   private ws: WebSocket | null = null
   private relayFeatures: RelayAgentFeature[] = []
@@ -571,9 +562,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   constructor(options: AndroidAgentOptions = {}, adb?: AdbWrapper) {
     this.adb = adb ?? new AdbWrapper()
-    this.appLogWatchDeps = options.appLogWatchDeps ?? {
-      spawn: process.env.VITEST ? ((() => { throw new Error('no app log watch under test') }) as unknown as typeof spawn) : spawn,
-      adbPath: getAdbPath,
+    this.appLogsDeps = {
+      adb: this.adb,
+      watch: options.appLogWatchDeps ?? {
+        spawn: process.env.VITEST ? ((() => { throw new Error('no app log watch under test') }) as unknown as typeof spawn) : spawn,
+        adbPath: getAdbPath,
+      },
+      send: (message) => this.sendMsg(message),
+      canSend: () => this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < APP_LOG_SOCKET_BUFFER_LIMIT,
     }
     this.launcher = new EmulatorLauncher()
     this.deviceFilter = options.deviceFilter
@@ -782,16 +778,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     registeredSessions: Array<{ deviceId: string; sessionId: string }>,
   ): void {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
-      this.deviceStates.set(sessionId, {
+      const boots = new SessionBoots()
+      const state: DeviceState = {
         sessionId,
         deviceId,
-        boots: new SessionBoots(),
-        appLogStream: null,
-        appLogGeneration: 0,
-        appLogWatch: null,
-        appLogWatcher: null,
-        appLogWatchGeneration: 0,
-        appLogWatchRun: null,
+        boots,
+        appLogs: new SessionAppLogs({
+          sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
+        }, this.appLogsDeps),
         backend: new SessionBackend(),
         streamWs: null,
         emulatorAudio: null,
@@ -817,7 +811,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         lastTouchPx: { x: 0, y: 0 },
         gesture: null,
         restarting: false,
-      })
+      }
+      this.deviceStates.set(sessionId, state)
     })
   }
 
@@ -916,8 +911,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   /** Does not retire the session's boots: a boot calls this itself, and would make itself stale. */
   private cleanupDeviceState(state: DeviceState): void {
-    this.stopAppLogStream(state)
-    this.stopAppLogWatcher(state)
+    state.appLogs.stop()
     this.touchWatches.get(state.deviceId)?.stop()
     this.touchWatches.delete(state.deviceId)
     if (state.screenWatch) clearInterval(state.screenWatch)
@@ -937,149 +931,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // A restart still waiting to start belongs to the stream torn down above; it will see it was
     // overtaken and return. Left set, the next stream's own death would not restart it until then.
     state.restarting = false
-  }
-
-  /** Takes the watch's stream down and keeps the watch: `raiseAppLogWatch` brings it back. */
-  private stopAppLogWatcher(state: DeviceState): void {
-    ++state.appLogWatchGeneration
-    const watchId = state.appLogWatch?.watchId
-    const pid = state.appLogWatcher?.stop() ?? null
-    if (pid !== null && watchId) state.appLogWatchRun = { watchId, pid }
-    state.appLogWatcher = null
-  }
-
-  /** (Re)starts the stream for the session's watch when there is one and the device is up: on the watch itself, when
-   *  the device is ready, and after an install. A stream already up for the watch is left as it is. */
-  private raiseAppLogWatch(state: DeviceState): void {
-    const wanted = state.appLogWatch
-    const serial = this.adb.getSerial(state.deviceId)
-    if (!wanted || !state.boots.booted || !serial || state.appLogWatcher) return
-    const generation = ++state.appLogWatchGeneration
-    const sessionId = state.sessionId
-    this.stopAppLogStream(state)
-    const previous = state.appLogWatchRun?.watchId === wanted.watchId ? state.appLogWatchRun.pid : null
-    state.appLogWatchRun = null
-    const current = () => state.appLogWatchGeneration === generation && state.appLogWatch === wanted && this.deviceStates.get(sessionId) === state
-    const deps: AppLogWatchDeps = {
-      ...this.appLogWatchDeps,
-      uid: async () => {
-        const uid = await this.adb.getAppUid(serial, wanted.bundleId, APP_LOG_ADB_COMMAND_TIMEOUT_MS)
-        if (uid === null) return null
-        const packages = await this.adb.getPackagesForUid(serial, uid, APP_LOG_ADB_COMMAND_TIMEOUT_MS)
-        // A shared uid's stream would carry another package's output: refused, as the Launch stream refuses it.
-        return packages.length === 1 && packages[0] === wanted.bundleId ? uid : null
-      },
-      processes: (uid) => this.adb.processesForUid(serial, uid, APP_LOG_ADB_COMMAND_TIMEOUT_MS),
-      deviceTime: () => this.adb.deviceTime(serial),
-    }
-    const watcher = new AppLogWatch(
-      serial,
-      wanted.bundleId,
-      (item) => {
-        if (!current()) return true
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT) return false
-        if (item.kind === 'text') this.sendMsg({ type: 'app:log', sessionId, watchId: wanted.watchId, text: item.text })
-        else this.sendMsg({ type: 'app:log:run', sessionId, watchId: wanted.watchId, event: item.event, pid: item.pid })
-        return true
-      },
-      (error) => logger.warn('app log watch:', error.message),
-      deps,
-      Date.now,
-      previous,
-    )
-    state.appLogWatcher = watcher
-    void watcher.start()
-  }
-
-  private stopAppLogStream(state: DeviceState): number {
-    const generation = ++state.appLogGeneration
-    state.appLogStream?.stop()
-    state.appLogStream = null
-    return generation
-  }
-
-  private async startAppLogStreamAfterLaunch(
-    sessionId: string,
-    state: DeviceState,
-    serial: string,
-    bundleId: string,
-    launchId: string,
-    logStartTime: string | undefined,
-    generation: number
-  ): Promise<void> {
-    if (!logStartTime) {
-      logger.warn(`not capturing app logs for ${bundleId}: could not read device time before launch`)
-      return
-    }
-    const deadline = Date.now() + APP_LOG_DISCOVERY_TIMEOUT_MS
-    let lastError: unknown
-    const isCurrent = () => state.appLogGeneration === generation && this.deviceStates.get(sessionId) === state
-
-    while (Date.now() < deadline) {
-      if (!isCurrent()) return
-      const timeoutMs = Math.max(1, Math.min(APP_LOG_ADB_COMMAND_TIMEOUT_MS, deadline - Date.now()))
-      try {
-        const uid = await this.adb.getAppUid(serial, bundleId, timeoutMs)
-        if (!isCurrent()) return
-        if (Date.now() >= deadline) break
-        if (uid !== null) {
-          const packagesTimeoutMs = Math.max(1, Math.min(APP_LOG_ADB_COMMAND_TIMEOUT_MS, deadline - Date.now()))
-          const packages = await this.adb.getPackagesForUid(serial, uid, packagesTimeoutMs)
-          if (!isCurrent()) return
-          if (Date.now() >= deadline) break
-          if (packages.length > 1 && packages.includes(bundleId)) {
-            logger.warn(`not capturing app logs for ${bundleId}: Android UID ${uid} is shared by ${packages.join(', ')}`)
-            return
-          }
-          if (packages.length === 1 && packages[0] === bundleId) {
-            const processTimeoutMs = Math.max(1, Math.min(APP_LOG_ADB_COMMAND_TIMEOUT_MS, deadline - Date.now()))
-            const hasProcess = await this.adb.hasAppProcessForUid(serial, uid, processTimeoutMs)
-            if (!isCurrent()) return
-            if (Date.now() >= deadline) break
-            if (!hasProcess) continue
-            state.appLogStream = new AppLogStream(
-              serial,
-              uid,
-              (text) => {
-                if (!isCurrent()) return true
-                if (
-                  !this.ws ||
-                  this.ws.readyState !== WebSocket.OPEN ||
-                  this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT
-                )
-                  return false
-                this.sendMsg({ type: 'app:log', sessionId, launchId, text })
-                return true
-              },
-              (error) => logger.warn('app log stream failed:', error.message),
-              {
-                startTime: logStartTime,
-                isTargetAlive: async () => {
-                  if (!isCurrent()) return false
-                  const currentPackages = await this.adb.getPackagesForUid(serial, uid, APP_LOG_ADB_COMMAND_TIMEOUT_MS)
-                  if (!isCurrent() || currentPackages.length !== 1 || currentPackages[0] !== bundleId) return false
-                  return this.adb.hasAppProcessForUid(serial, uid, APP_LOG_ADB_COMMAND_TIMEOUT_MS)
-                },
-              }
-            )
-            return
-          }
-        }
-      } catch (error) {
-        if (!isCurrent()) return
-        lastError = error
-      }
-
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) break
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.min(APP_LOG_PID_RETRY_INTERVAL_MS, remaining))
-        timer.unref()
-      })
-      if (!isCurrent()) return
-    }
-
-    if (lastError) logger.warn('could not start app log stream:', lastError instanceof Error ? lastError.message : String(lastError))
   }
 
   /**
@@ -2457,7 +2308,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // device with `capture:observe`. The stream's teardown (`cleanupDeviceState`) ends it.
       this.applyObservation(avdId, observeTouches)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
-      this.raiseAppLogWatch(state)
+      state.appLogs.resumeWatch()
       // The first of the three unsolicited producers the protocol names. Without it a viewer opening a session has no
       // idea whether this device is on the network. Queued behind any `network:set` already running, so a read taken
       // before that one lands cannot be sent after its answer.
@@ -3130,9 +2981,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           })
           break
         }
-        this.stopAppLogStream(state)
         // Reinstalled, the package can get another uid: the watch's stream is raised again after the install.
-        this.stopAppLogWatcher(state)
+        state.appLogs.stop()
         const doInstall = async () => {
           // Not past a run reset's `pm clear` still running: it would land on the app installed here. A client that
           // joined without booting (MCP's `connect_device`) reaches this without the boot's own wait.
@@ -3166,13 +3016,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           .then(() => {
             if (bundleId) this.appPackages.set(state.deviceId, bundleId)
             respond({ type: 'app:install-done' })
-            this.raiseAppLogWatch(state)
+            state.appLogs.resumeWatch()
           })
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
             respond({ type: 'app:install-error', message })
             // Stopped for the install: an install that failed leaves the app it found, and the relay sends no new watch.
-            this.raiseAppLogWatch(state)
+            state.appLogs.resumeWatch()
           })
         break
       }
@@ -3208,7 +3058,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         let phase = 'waiting for a late pm clear'
         const slow = setTimeout(() => logger.warn(`app:launch on ${serial} still running after ${LAUNCH_SLOW_MS / 1000}s: ${phase}`), LAUNCH_SLOW_MS)
         slow.unref?.()
-        const appLogGeneration = this.stopAppLogStream(state!)
+        const appLogGeneration = state!.appLogs.stopLaunchStream()
         // Same reason as `app:install`: a launched app writes data a late `pm clear` would take.
         this.dataClear.lateClears(state!.deviceId)
           .then(async () => {
@@ -3222,15 +3072,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             // The app under test once it launched: a launch that failed leaves the one before, and one overtaken by a
             // later launch does not take it back (CodeRabbit on #1187).
             if (this.launchSeq.get(state!.deviceId) === launchNo) this.appPackages.set(state!.deviceId, bundleId)
-            if (
-              this.relayFeatures.includes('app-logs') &&
-              // A watched app's output comes from the watch, whichever way the app was opened.
-              state!.appLogWatch?.bundleId !== bundleId &&
-              state!.appLogGeneration === appLogGeneration &&
-              this.deviceStates.get(sessionId) === state
-            ) {
-              void this.startAppLogStreamAfterLaunch(sessionId, state!, serial, bundleId, requestId, logStartTime, appLogGeneration)
-                .catch((error: unknown) => logger.warn('could not start app log stream:', error instanceof Error ? error.message : String(error)))
+            if (this.relayFeatures.includes('app-logs')) {
+              state!.appLogs.streamLaunch(appLogGeneration, { serial, bundleId, launchId: requestId, startTime: logStartTime })
             }
             respond(options ? { type: 'app:launch-done', applied: appliedKeys(applied ?? {}) } : { type: 'app:launch-done' })
           })
@@ -3887,21 +3730,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const { watchId, bundleId } = msg as unknown as Partial<AppLogsWatch>
         const state = this.deviceStates.get(msg.sessionId)
         if (!state || typeof watchId !== 'string' || !watchId || typeof bundleId !== 'string' || !bundleId) break
-        const same = state.appLogWatch?.watchId === watchId && state.appLogWatch?.bundleId === bundleId
-        if (same && state.appLogWatcher) break
-        if (!same) {
-          this.stopAppLogWatcher(state)
-          state.appLogWatch = { watchId, bundleId }
-        }
-        this.raiseAppLogWatch(state)
+        state.appLogs.watch(watchId, bundleId)
         break
       }
       case 'app:logs:unwatch': {
         const { watchId } = msg as unknown as Partial<AppLogsUnwatch>
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state || state.appLogWatch?.watchId !== watchId) break
-        state.appLogWatch = null
-        this.stopAppLogWatcher(state)
+        this.deviceStates.get(msg.sessionId)?.appLogs.unwatch(watchId)
         break
       }
       case 'capture:observe': {

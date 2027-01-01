@@ -23,6 +23,7 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
+import type { SessionAppLogs } from '../SessionAppLogs'
 import type { SessionBackend } from '../SessionBackend'
 import { serve } from './servedBy'
 
@@ -234,10 +235,10 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   it.each([[true], [false]])('an app log watch starts its stream only on a device that is up (%s)', (up) => {
     const s = setup()
     setUp(s, up)
-    s.state.appLogWatch = { watchId: 'w1', bundleId: 'com.example.app' }
-    call(s, 'raiseAppLogWatch', s.state)
-    expect(s.state.appLogWatcher !== null).toBe(up)
-    call(s, 'stopAppLogWatcher', s.state)
+    const logs = s.state.appLogs as SessionAppLogs
+    logs.watch('w1', 'com.example.app')
+    expect((logs as unknown as { watcher: unknown }).watcher !== null).toBe(up)
+    logs.stop()
   })
 
   // The boot sends its own chrome once the values have settled: one before it describes a screen still changing.

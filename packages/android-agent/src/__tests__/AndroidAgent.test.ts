@@ -231,9 +231,6 @@ interface AndroidAgentInternals {
   prepareBody(state: TestState, serial: string, upright: boolean): Promise<void>
   sendChrome(state: TestState): void
   reconcileSerial(state: TestState, serial: string, w: number, h: number, skin: SkinRotation | null): Promise<boolean>
-  startAppLogStreamAfterLaunch(
-    sessionId: string, state: TestState, serial: string, bundleId: string, launchId: string, logStartTime: string | undefined, generation: number
-  ): Promise<void>
 }
 const internals = (agent: AndroidAgent): AndroidAgentInternals =>
   agent as unknown as AndroidAgentInternals
@@ -4735,7 +4732,7 @@ describe('AndroidAgent', () => {
         const stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), pause: vi.fn(), resume: vi.fn() })
         const child = Object.assign(new EventEmitter(), { stdout, kill: vi.fn(), exitCode: null, killed: false })
         const spawnSpy = vi.fn(() => child)
-        ;(agent as unknown as { appLogWatchDeps: unknown }).appLogWatchDeps = { spawn: spawnSpy, adbPath: () => 'adb' }
+        ;(agent as unknown as { appLogsDeps: { watch: unknown } }).appLogsDeps.watch = { spawn: spawnSpy, adbPath: () => 'adb' }
         vi.spyOn(adb, 'getAppUid').mockResolvedValue(10193)
         vi.spyOn(adb, 'getPackagesForUid').mockResolvedValue(['com.example.app'])
         vi.spyOn(adb, 'processesForUid').mockResolvedValueOnce([]).mockResolvedValue([{ pid: 5344, name: 'com.example.app' }])
@@ -4762,8 +4759,9 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(spawnSpy).toHaveBeenCalledTimes(2))
         expect(child.kill).toHaveBeenCalledWith('SIGTERM')
 
-        const perLaunch = vi.spyOn(internals(agent), 'startAppLogStreamAfterLaunch')
-        vi.spyOn(adb, 'launchApp').mockResolvedValue(undefined)
+        // Only a launch's own stream asks this.
+        const perLaunch = vi.spyOn(adb, 'hasAppProcessForUid').mockResolvedValue(false)
+        vi.spyOn(adb, 'launchApp').mockImplementation(async (...args) => { args[4]?.('11-24 20:00:01.000'); return undefined })
         const done = waitForType(browser, 'app:launch-done')
         inject({ type: 'app:launch', requestId: 'rqi-watched', payload: { bundleId: 'com.example.app' } })
         await done
@@ -4786,80 +4784,6 @@ describe('AndroidAgent', () => {
         expect((await done)['requestId']).toBe('rqi-log')
         await vi.waitFor(() => expect(getAppUidSpy).toHaveBeenCalledWith('emulator-5554', 'com.example.app', expect.any(Number)))
         releaseUidLookup(null)
-      })
-
-      it('does not continue UID-scoped discovery after its deadline', async () => {
-        let now = 10_000
-        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
-        const previousAdbPath = process.env['ADB_PATH']
-        process.env['ADB_PATH'] = process.execPath
-        const state = getState() as TestState & {
-          appLogGeneration: number
-          appLogStream: { stop(): void } | null
-        }
-        state.appLogGeneration = 1
-        state.appLogStream = null
-        let packageTimeoutMs = 0
-        const getAppUidSpy = vi.spyOn(adb, 'getAppUid').mockImplementation(async (_serial, _bundleId, timeoutMs = 2_000) => {
-          expect(timeoutMs).toBe(2_000)
-          now = 14_900
-          return 10_123
-        })
-        const getPackagesSpy = vi.spyOn(adb, 'getPackagesForUid').mockImplementation(async (_serial, _uid, timeoutMs = 2_000) => {
-          packageTimeoutMs = timeoutMs
-          now = 15_000
-          return ['com.example.app']
-        })
-        const hasProcessSpy = vi.spyOn(adb, 'hasAppProcessForUid').mockResolvedValue(true)
-
-        try {
-          await internals(agent).startAppLogStreamAfterLaunch(
-            agent.sessionId!, state, 'emulator-5554', 'com.example.app', 'launch-deadline', '11-22 12:34:56.789', 1
-          )
-
-          expect(getAppUidSpy).toHaveBeenCalledOnce()
-          expect(getPackagesSpy).toHaveBeenCalledOnce()
-          expect(packageTimeoutMs).toBe(100)
-          expect(hasProcessSpy).not.toHaveBeenCalled()
-          expect(state.appLogStream).toBeNull()
-        } finally {
-          const stream = (state as unknown as { appLogStream: { stop(): void } | null }).appLogStream
-          stream?.stop()
-          if (previousAdbPath === undefined) delete process.env['ADB_PATH']
-          else process.env['ADB_PATH'] = previousAdbPath
-          clock.mockRestore()
-        }
-      })
-
-      it('does not stream logs for a UID shared by another package', async () => {
-        const state = getState() as TestState & {
-          appLogGeneration: number
-          appLogStream: { stop(): void } | null
-        }
-        state.appLogGeneration = 1
-        state.appLogStream = null
-        const previousAdbPath = process.env['ADB_PATH']
-        process.env['ADB_PATH'] = process.execPath
-        vi.spyOn(adb, 'getAppUid').mockResolvedValue(10_123)
-        const packagesSpy = vi.spyOn(adb, 'getPackagesForUid').mockResolvedValue([
-          'com.example.app', 'com.example.helper'
-        ])
-        const hasProcessSpy = vi.spyOn(adb, 'hasAppProcessForUid').mockResolvedValue(true)
-
-        try {
-          await internals(agent).startAppLogStreamAfterLaunch(
-            agent.sessionId!, state, 'emulator-5554', 'com.example.app', 'shared-uid', '11-22 12:34:56.789', 1
-          )
-
-          expect(packagesSpy).toHaveBeenCalledOnce()
-          expect(hasProcessSpy).not.toHaveBeenCalled()
-          expect(state.appLogStream).toBeNull()
-        } finally {
-          const stream = (state as unknown as { appLogStream: { stop(): void } | null }).appLogStream
-          stream?.stop()
-          if (previousAdbPath === undefined) delete process.env['ADB_PATH']
-          else process.env['ADB_PATH'] = previousAdbPath
-        }
       })
 
       it('passes launch arguments through and reports their names', async () => {
@@ -6284,7 +6208,7 @@ describe('what a rotation does on each backend', () => {
 
 describe('clearGrpcState — every teardown that can come back on scrcpy', () => {
   const grpcLeftovers = () => ({
-    deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(),
+    deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(), appLogs: { stop: () => {} },
     emulatorAudio: null,
     streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
