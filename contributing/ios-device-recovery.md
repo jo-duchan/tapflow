@@ -22,7 +22,7 @@ itself stalled. The warm-up had a low hit rate and Android never had it.
   nothing booted at startup, there is no zombie to boot, so the "startup stalls" failure
   disappears at the source. The dashboard and the MCP/CI paths never depended on pre-boot;
   they each pick a device and boot it explicitly.
-- **Recovery lives at the user's boot moment** (`handleDeviceBoot`), the path that runs when
+- **Recovery lives at the user's boot moment** (`DeviceBoot.boot`), the path that runs when
   someone selects a device in the dashboard. If that specific device turns out dead while
   booting, recovery runs there.
 - **Recovery prefers `erase` over `delete`.** The user chose a UDID, so recovery

@@ -28,7 +28,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 - `connect` only registers devices with the relay — it never boots one. Booting is on-demand via `device:boot` (dashboard / MCP). The `deviceFilter` option (CLI `--device`) narrows which devices are exposed to the relay (parity with android-agent), not a boot target.
 - **`device:ready` means the device is up, not that the boot was accepted.** `simctl boot` returns on
   *initiation* and the device reaches `Booted` seconds later — measured 7.6s on an iPhone 17 Pro / iOS 26.5 —
-  so `handleDeviceBoot` awaits `SimctlWrapper.waitUntilBooted` before it sends anything (#486). Android has
+  so `DeviceBoot.boot` awaits `SimctlWrapper.waitUntilBooted` before it sends anything (#486). Android has
   always waited (`EmulatorLauncher.waitForBoot`), and a caller that acts on `ready` immediately is the one that
   notices: #440's *No devices are booted* was this half of the race. A boot that never finishes ends at a 90s
   deadline as `device:boot-error`. Four details are load-bearing, and three of them are holes the first draft
@@ -400,7 +400,7 @@ Five things about it are easy to undo by accident:
   does not, and they answer different questions: writes are gated on the first, replacement
   decisions on the second. Gating replacement on readiness would spawn a second helper while the
   first was still starting.
-  This window is not only reached after a death. `presentDevice` starts a fresh helper on every
+  This window is not only reached after a death. `DeviceBoot` starts a fresh helper on every
   boot, so **a client that acted on `device:ready` at once landed inside it** — an MCP caller tapping
   as soon as `boot_device` returned, and a flow whose first step was an input (#1114). So a boot now
   holds `device:ready` until the helper is ready (`SessionInput.awaitReady`, ~185ms measured, overlapping the
@@ -444,7 +444,7 @@ Five things about it are easy to undo by accident:
   every few seconds for the life of the agent, with no input and no user involved. The window
   bounds it whatever the lifetime, and it self-clears, so a session that briefly could not start a
   helper is not left without input until the device is rebooted.
-- **A helper must never outlive the reference to it.** `presentDevice` stops the outgoing helper,
+- **A helper must never outlive the reference to it.** `DeviceBoot` stops the outgoing helper,
   and `DeviceTeardown.endSession`'s callers `retire` the session's boots (`SessionBoots`) so a boot still awaiting simctl cannot install one onto
   a state that reconnect has already dropped. Both used to leak a single child process; a
   self-reviving one would respawn for the life of the agent with nothing left to stop it.
@@ -1067,7 +1067,7 @@ A simulator's data dir can vanish from disk (an Xcode/macOS update prunes its ru
 while `simctl list` still reports it `isAvailable: true` — the loss only surfaces when
 `boot` runs, failing with "cannot be located on disk" / "data is no longer present".
 
-`handleDeviceBoot` recovers in place via `bootWithZombieRecovery`: when
+`DeviceBoot` recovers in place via `bootOrRecover`: when
 `isDeviceMissingError(e)` matches that signature it `erase`s the device (regenerating the
 data dir) and retries `boot` once. Bounded — a second failure surfaces as
 `device:boot-error`, never a loop.
@@ -1081,7 +1081,7 @@ signature only with evidence.
 
 ### IOSAgent tests — streaming prerequisites
 
-`SessionStream.start()` is called only inside `handleDeviceBoot()`. Any test involving streaming or TouchHelper must go through the `device:boot` flow first.
+`SessionStream.start()` is called only inside `DeviceBoot.boot()`. Any test involving streaming or TouchHelper must go through the `device:boot` flow first.
 
 ```typescript
 browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))

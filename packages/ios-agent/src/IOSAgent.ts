@@ -3,7 +3,7 @@ import path from 'path'
 import { tmpdir } from 'os'
 import { WebSocket } from 'ws'
 import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, BOOT_OTHER_DEVICE } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, ServiceTier, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
@@ -19,7 +19,7 @@ const REINSTALL_RUNNER_WAIT_MS = 30_000
 const CLEAR_RUNNER_WAIT_MS = 15_000
 
 // Typed so a typo cannot ship silently — the viewer gates the whole clipboard bridge on this.
-// `full-reset` is honoured in `handleDeviceBoot`, which shuts a running device down before
+// `full-reset` is honoured in `DeviceBoot.boot`, which shuts a running device down before
 // `simctl erase` (which refuses anything but a shut-down device) and boots it again.
 // `network-control` claims what the other two claim: this agent has the code. Whether the injection
 // actually took is per device and per app, and `network:state.available` carries that — the split the
@@ -40,7 +40,7 @@ import {
   isLocalhostWss,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
-import { SimctlWrapper, isDeviceMissingError, firstLine } from './SimctlWrapper.js'
+import { SimctlWrapper } from './SimctlWrapper.js'
 import { SimulatorNetwork } from './SimulatorNetwork.js'
 import { LeanStore } from './LeanStore.js'
 import { MANAGED_LABELS } from './serviceTiers.js'
@@ -56,12 +56,13 @@ import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } fr
 import { AppInstaller } from './AppInstaller.js'
 import { NetworkRequests } from './NetworkRequests.js'
 import { RunReset } from './RunReset.js'
+import { DeviceBoot } from './DeviceBoot.js'
 import { DeviceTeardown } from './DeviceTeardown.js'
 import { SimulatorKeyboards } from './SimulatorKeyboards.js'
 import { AppDataClear } from './AppDataClear.js'
 import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
-import { SessionBoots, type RunningBoot } from './SessionBoots.js'
+import { SessionBoots } from './SessionBoots.js'
 import { SessionAppLogs, APP_LOG_WATCH_REFRESH_RETRY_MS, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { SessionAudio } from './SessionAudio.js'
 import { SessionStream, type SessionStreamDeps } from './SessionStream.js'
@@ -79,7 +80,6 @@ import { AppUnderTest } from './AppUnderTest.js'
 import { CaptureRunners } from './CaptureRunners.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { InAppReader } from './InAppReader.js'
-import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { TouchRecorder } from './TouchRecorder.js'
 import { DeviceFrames, noFrameYet, type SessionFrame } from './DeviceFrames.js'
@@ -170,10 +170,6 @@ export interface IOSAgentOptions {
   touchReadyWaitMs?: number
 }
 
-// How long a boot waits for a multi-panel device's helper. A helper that dies without saying `fatal` is
-// relaunched on a rolling budget for ever, which is right for a session already on the device and wrong for a
-// boot, which would otherwise never answer. Four of the helper's own 15 s start-up deadlines.
-const HELPER_BOOT_READY_MS = 60_000
 
 interface DeviceState {
   sessionId: string
@@ -253,7 +249,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly foldables: FoldableDevices
   private readonly physical: PhysicalOrientation
   private readonly guestHelperNative: GuestHelperNative
-  private readonly helperBootReadyMs: number
   private readonly inputDeps: SessionInputDeps
   private readonly streamDeps: SessionStreamDeps
   private readonly uiTreeReader = new XCUITreeReader()
@@ -268,6 +263,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly dataClear: AppDataClear
   private readonly keyboards: SimulatorKeyboards
   private readonly teardown: DeviceTeardown
+  private readonly deviceBoot: DeviceBoot
   private readonly runReset: RunReset
   private readonly networkRequests: NetworkRequests
   private readonly builds: BuildInstaller
@@ -315,7 +311,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.physical = options.physicalOrientation ?? new PhysicalOrientation(process.env.VITEST
       ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
     this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
-    this.helperBootReadyMs = options.helperBootReadyMs ?? HELPER_BOOT_READY_MS
     const readyWaitMs = options.touchReadyWaitMs ?? TOUCH_READY_WAIT_MS
     // Never the host's real store under vitest, for the reason given for `network` just below.
     this.tiers = new DeviceTiers(options.lean ?? false, options.leanStore
@@ -539,6 +534,34 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       stopGuest: (deviceId) => this.stopGuest(deviceId),
       disown: (deviceId) => { this.ownedDevices.delete(deviceId) },
       readListSoon: () => this.deviceWatcher.sendNext(),
+      send: (message) => this.sendMsg(message),
+    })
+    this.deviceBoot = new DeviceBoot({
+      simctl: this.simctl,
+      devices: this.offeredDevices,
+      foldables: this.foldables,
+      physical: this.physical,
+      tiers: this.tiers,
+      app: this.app,
+      runner: this.uiTreeReader,
+      captures: this.captures,
+      runReset: this.runReset,
+      network: this.network,
+      appObserver: this.appObserver,
+      inApp: this.inApp,
+      observation: this.observation,
+      rotation: this.rotation,
+      frames: this.frames,
+      networkRequests: this.networkRequests,
+      postures: this.postures,
+      keyboards: this.keyboards,
+      session: (sessionId) => this.deviceStates.get(sessionId),
+      connected: () => this.ws?.readyState === WebSocket.OPEN,
+      stopGuest: (deviceId) => this.stopGuest(deviceId),
+      showLitPanel: (deviceId) => this.applyLitPanel(deviceId),
+      own: (deviceId) => { this.ownedDevices.add(deviceId) },
+      runnerWaitMs: this.runnerReplaceWaitMs.reinstall,
+      helperReadyMs: options.helperBootReadyMs,
       send: (message) => this.sendMsg(message),
     })
     this.token = options.token
@@ -773,7 +796,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.deviceWatcher.stop()
     for (const state of this.deviceStates.values()) {
       // Invalidate any boot still in flight against this state. The map is dropped just below, but a
-      // `handleDeviceBoot` awaiting simctl holds its own reference and would not be stale, so it
+      // `DeviceBoot.boot` awaiting simctl holds its own reference and would not be stale, so it
       // would go on to build a TouchHelper on a state nobody owns. That used to leak one child process;
       // a self-reviving helper would respawn for the life of the agent with no reference left to stop it.
       // Retired here rather than inside `DeviceTeardown.endSession` so that all three retirements name a reason —
@@ -840,26 +863,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  /** Resolves `false` when a newer boot or a relay loss retired this one during the chrome load, in which case
-   *  nothing was stored and the caller abandons the boot. A closed socket alone continues as it always did —
-   *  the relay loss that follows makes the boot stale. */
-  private async presentDevice(state: DeviceState, device: Device, isStale: () => boolean): Promise<boolean> {
-    // `readyState`, not presence: this runs mid-boot, and a socket that closed since the entry guard
-    // takes the payload into a buffer nobody flushes while `device:ready` is dropped by `sendMsg`'s own
-    // check — leaving the caller with neither the data nor an answer.
-    if (this.ws?.readyState !== WebSocket.OPEN) return true
-    state.input.restart()
-    this.sendOn(this.ws, {
-      type: 'session:deviceInfo',
-      sessionId: state.sessionId,
-      payload: {
-        deviceName: device.name,
-        osVersion: device.osVersion ?? '',
-      },
-    })
-    return this.frames.sendFirst(state, device, isStale)
-  }
-
   // 원격 릴레이는 PAT 인증을 요구한다 (#271) — control/stream WS 모두 같은 토큰을 쓴다.
   private wsClientOptions(): { headers?: Record<string, string>; rejectUnauthorized?: boolean } {
     const opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean } = {}
@@ -868,344 +871,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // never leaves the machine so MITM is impossible — accept it. External relays keep verification.
     if (this.relayUrl && isLocalhostWss(this.relayUrl)) opts.rejectUnauthorized = false
     return opts
-  }
-
-  /** Answer a boot this agent has stopped running. Called at every point that abandons one.
-   *
-   *  **Only when a correlator exists**, which is the same rule the input path settled on (#489): a reply
-   *  nobody is waiting for is not an answer, and the dashboard reports every *uncorrelated*
-   *  `device:boot-error` as a failure — deliberately, since Android's dead-stream report has no id it could
-   *  carry (#426). So sending one for a boot with no correlator would put an error toast on a tester's
-   *  screen for a device that is booting normally. */
-  private abandonBoot(state: DeviceState, boot: RunningBoot, sessionId: string, requestId?: string): void {
-    const reason = boot.takeAbandonReason()
-    // **A state the agent has stopped holding cannot be answered, and trying is worse than silence.**
-    // `relay-lost` retires a boot by dropping the whole map, so by the time the parked `await` resumes this
-    // `state` is an object nobody is registered against — and whether the socket is back yet decides
-    // between dropping the reply and sending it to a *new* relay naming a session id it has never heard
-    // of. Neither is an answer, and which one happens is a race between a poll interval and a backoff.
-    if (this.deviceStates.get(sessionId) !== state) {
-      logger.warn(`boot for ${sessionId} abandoned (${reason}) after the session was dropped — nothing to answer`)
-      return
-    }
-    if (!requestId) {
-      logger.warn(`boot for ${sessionId} abandoned (${reason}) with no requestId — nothing to answer`)
-      return
-    }
-    this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: bootAbandonMessage(reason) })
-  }
-
-  // `requestId` is a parameter, never a field on `state`: `SessionBoots` numbers boots because two overlap,
-  // and a correlator hoisted onto shared state would answer the first request with the second's id.
-  // Optional because the relay's idle timer boots nothing — but every *browser* boot carries one.
-  private async handleDeviceBoot(sessionId: string, deviceId: string, fullErase = false, acceptH264 = false, tier?: { secureContext: boolean; external: boolean }, requestId?: string, warmTree = false, serviceTier?: ServiceTier, runReset?: RunResetRequest, observed = false, touchObservations = false): Promise<void> {
-    const state = this.deviceStates.get(sessionId)
-    // Split, because the two halves are not the same kind of nothing. No open control channel means the
-    // answer itself has nowhere to go, so this is the one abandonment that stays silent — and the caller
-    // learns from the relay instead, which declares the agent away and terminates the session. A missing
-    // `state` is answerable and now answered (#489's reasoning, on the boot path).
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (!state) {
-      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_NO_SESSION_STATE })
-      return
-    }
-    // The device is the session's, never the frame's (GHSA-5vwh-v5pm-gjc2). The relay checks the same; this holds when it
-    // is older than that check, or loses it. Before anything below: a refusal must leave the session's own boot and
-    // stream alone. No answer without a correlator, as an uncorrelated boot-error reads as a dead stream.
-    if (deviceId !== state.deviceId) {
-      logger.warn(`refused a boot of another device through the session of ${state.deviceId}`)
-      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_OTHER_DEVICE })
-      return
-    }
-
-    state.stream.forViewer(acceptH264, tier)
-    const boot = state.boots.begin()
-
-    // **The teardown runs inside the try, and that is a fix rather than tidying.** It ran before it, so a
-    // throw there rejected this handler into the bare `.catch(logger.error)` at its dispatch site: no
-    // `device:booting`, no ready, no error — and this boot had already begun, so the boot it
-    // superseded was gone as well. The caller then waited out the very deadline this change exists to
-    // end. `finally` is what stops the abandon reason outliving the boot that would have read it.
-    try {
-      state.appLogs.stop()
-      state.stream.stopCapture()
-      // A boot of a device that is already running starts its own capture below. Without stopping the
-      // last one here, every re-boot orphaned an audiotap-helper and left its poll running.
-      state.audio.stop()
-      state.input.stop()
-      state.boots.booted = false
-      state.stream.closeSocket()
-
-      this.sendOn(ws, { type: 'device:booting', sessionId })
-      const devices = await this.simctl.listDevices()
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-
-      const target = devices.find((d) => d.id === deviceId)
-      if (!target) throw new PlatformError(`Device not found: ${deviceId}`)
-      // A running device on another tier than the run asked for is restarted onto it: the services have to be off
-      // from launch, and replaying on whatever the last boot left is what the tier exists to stop.
-      const retier = !fullErase && this.tiers.needsRestart(target, serviceTier)
-      // Read before anything below changes it: a Full reset shuts the device down itself, and `unknown`
-      // (booting, shutting down) is a device paying a boot's cost now.
-      const cold = fullErase || retier || target.status !== 'booted'
-      // A device this boot brings up gets a new helper and fresh readings. One left from before was serving a
-      // simulator that is gone — shut down outside tapflow (DeviceHub quitting takes every one), or about to be
-      // — and kept, the boot waited out its respawn cooldown and started from the panel lit before.
-      if (cold) this.stopGuest(deviceId)
-      // Left shown, the soft keyboard is hidden after a restart once it has ever been hidden (iOS 26.5): remembered as
-      // shown, the first press of the keyboard button asked to hide it, and nothing happened. A new simulator comes up
-      // with it shown until then, and there the first press changes nothing either way (measured with both). A device
-      // still up is taken down below, and forgotten there once it is: a shutdown that fails leaves the keyboard shown.
-      if (target.status !== 'booted') state.input.softKeyboardVisible = false
-
-      if (fullErase) {
-        // `simctl erase` only accepts a shut-down device, and a device is often already running —
-        // it survives agent restarts and sessions that ended without a clean shutdown. Without this
-        // the boot fails outright (#439).
-        //
-        // Anything that is not `shutdown` gets the shutdown, not just `booted`: `toDeviceStatus`
-        // collapses `Booting` / `Shutting Down` / `Creating` into `unknown`, and `erase` refuses
-        // every one of them. Re-picking a device while its `device:shutdown` is still draining
-        // lands exactly there. `SimctlWrapper.shutdown` already tolerates an off device, so
-        // widening the condition costs nothing.
-        //
-        // This makes an unwanted reset *succeed* rather than fail, so it is only safe alongside the
-        // dashboard change that consumes the toggle after one use. The erase failing is what used
-        // to stand between a stale toggle and a wiped device.
-        // A runner still starting for this device would boot it back up mid-erase (`test-without-building` boots its
-        // destination), and one already serving would outlive the simulator it reads. The app is forgotten with it, as at
-        // a shutdown: a tree or a reach asked for until the next launch or install would start another.
-        this.app.forget(deviceId)
-        this.uiTreeReader.stopIfDevice(deviceId)
-        if (target.status !== 'shutdown') await this.simctl.shutdown(deviceId)
-        state.input.softKeyboardVisible = false // before the stale check: a newer boot may find the device up already
-        // The shutdown is an await, so a newer boot for this device may have overtaken us while it
-        // ran. Without this check the superseded boot goes on to erase a device the tester has
-        // since re-picked with the toggle off — the exact wipe-with-no-click this issue is about.
-        if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-        try {
-          await this.simctl.erase(deviceId)
-        } catch (err) {
-          // We powered the device off to make the erase possible. If the erase then fails, leaving
-          // it off strands the tester with a dead device on top of the error message, so put it
-          // back the way we found it and report the original failure.
-          //
-          // `=== 'booted'`, deliberately narrower than the `!== 'shutdown'` above: that one asks
-          // "does this need shutting down", this one asks "did we take it down". `unknown` covers
-          // `Shutting Down` (someone else was already stopping it) and `Creating` (never ran) —
-          // booting either would not be putting it back.
-          //
-          // The stale check matters as much: erase takes seconds, and a shutdown arriving mid-flight
-          // retires this boot. Recovering then would power a device back up right after the tester
-          // asked for it to stop — and the throw below is swallowed by the outer catch on the same
-          // stale check, so nothing would say why.
-          if (!boot.isStale() && target.status === 'booted') {
-            await this.simctl.boot(deviceId).catch(() => { /* the original error is what matters */ })
-          }
-          throw err
-        }
-        // After the erase, not before: a failed erase boots the device back as it was found, and the tier is part of
-        // that. The overrides live on the host, so the erase does not touch them either way.
-        this.tiers.prepare(target, serviceTier)
-        await this.simctl.boot(deviceId)
-      } else {
-        // Unconditionally, including when the list above said `booted`. That reading is already
-        // stale by the time we act on it — a tester can ⌘Q the simulator, or run `simctl shutdown`,
-        // in the width of one `xcrun` round trip — and skipping the boot on it is the only way to
-        // reach the wait below with *nothing bringing the device up*, which then costs the full
-        // deadline to discover. `SimctlWrapper.boot` swallows `Unable to boot device in current
-        // state: Booted`, so re-issuing it for a device that really is up costs one no-op
-        // subprocess and makes "the wait only ever runs after a boot was accepted" true.
-        if (retier) {
-          logger.info(`Service tier: restarting ${target.name} onto ${serviceTier!.name}`)
-          // As for a Full reset: a runner starting for this device would boot it back up mid-change.
-          this.app.forget(deviceId)
-          this.uiTreeReader.stopIfDevice(deviceId)
-          await this.simctl.shutdown(deviceId)
-          state.input.softKeyboardVisible = false
-          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-          this.tiers.prepare(target, serviceTier)
-        } else if (target.status === 'shutdown') {
-          this.tiers.prepare(target, serviceTier)
-        } else {
-          this.tiers.noteLeftRunning(target)
-        }
-        await this.bootWithZombieRecovery(deviceId)
-      }
-
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-
-      // `simctl boot` returns on initiation, so everything below used to run while the device was
-      // still coming up — measured 7.6s early (#486). The status sent with the chrome data was
-      // hardcoded `'booted'` over a value that had just been fetched and discarded, and
-      // `device:ready` went out a few lines later. A human is slower than the gap and rarely
-      // notices; `mcp-server` installs and taps the moment it sees ready, which is what #440's
-      // "No devices are booted" was.
-      // `isStale` rather than a check on the far side alone: this handler is fire-and-forget, so a
-      // shutdown arriving mid-wait retires this boot and leaves the poll spawning `xcrun simctl list`
-      // twice a second against a device that is now deliberately off — for the rest of the deadline,
-      // with nothing left that wants the answer.
-      const bootedDevice = await this.simctl.waitUntilBooted(deviceId, { isStale: boot.isStale })
-      // Before anything runs on the device: the network arm below starts nothing, and the run installs its app after the
-      // ready. Clearing an app now and installing it after leaves a clean container.
-      // A boot of a device already running keeps its tree runner (only an erase or a retier stops it), so a runner left
-      // from a capture is replaced before this reset reinstalls under it (#1297, pre-PR review).
-      // A warm boot that leaves observation off ends a capture as an `off` would — and may have overtaken that `off`,
-      // which then marks nothing (CodeRabbit, #1425): marked here, before this boot's reset reinstalls.
-      if (!cold && !observed) this.captures.markEnded(deviceId)
-      if (runReset && !cold) await this.captures.freshRunner(deviceId, boot.isStale, this.runnerReplaceWaitMs.reinstall)
-      const runResetReport = runReset ? await this.runReset.reset(deviceId, runReset, boot.isStale) : undefined
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // Arm the network injection while nothing is running on the device yet — dyld reads the
-      // environment at process start, so anything launched before this is unhooked for its whole life.
-      // Best-effort: the network toggle is opt-in and a device that cannot be armed says so through
-      // `network:state.available`, which is a better answer than a boot that fails for it.
-      this.inApp.forget(deviceId)
-      const armed = await this.network.arm(deviceId).then(() => true, (e: unknown) => {
-        logger.warn('could not arm the network injection:', (e as Error).message)
-        return false
-      })
-      // The app observer rides on the same injection: its directory, made private and emptied before any app runs,
-      // so nothing a previous boot left is read as this one's.
-      const prepared = await this.appObserver.prepare(deviceId).then(() => true, (e: unknown) => {
-        logger.warn('could not prepare the app observer:', (e as Error).message)
-        return false
-      })
-      // A boot a shutdown or a newer boot replaced since the prepare must not turn anything on (correctness review),
-      // the insert mark included: set before this check, a shutdown during the prepare would clear it and see it set again.
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      if (armed && prepared) this.inApp.arm(deviceId)
-      this.inApp.allowTrees(deviceId, armed && prepared && treeInAppSupported(target.osVersion))
-      // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
-      // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`AppObservation.boot`).
-      // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
-      // observed from their next boot (design review). An MCP client arms a running device with `capture:observe`.
-      // `AppObservation.boot` can answer true for a boot overtaken in its last write (the touch watch's): the boot count
-      // decides, before the marks below, which a newer boot may already have set (CodeRabbit, #1425).
-      if (!(await this.observation.boot(deviceId, { observed, touchObservations, automation: warmTree }, boot.isStale)) || boot.isStale()) {
-        this.abandonBoot(state, boot, sessionId, requestId); return
-      }
-      this.captures.markBooted(deviceId, { cold, observed })
-      // **Where it is held, before the first frame says so** (#910). The orientation is the device's, shared with
-      // DeviceHub and every viewer, so it is read and reported as it is, and a reload or a second viewer joins it
-      // there rather than turning it under the first. It is stood up only when there is nothing to report — no
-      // reading and nothing remembered — and **for a run**: a flow replays from the same orientation every time,
-      // whatever a person left the device in (`runReset` is a run's boot; review finding). Queued with the
-      // rotations, so one still in flight lands first. A multi-panel device reads its own through its helper.
-      if (!this.offeredDevices.isMultiPanel(deviceId)) await this.rotation.beforeFirstFrame(deviceId, Boolean(runReset))
-      // Another await — a multi-second one — and `presentDevice` below starts a helper process. A
-      // shutdown or a newer boot arriving in this gap would otherwise get a helper installed for the
-      // device it is taking down — and one that revives itself, so the stale reference outlives the
-      // boot that returns just below.
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      if (!(await this.presentDevice(state, bootedDevice, boot.isStale))) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // **A session with no frame cannot be told the turn**: no `session:chrome` goes out, and its viewer draws
-      // the device upright, as one always started. So that device is stood up, the old guarantee for the one
-      // viewer that still relies on it (review finding).
-      if (!this.offeredDevices.isMultiPanel(deviceId) && !state.frame.chrome && this.physical.last(deviceId) !== 'portrait') {
-        await this.rotation.standUp(deviceId)
-      }
-      // **A multi-panel device is usable only through its helper**, so the boot is not ready until the helper
-      // is, and a runtime that refuses it fails the boot with the reason. The device is shut down only if this
-      // boot brought it up: one that was already running (DeviceHub, another session) is left as it was found.
-      //
-      // No helper at all is a socket that closed before `presentDevice` built the channel: the boot carries on
-      // as a single-panel one does, and the relay loss that follows retires it — not a refusal to shut down for.
-      const guest = this.offeredDevices.isMultiPanel(deviceId) ? this.foldables.helper(deviceId) : undefined
-      if (guest) {
-        let limit: ReturnType<typeof setTimeout> | undefined
-        const ready = await Promise.race([
-          guest.whenReady(),
-          new Promise<boolean>((resolve) => { limit = setTimeout(() => resolve(false), this.helperBootReadyMs) }),
-        ]).finally(() => clearTimeout(limit))
-        if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-        if (!ready) {
-          const reason = guest.unavailableReason() ?? `the input helper was not ready within ${this.helperBootReadyMs / 1000}s`
-          this.stopGuest(deviceId)
-          if (cold) {
-            // As at any shutdown: a tree read during this boot may have a runner starting, which would boot it again.
-            this.app.forget(deviceId)
-            this.uiTreeReader.stopIfDevice(deviceId)
-            await this.simctl.shutdown(deviceId).catch(() => { /* reported below either way */ })
-          }
-          throw new PlatformError(`${bootedDevice.name} cannot be used on this Mac: ${reason}`)
-        }
-        // A run replays from the same orientation, as a single-panel device's does (the stand-up above); the Duo
-        // turns through its helper, so only once the helper is up.
-        // Re-described afterwards, as `input:rotate` does: the chrome sent while the helper came up carried the old
-        // turn. The panel poll the turn re-arms would correct it too, but up to its interval later.
-        // A newer boot can arrive while the turn waits in the queue: it neither turns for a boot already superseded
-        // nor goes on to open a stream over the newer one's.
-        if (runReset) {
-          await this.rotation.standUpFoldable(deviceId, boot.isStale)
-          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-          this.applyLitPanel(deviceId)
-        }
-      }
-
-      // **`device:ready` means a client can act on the device**, so a single-panel device's touch helper — started
-      // by `presentDevice` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
-      // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
-      const touchReady = this.offeredDevices.isMultiPanel(deviceId) ? null : state.input.awaitReady()
-      const streamWs = await state.stream.open()
-      await touchReady
-      if (boot.isStale()) {
-        streamWs.close()
-        this.abandonBoot(state, boot, sessionId, requestId)
-        return
-      }
-
-      state.stream.start(streamWs)
-      state.audio.start(streamWs)
-      state.boots.booted = true
-      // **"Driving", not "transitioned from off to on".** A tester who picks a simulator that was
-      // already running is choosing the device tapflow should act on, and `simctl boot` is issued on
-      // every path precisely so that case reaches here. Requiring an off→on transition would leave
-      // that device unowned and put the resolvers back to refusing between two live simulators.
-      this.ownedDevices.add(deviceId)
-      this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId, cold, serviceTier: this.tiers.reported(target), ...(runResetReport ? { runReset: runResetReport } : {}) } })
-      state.appLogs.resumeWatch()
-      // The unsolicited report the protocol names on `device:ready`. It follows the ready rather than
-      // riding inside it: a tester whose device just came up can arm the toggle in the same breath, and
-      // a boot that armed nothing still has to say so rather than leaving the control blank.
-      void this.networkRequests.report(sessionId)
-      if (this.offeredDevices.isMultiPanel(deviceId)) void this.postures.report(state)
-      // An automation client's first selector step would otherwise spend the runner's cold start inside its timeout, and
-      // a person Flow Capture records would have their first field read only after it (~12 s measured, #1135).
-      if (warmTree) this.uiTreeReader.warm(deviceId)
-      else this.uiTreeReader.unkeep(deviceId)
-
-      // Sync AppleKeyboards after ready — fire-and-forget so streaming isn't delayed.
-      // hw=Automatic lets the hardware layout follow the active input source on LANG1/CapsLock.
-      // By the time the user navigates to a text field the sync has already completed.
-      this.keyboards.afterBoot(state)
-
-    } catch (e) {
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // `firstLine`, not `e.message`: this reaches a toast, and node's first line is
-      // `Command failed: xcrun simctl boot <UDID>`, which says nothing and echoes the udid. That
-      // matters more now that the boot is issued unconditionally — a device caught mid `Shutting
-      // Down` refuses the boot, and refusing is correct (swallowing it would put us back to waiting
-      // on a device nobody is bringing up), so the refusal is what the tester reads.
-      this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: firstLine(e) })
-    } finally {
-      boot.end()
-    }
-  }
-
-  // Boot a device, auto-recovering from a vanished data dir. simctl lists the device
-  // as available but `boot` fails; erase regenerates the data and we retry once. Guarded
-  // by isDeviceMissingError so an unrelated boot failure never erases a healthy device.
-  private async bootWithZombieRecovery(deviceId: string): Promise<void> {
-    try {
-      await this.simctl.boot(deviceId)
-    } catch (e) {
-      if (!isDeviceMissingError(e)) throw e
-      logger.warn(`iOS device ${deviceId} data missing on disk — erasing to recover, retrying boot once`)
-      await this.simctl.erase(deviceId)
-      await this.simctl.boot(deviceId)
-    }
   }
 
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
@@ -1293,12 +958,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; payload?: unknown }): void {
     switch (msg.type) {
       case 'device:boot': {
-        // `external` and `automation` are added by the relay, never by the browser (see `DeviceBoot`).
+        // `external` and `automation` are added by the relay, never by the browser (see the protocol's `DeviceBoot`).
         const { deviceId, resetMode, acceptH264, secureContext, external, automation, serviceTier, runReset, observed, touchObservations } = msg.payload as { deviceId: string; resetMode?: string; acceptH264?: boolean; secureContext?: boolean; external?: boolean; automation?: boolean; serviceTier?: ServiceTier; runReset?: RunResetRequest; observed?: boolean; touchObservations?: boolean }
         const sessionId = msg.sessionId
         // `observed`: Flow Capture records this person. A relay that predates it sends none, and nobody is observed.
-        this.handleDeviceBoot(sessionId, deviceId, resetMode === 'full-erase', acceptH264 === true, { secureContext: !!secureContext, external: !!external }, msg.requestId, automation === true, serviceTier, runReset, observed === true, touchObservations === true)
-          .catch((e) => logger.error('handleDeviceBoot failed:', e))
+        this.deviceBoot.boot(this.deviceStates.get(sessionId), {
+          sessionId, deviceId, requestId: msg.requestId, fullErase: resetMode === 'full-erase', acceptH264: acceptH264 === true,
+          tier: { secureContext: !!secureContext, external: !!external }, warmTree: automation === true, serviceTier, runReset,
+          observed: observed === true, touchObservations: touchObservations === true,
+        }).catch((e) => logger.error('booting a device failed:', e))
         break
       }
       case 'device:shutdown': {
@@ -1631,7 +1299,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // opens a session for every device in `agent:register` and this Mac reports dozens. Taking the
     // first entry would pick whichever simulator simctl listed first, almost always a shut-down
     // one, which is worse than the `booted` alias it replaced: the alias at least found the device
-    // that was actually up. `booted` is set by handleDeviceBoot, so filtering on it is the liveness
+    // that was actually up. `booted` is set by a boot, so filtering on it is the liveness
     // check `AndroidAgent` gets for free from `getSerial` (its serial map is only populated on
     // launch).
     return this.soleOf([...this.deviceStates.values()].filter((s) => s.boots.booted))

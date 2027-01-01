@@ -293,7 +293,7 @@ export class SimctlWrapper {
    *
    * **Every status other than `booted` counts as still coming up, `shutdown` included.**
    * `toDeviceStatus` collapses `Booting` into `unknown`, and this only ever runs after a `boot` was
-   * accepted — `handleDeviceBoot` issues one on every path, deliberately including the one where
+   * accepted — `DeviceBoot.boot` issues one on every path, deliberately including the one where
    * the list already said `booted`, precisely so this sentence stays true. So a `shutdown` reading
    * here is the transition not yet observed, and failing on it would race a boot that was about to
    * succeed. A draft gave `shutdown` a 3s grace instead; it was removed, because the reading it

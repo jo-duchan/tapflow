@@ -277,7 +277,7 @@ describe('SimctlWrapper', () => {
       // Both halves matter. Without the sleep this spawns `xcrun simctl list` as fast as the event
       // loop allows for the whole deadline, and deleting it changes no other assertion here — every
       // other test passes an interval of 0. And production calls this with no interval at all
-      // (`IOSAgent.handleDeviceBoot`), so the default is the value that actually runs: at 500ms a
+      // (`DeviceBoot.boot`), so the default is the value that actually runs: at 500ms a
       // 1200ms deadline admits three readings, and a default of 0 would admit hundreds.
       const runner = transitioningRunner(['Booting'])
       const started = Date.now()
