@@ -23,14 +23,24 @@ export function showRecordingUploadFailure(recording: Blob, fileName: string, st
   // be 2 GB. Revoking the URL is what frees it.
   const url = URL.createObjectURL(recording)
 
+  // Where focus goes back to. Sonner forgets it when the tester tabs in through a toast that cannot be dismissed.
+  let outside = document.activeElement
+  const remember = ({ target }: FocusEvent) => {
+    if (target instanceof HTMLElement && !target.closest('[data-sonner-toaster]')) outside = target
+  }
+  document.addEventListener('focusin', remember)
+
   // Saving leaves the toast up, because the page cannot tell a finished download from a cancelled one.
   const save = () => {
     const a = document.createElement('a'); a.href = url; a.download = fileName; a.click()
   }
   const discard = (event: MouseEvent<HTMLButtonElement>) => {
-    // Sonner returns focus to where it came from when focus leaves the toasts, but not when the focused button is
-    // removed while another toast is up.
-    event.currentTarget.blur()
+    document.removeEventListener('focusin', remember)
+    if (document.activeElement === event.currentTarget) {
+      // Blur first: sonner answers focus leaving the toasts by moving it itself.
+      event.currentTarget.blur()
+      if (outside instanceof HTMLElement) outside.focus({ preventScroll: true })
+    }
     toast.dismiss(id)
     URL.revokeObjectURL(url)
   }

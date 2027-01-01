@@ -152,6 +152,21 @@ describe('useClientRecording — when the upload fails', () => {
     expect(from).toHaveFocus()
   })
 
+  it('gives focus back on Discard when the tester tabbed to it', async () => {
+    render(<button>Start recording</button>)
+    await failWith(answer(413, ''))
+    const from = screen.getByRole('button', { name: 'Start recording' })
+    from.focus()
+    // Three stops: the toast itself, Save recording, Discard.
+    await userEvent.tab()
+    await userEvent.tab()
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Discard' })).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
+    expect(from).toHaveFocus()
+  })
+
   it('keeps two failed recordings apart', async () => {
     const { hook } = await failWith(answer(413, ''))
     await recordAndStop(hook, answer(507, ''))

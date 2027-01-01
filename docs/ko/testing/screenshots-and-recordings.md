@@ -42,7 +42,7 @@ description: "QA 세션의 기기 화면을 PNG로 다운로드하거나 영상�
 ## 문제 해결 {#troubleshooting}
 
 - **Recordings 탭에 녹화 영상이 없습니다.** 72시간이 지나 만료됐거나 녹화 중에 세션이 끝났거나 세션을 나갔거나 저장 중에 탭을 닫았을 수 있습니다. 업로드하지 못한 영상도 목록에 나타나지 않습니다.
-- <strong>The recording could not be uploaded</strong> 알림은 영상을 업로드하지 못했을 때 표시됩니다. 크기 제한을 넘었다는 등의 이유도 함께 나옵니다. **Save recording**을 클릭하면 파일이 컴퓨터에 다운로드됩니다. 알림은 **Discard**를 클릭할 때까지 남아 있습니다. **Discard**를 클릭하면 영상이 삭제됩니다. 저장하기 전에 탭을 닫거나 새로고침해도 영상이 사라집니다.
+- <strong>The recording could not be uploaded</strong> 알림은 영상을 업로드하지 못했을 때 표시됩니다. 크기 제한을 넘었다는 등의 이유도 함께 나옵니다. **Save recording**을 클릭하면 파일이 컴퓨터에 다운로드됩니다. 알림은 **Discard**를 클릭할 때까지 남아 있습니다. **Discard**를 클릭하면 이 영상이 삭제됩니다. 저장하기 전에 탭을 닫거나 새로고침해도 영상이 사라집니다. 업로드 중에 연결이 끊겼다면 릴레이에 이미 저장됐을 수 있으니 **Recordings** 탭을 먼저 확인하세요.
 - <strong>Couldn't load recordings.</strong>가 표시되면 목록을 가져오지 못한 것입니다. 페이지를 새로고침하세요.
 
 ## 관련 문서 {#related}
