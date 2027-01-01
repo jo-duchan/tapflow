@@ -62,7 +62,8 @@ describe('the agent and its clock', () => {
   // A new message the agent handles has to be sorted: left out, it would count as over the moment it came.
   it('names every message the agent handles, and no other', () => {
     const source = readFileSync(new URL('../AndroidAgent.ts', import.meta.url), 'utf8')
-    const body = source.slice(source.indexOf('private handleRelayMessage('), source.indexOf('private async handleKeyInput('))
+    const start = source.indexOf('private handleRelayMessage(')
+    const body = source.slice(start, source.indexOf('\n  }\n', start))
     const handled = [...body.matchAll(/^ {6}case '([^']+)':/gm)].map((m) => m[1]!)
     expect(handled.length).toBeGreaterThan(30)
     expect([...handled].sort()).toEqual(Object.keys(ACTION_KINDS).sort())
