@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A malformed video parameter set no longer freezes the dashboard.** A 12-byte SPS could stop a viewer's browser tab for about 18 seconds, and a larger one could take gigabytes of the browser's memory. The dashboard now stops reading a malformed SPS at once, and the stream comes back when a valid one arrives, also after the browser's decoder rejected the bad one. Reported by @nicholaswilliamsons09.
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.
 - **An iOS simulator no longer stays silent until its next boot when the agent's first look at its processes finds none.** That can happen when the Mac is busy as the simulator starts. The agent now looks again every 1.5 seconds and starts the audio capture at the first look that finds them.
 - **The keyboard button shows the keyboard on the first press after an iOS simulator restarts.** When the simulator was shut down with the soft keyboard on screen, the first press did nothing and the keyboard came up on the second. The button also no longer looks pressed after the restart.

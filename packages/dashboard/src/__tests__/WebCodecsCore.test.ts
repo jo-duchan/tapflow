@@ -10,6 +10,7 @@ class MockVideoDecoder {
   decodeCalls: CapturedChunk[] = []
   decodeQueueSize = 0
   closed = false
+  state: 'configured' | 'closed' = 'configured'
   constructor(public init: { output: (f: unknown) => void; error: (e: unknown) => void }) {
     MockVideoDecoder.instances.push(this)
   }
@@ -17,7 +18,13 @@ class MockVideoDecoder {
     this.configureCalls.push(cfg)
   }
   decode(chunk: CapturedChunk) { this.decodeCalls.push(chunk) }
-  close() { this.closed = true }
+  // Like the spec: close() on a closed codec throws InvalidStateError.
+  close() {
+    if (this.state === 'closed') throw new DOMException('closed', 'InvalidStateError')
+    this.closed = true; this.state = 'closed'
+  }
+  /** A decode or config error the browser reports later: the codec closes, then error() runs. */
+  fail() { this.state = 'closed'; this.init.error(new DOMException('bad', 'EncodingError')) }
 }
 
 class MockEncodedVideoChunk {
@@ -189,5 +196,61 @@ describe('WebCodecsCore — onFrame / close', () => {
     const dec = MockVideoDecoder.instances[0]
     d.close()
     expect(dec.closed).toBe(true)
+  })
+})
+
+describe('WebCodecsCore — a parameter set the decoder refuses', () => {
+  it('survives an SPS too short for a codec string and recovers on the next valid one', () => {
+    const d = new WebCodecsCore(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    d.decode(nal(0x67, 0x42)); d.decode(PPS())
+    expect(() => d.decode(IDR())).not.toThrow()
+    expect(MockVideoDecoder.instances).toHaveLength(0)
+    feedReady(d)
+    expect(MockVideoDecoder.instances).toHaveLength(1)
+    expect(MockVideoDecoder.instances[0].configureCalls).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('drops a decoder whose configure threw, so the next IDR builds a new one', () => {
+    const d = new WebCodecsCore(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const configure = vi.spyOn(MockVideoDecoder.prototype, 'configure')
+      .mockImplementationOnce(() => { throw new TypeError('unsupported') })
+    feedReady(d)
+    expect(MockVideoDecoder.instances[0].closed).toBe(true)
+    d.decode(IDR())
+    expect(MockVideoDecoder.instances).toHaveLength(2)
+    expect(MockVideoDecoder.instances[1].configureCalls).toHaveLength(1)
+    configure.mockRestore(); warn.mockRestore()
+  })
+
+  it('builds a new decoder at the next IDR after the browser closes one with an error', () => {
+    const d = new WebCodecsCore(() => {})
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    feedReady(d)
+    MockVideoDecoder.instances[0].fail()
+    d.decode(IDR()) // same SPS: only the error callback can have dropped the closed decoder
+    expect(MockVideoDecoder.instances).toHaveLength(2)
+    expect(MockVideoDecoder.instances[1].configureCalls).toHaveLength(1)
+    err.mockRestore()
+  })
+
+  it('close() does not throw when the browser already closed the decoder', () => {
+    const d = new WebCodecsCore(() => {})
+    feedReady(d)
+    MockVideoDecoder.instances[0].state = 'closed' // closed, error() not yet delivered
+    expect(() => d.close()).not.toThrow()
+  })
+
+  it('does not throw when a new SPS arrives after the browser closed the decoder', () => {
+    const d = new WebCodecsCore(() => {})
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    feedReady(d)
+    MockVideoDecoder.instances[0].state = 'closed' // closed, error() not yet delivered
+    expect(() => d.decode(nal(0x67, 0x42, 0x00, 0x1e, 0xbb))).not.toThrow()
+    d.decode(IDR())
+    expect(MockVideoDecoder.instances).toHaveLength(2)
+    err.mockRestore()
   })
 })

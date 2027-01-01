@@ -42,6 +42,26 @@ function baselinePreamble(w: BitWriter) {
   w.bit(0)         // frame_cropping_flag
 }
 
+// The reported shape: pic_order_cnt_type 1 with a cycle count of 10^8 and no data after it.
+// Reading past the end as zeros ran the loop to completion, about 12 s per parse.
+function endlessCycleSps(): Uint8Array {
+  const w = new BitWriter()
+  w.bitsN(66, 8); w.bitsN(0, 8); w.bitsN(31, 8)
+  w.ue(0)           // seq_parameter_set_id
+  w.ue(0)           // log2_max_frame_num_minus4
+  w.ue(1)           // pic_order_cnt_type = 1
+  w.bit(0)          // delta_pic_order_always_zero_flag
+  w.ue(0); w.ue(0)  // offset_for_non_ref_pic, offset_for_top_to_bottom_field (se 0)
+  w.ue(100_000_000) // num_ref_frames_in_pic_order_cnt_cycle
+  return w.toNal()
+}
+
+function padded(nal: Uint8Array, extra: number): Uint8Array {
+  const out = new Uint8Array(nal.length + extra)
+  out.set(nal)
+  return out
+}
+
 describe('parseSpsVui', () => {
   it('reads max_num_reorder_frames / max_dec_frame_buffering from bitstream_restriction', () => {
     const w = new BitWriter()
@@ -155,5 +175,27 @@ describe('rewriteSpsLowLatency', () => {
     baselinePreamble(w)
     w.bit(0) // vui present = 0
     expect(rewriteSpsLowLatency(w.toNal())).toBeNull()
+  })
+
+  it('returns null for an SPS whose fields run past its end, without walking the count', { timeout: 1000 }, () => {
+    expect(rewriteSpsLowLatency(endlessCycleSps())).toBeNull()
+    expect(() => parseSpsVui(endlessCycleSps())).toThrow(RangeError)
+  })
+
+  it('returns null for an SPS larger than any real one', () => {
+    // The same SPS is rewritten when it isn't padded (first test in this block).
+    expect(rewriteSpsLowLatency(padded(vuiNoRestrictionSps(1), 5000))).toBeNull()
+  })
+
+  it('still rewrites an SPS whose trailing zero byte a NAL split dropped', () => {
+    const sps = vuiNoRestrictionSps(1)
+    expect(sps[sps.length - 1]).toBe(0) // the fixture carries no rbsp_stop_one_bit
+    expect(rewriteSpsLowLatency(sps.subarray(0, -1))).not.toBeNull()
+  })
+
+  it('leaves an SPS with more reference frames than the spec allows unrewritten', () => {
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(16))).not.toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(17))).toBeNull()
+    expect(rewriteSpsLowLatency(vuiNoRestrictionSps(2 ** 31 - 1))).toBeNull()
   })
 })
