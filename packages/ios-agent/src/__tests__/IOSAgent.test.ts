@@ -118,6 +118,7 @@ import { IOSAgent, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
 import type { OfferedDevices } from '../OfferedDevices'
 import type { ScreenReads } from '../ScreenReads'
 import { SessionBoots } from '../SessionBoots'
+import type { SessionFrame } from '../DeviceFrames'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
 import { AudioCaptureStreamer } from '../AudioCaptureStreamer'
@@ -3335,6 +3336,8 @@ describe('IOSAgent', () => {
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
         // Left turned by the person: the reset turns it back.
         ;(agent as unknown as { physical: { note: (id: string, o: string) => void } }).physical.note('dev-1', 'landscapeLeft')
+        const state = [...(agent as unknown as { deviceStates: Map<string, { frame: SessionFrame }> }).deviceStates.values()][0]!
+        Object.assign(state.frame, { chrome: { buttons: [] }, rotation: 270 })
         vi.mocked(simctl.rotate).mockClear()
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rr', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rr')).toBeDefined(), { timeout: 3000 })
@@ -3344,6 +3347,8 @@ describe('IOSAgent', () => {
         })
         expect(calls).toEqual(['bootstatus', 'reinstall:com.app', 'keychain', 'privacy', 'location', 'keyboard'])
         expect(simctl.rotate).toHaveBeenCalledWith('dev-1', 'portrait')
+        // Its viewer's frame is turned back with it.
+        expect(sent.filter((m) => m.type === 'session:chrome').at(-1)).toMatchObject({ payload: { streamRotation: 0 } })
         agent.disconnect()
         browser.close()
       })
@@ -4838,12 +4843,21 @@ describe('IOSAgent', () => {
     // seed of `true` is the silent success this whole issue is about.
     const noWriteBranches: Array<[string, Record<string, unknown>]> = [
       ['a home press-down', { name: 'home', phase: 'down' }],
-      // `mockSimctl` reports no typeId, so DeviceChromeLoader finds nothing and `loadedChrome`
+      // `mockSimctl` reports no typeId, so DeviceChromeLoader finds nothing and `frame.chrome`
       // stays null for this whole suite — this pair covers the "no chrome button matched" branch.
-      // The narrower `usagePage > 0 && usage > 0` sub-guard inside it is unreached here and
-      // untested; it predates this change.
+      // The matched button is below; the narrower `usagePage > 0 && usage > 0` sub-guard is untested.
       ['a button with no chrome entry', { name: 'volume-up' }],
     ]
+
+    it('presses the button the frame its viewer has names', async () => {
+      const { browser, agent, th } = await bootedSession()
+      const state = [...(agent as unknown as { deviceStates: Map<string, { frame: SessionFrame }> }).deviceStates.values()][0]!
+      Object.assign(state.frame, { chrome: { buttons: [{ name: 'volume-up', usagePage: 12, usage: 233 }] } })
+      browser.send(JSON.stringify({ type: 'input:button', sessionId: agent.sessionId!, requestId: 'rq-vol', payload: { name: 'volume-up', phase: 'down' } }))
+      await vi.waitFor(() => expect(th.pressButtonDown).toHaveBeenCalledWith(12, 233))
+      agent.disconnect()
+      browser.close()
+    })
 
     for (const [label, payload] of noWriteBranches) {
       it(`does not invent a failure for ${label} on a healthy channel`, async () => {
@@ -4924,7 +4938,7 @@ describe('IOSAgent', () => {
 
     it('stops a helper that input created while a boot was still in flight', async () => {
       // handleDeviceBoot clears the helper up front and then awaits simctl. An input arriving
-      // inside that window builds a fresh one through ensureTouchHelper, and sendChromeData
+      // inside that window builds a fresh one through ensureTouchHelper, and presentDevice
       // later replaces it. That used to leak one child process; now the orphan revives itself
       // for the life of the agent with nothing left holding a reference to stop it.
       const simctl = mockSimctl(false)
@@ -4962,7 +4976,7 @@ describe('IOSAgent', () => {
     it('does not install a helper onto a state that a reconnect has already dropped', async () => {
       // What retiring the boots before `cleanupDeviceState` is actually for. A boot awaiting simctl holds its
       // own reference to the state, and `_scheduleReconnect`'s `deviceStates.clear()` does not
-      // reach it. `sendChromeData`'s `!this.ws` guard covers the window only until the reconnect
+      // reach it. `presentDevice`'s `!this.ws` guard covers the window only until the reconnect
       // completes — after that the socket is live again and the abandoned boot goes on to build a
       // TouchHelper nobody owns, which a self-reviving helper would keep respawning for the life
       // of the agent with nothing left to stop it.
@@ -5793,7 +5807,7 @@ describe('IOSAgent', () => {
       //     than the arrival, and the stream handoff between the two outlasts 30ms;
       //   - releasing the wait as soon as it had been called still ran ahead of the mutated path,
       //     because `openStreamWs` sits between the mutation site and `device:ready`.
-      // `sendChromeData` is the first thing after the wait and it sends `session:deviceInfo`
+      // `presentDevice` is the first thing after the wait and it sends `session:deviceInfo`
       // synchronously, so with the await gone it arrives with nothing in front of it to hide behind.
       const simctl = mockSimctl(false)
       let releaseWait = (): void => {}
@@ -5819,9 +5833,9 @@ describe('IOSAgent', () => {
       // `device:ready` too, and not only `session:deviceInfo`. The recording is already running, so
       // this reads whatever arrived during the 300ms above rather than waiting again — and without
       // it, moving the `sendMsg({ type: 'device:ready' })` above the wait while leaving
-      // `sendChromeData` below it passes this test, which is #486 itself restored.
+      // `presentDevice` below it passes this test, which is #486 itself restored.
       expect(await waitForTypeOrNull(browser, 'device:ready', 0)).toBeNull()
-      // In-process and hop-free: `sendChromeData` constructs the helper synchronously, before either
+      // In-process and hop-free: `presentDevice` constructs the helper synchronously, before either
       // message goes out, so this holds even if a socket were slower than the deadline above.
       expect(MockTouchHelper.mock.results).toHaveLength(0)
 
@@ -5992,7 +6006,7 @@ describe('IOSAgent', () => {
     })
 
     it('sends no chrome to a socket that closed while the boot was waiting', async () => {
-      // `sendChromeData` gated on the socket being *present*, so a boot that lost it mid-wait pushed the
+      // `presentDevice` gated on the socket being *present*, so a boot that lost it mid-wait pushed the
       // chrome into a buffer nobody flushes — and its `device:ready` was then dropped by `sendMsg`'s own
       // check, leaving the caller with neither the data nor an answer. Observed through the helper, which
       // that function builds immediately after the guard.
@@ -6516,7 +6530,7 @@ describe('IOSAgent', () => {
       })
 
       // The chrome load is awaited now, and a newer boot can land during it. The stale load must neither be
-      // sent nor stored: the button path reads `loadedChrome`, and a slow old load finishing after a fast new
+      // sent nor stored: the button path reads `frame.chrome`, and a slow old load finishing after a fast new
       // one would put the wrong device's buttons under the tester's clicks.
       it('drops a chrome load that a newer boot overtook', async () => {
         const chromeOf = (tag: string) => ({ framePng: tag } as unknown as ChromeData)
@@ -6541,8 +6555,8 @@ describe('IOSAgent', () => {
         releaseFirst(chromeOf('OLD'))
         await new Promise((r) => setTimeout(r, 100))
         expect(chromes).toEqual(['NEW'])
-        const states = [...(agent as unknown as { deviceStates: Map<string, { loadedChrome: ChromeData | null }> }).deviceStates.values()]
-        expect(states[0].loadedChrome).toEqual(chromeOf('NEW'))
+        const states = [...(agent as unknown as { deviceStates: Map<string, { frame: { chrome: ChromeData | null } }> }).deviceStates.values()]
+        expect(states[0].frame.chrome).toEqual(chromeOf('NEW'))
         agent.disconnect(); browser.close()
       })
 
@@ -8209,7 +8223,7 @@ describe('IOSAgent', () => {
     // A fresh viewer starts portrait, so the simulator has to as well — before the chrome goes out,
     // which constructs the touch helper synchronously.
     //
-    // Mutation: drop the boot reset, or move it after `sendChromeData`.
+    // Mutation: drop the boot reset, or move it after `presentDevice`.
     it('stands the simulator up on boot, before describing it', async () => {
       const { browser, agent, sim } = await setupSession()
       expect(sim.rotate).toHaveBeenCalledWith('dev-1', 'portrait')

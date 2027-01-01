@@ -400,7 +400,7 @@ Five things about it are easy to undo by accident:
   does not, and they answer different questions: writes are gated on the first, replacement
   decisions on the second. Gating replacement on readiness would spawn a second helper while the
   first was still starting.
-  This window is not only reached after a death. `sendChromeData` starts a fresh helper on every
+  This window is not only reached after a death. `presentDevice` starts a fresh helper on every
   boot, so **a client that acted on `device:ready` at once landed inside it** — an MCP caller tapping
   as soon as `boot_device` returned, and a flow whose first step was an input (#1114). So a boot now
   holds `device:ready` until the helper is ready (`awaitTouchReady`, ~185ms measured, overlapping the
@@ -444,7 +444,7 @@ Five things about it are easy to undo by accident:
   every few seconds for the life of the agent, with no input and no user involved. The window
   bounds it whatever the lifetime, and it self-clears, so a session that briefly could not start a
   helper is not left without input until the device is rebooted.
-- **A helper must never outlive the reference to it.** `sendChromeData` stops the outgoing helper,
+- **A helper must never outlive the reference to it.** `presentDevice` stops the outgoing helper,
   and `cleanupDeviceState`'s callers `retire` the session's boots (`SessionBoots`) so a boot still awaiting simctl cannot install one onto
   a state that reconnect has already dropped. Both used to leak a single child process; a
   self-reviving one would respawn for the life of the agent with nothing left to stop it.
