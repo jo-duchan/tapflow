@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { Toaster } from '@/components/ui/sonner'
@@ -165,6 +165,28 @@ describe('useClientRecording — when the upload fails', () => {
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
     expect(from).toHaveFocus()
+  })
+
+  it('gives focus back on Discard when the click did not move focus to it', async () => {
+    render(<button>Start recording</button>)
+    await failWith(answer(413, ''))
+    const from = screen.getByRole('button', { name: 'Start recording' })
+    from.focus()
+    // Safari does not focus a button that is clicked.
+    act(() => { screen.getByRole('button', { name: 'Save recording' }).focus() })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
+    expect(from).toHaveFocus()
+  })
+
+  it('leaves focus alone on Discard when it is outside the notice', async () => {
+    render(<><button>Start recording</button><button>Home</button></>)
+    await failWith(answer(413, ''))
+    screen.getByRole('button', { name: 'Start recording' }).focus()
+    screen.getByRole('button', { name: 'Home' }).focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Home' })).toHaveFocus()
   })
 
   it('keeps two failed recordings apart', async () => {

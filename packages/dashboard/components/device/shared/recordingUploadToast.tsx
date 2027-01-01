@@ -36,11 +36,15 @@ export function showRecordingUploadFailure(recording: Blob, fileName: string, st
   }
   const discard = (event: MouseEvent<HTMLButtonElement>) => {
     document.removeEventListener('focusin', remember)
-    if (document.activeElement === event.currentTarget) {
+    // Anywhere in the toast, not just this button: Safari does not focus a button that is clicked.
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && event.currentTarget.closest('[data-sonner-toast]')?.contains(focused)) {
       // Blur first: sonner answers focus leaving the toasts by moving it itself.
-      event.currentTarget.blur()
+      focused.blur()
       if (outside instanceof HTMLElement) outside.focus({ preventScroll: true })
     }
+    // Sonner's history keeps this closure, which would keep the page's element with it.
+    outside = null
     toast.dismiss(id)
     URL.revokeObjectURL(url)
   }

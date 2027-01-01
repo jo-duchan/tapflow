@@ -42,7 +42,7 @@ The video format depends on your browser: `.mp4` where the browser can record MP
 ## Troubleshooting {#troubleshooting}
 
 - **A recording is missing from the Recordings tab.** It may have expired after 72 hours, the session ended or you left it while recording, or you closed the tab while it was saving. A recording that could not be uploaded is not in the list either.
-- **The recording could not be uploaded.** The notice gives the reason, for example that the recording is over the size limit. Click **Save recording** to download the file to your computer. The notice stays until you click **Discard**, which throws that copy away. Closing or reloading the tab before you save loses it too. If the connection dropped during the upload, check the **Recordings** tab first: the relay may already have saved the recording.
+- **The recording could not be uploaded.** The notice gives the reason, for example that the recording is over the size limit. Click **Save recording** to download the file to your computer. The notice stays until you click **Discard**, which throws that copy away. Closing or reloading the tab before you save loses it too. If the connection dropped during the upload, the relay may already have saved the recording. To check, switch to the **Comments** tab and back to **Recordings**.
 - **Couldn't load recordings.** means the list could not be fetched. Reload the page.
 
 ## Related {#related}
