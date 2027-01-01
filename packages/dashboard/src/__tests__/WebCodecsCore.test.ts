@@ -225,16 +225,22 @@ describe('WebCodecsCore — a parameter set the decoder refuses', () => {
     configure.mockRestore(); warn.mockRestore()
   })
 
-  it('builds a new decoder after the browser closes one with an error, and closes cleanly', () => {
+  it('builds a new decoder at the next IDR after the browser closes one with an error', () => {
     const d = new WebCodecsCore(() => {})
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     feedReady(d)
     MockVideoDecoder.instances[0].fail()
-    d.decode(nal(0x67, 0x42, 0x00, 0x1e, 0xbb)); d.decode(IDR()) // a corrected SPS
+    d.decode(IDR()) // same SPS: only the error callback can have dropped the closed decoder
     expect(MockVideoDecoder.instances).toHaveLength(2)
-    MockVideoDecoder.instances[1].fail()
-    expect(() => d.close()).not.toThrow()
+    expect(MockVideoDecoder.instances[1].configureCalls).toHaveLength(1)
     err.mockRestore()
+  })
+
+  it('close() does not throw when the browser already closed the decoder', () => {
+    const d = new WebCodecsCore(() => {})
+    feedReady(d)
+    MockVideoDecoder.instances[0].state = 'closed' // closed, error() not yet delivered
+    expect(() => d.close()).not.toThrow()
   })
 
   it('does not throw when a new SPS arrives after the browser closed the decoder', () => {
