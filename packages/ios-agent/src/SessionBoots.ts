@@ -34,7 +34,7 @@ export class SessionBoots {
   private readonly reasons = new Map<number, BootAbandonReason>()
 
   /** Moves with every boot, shutdown and relay loss. It starts at 0 in each session state, so an equal number does not
-   *  mean the same state. `handleNetworkSet` compares it so on purpose: a reconnect that restarted nothing does not refuse
+   *  mean the same state. `NetworkRequests.set` compares it so on purpose: a reconnect that restarted nothing does not refuse
    *  its request. Within one state, ask `staleAfterRestart`. */
   get seq(): number { return this.latest }
 
