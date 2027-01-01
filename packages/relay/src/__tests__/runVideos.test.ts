@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
+import http from 'http'
 import os from 'os'
 import path from 'path'
 import { RelayServer } from '../RelayServer'
@@ -302,6 +303,32 @@ describe('flow run videos', () => {
     await open(id)
     expect((await call('GET', `${v(id)}/index`)).status).toBe(401)
     expect((await call('GET', v(id))).status).toBe(401)
+  })
+
+  // A viewer who closes the player mid-download aborts the request. `pipe` does not destroy its source when the
+  // response goes, so without the explicit destroy each abort kept one descriptor open until the relay restarted.
+  // Counted through the process's open descriptors, the same way and for the same reason as the build download's
+  // test. Mutation: drop `res.on('close', ...)` in `handleVideoData`, and the count climbs by one per abort.
+  it.skipIf(process.platform === 'win32')('closes the file when a viewer abandons the video download', async () => {
+    const id = await newRun(1)
+    await open(id)
+    expect((await chunk(id, 0, Buffer.alloc(8 * 1024 * 1024, 7))).status).toBe(200)   // large enough not to finish in one tick
+    const openFiles = () => fs.readdirSync('/dev/fd').length
+
+    const before = openFiles()
+    for (let i = 0; i < 8; i++) {
+      await new Promise<void>((resolve) => {
+        const req = http.request(
+          { hostname: '127.0.0.1', port, path: v(id), headers: bearer(PAT_VIEW) },
+          (res) => { res.once('data', () => { req.destroy(); resolve() }) },
+        )
+        req.on('error', () => resolve())
+        req.end()
+      })
+    }
+    await new Promise((r) => setTimeout(r, 200))
+
+    expect(openFiles() - before).toBeLessThan(4)
   })
 
   // ── the disk cap, on the append path ──────────────────────────────────────

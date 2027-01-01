@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An iPhone Duo simulator keeps taking input after a fold, a turn or a button press.** The agent stopped the working input helper inside the simulator about 10 seconds after a turn or a key press and 31 seconds after a fold, and input sent before the next one was ready was lost.
 - **An Android emulator started again outside tapflow streams its own screen.** When tapflow had launched that emulator before, a new boot used the port it had then. If another emulator had taken the port, the session showed that emulator's screen and sent it the touches.
 - **An iOS build with a read-only folder in its `.app` installs.** The install failed with an `EACCES: permission denied` error about a temporary file, after the app it was replacing had been removed, and left its temporary files on the Mac.
+- **A run video download that the viewer abandons no longer keeps the video file open on the relay.** Each abandoned download kept one file descriptor open until the relay restarted, and enough of them stopped the relay from accepting connections. This is hardening rather than a vulnerability, since it needs a team member's credentials (see `SECURITY.md`). Thanks to @m0nk3ygod for the report.
 - **An Android app that closes no longer leaves a warning in the agent's log.** Its log stream now ends at the next check, about a second after the app closes. It used to stay for three checks and end with `app log stream failed`.
 
 ## [0.39.1] - 2026-12-30
