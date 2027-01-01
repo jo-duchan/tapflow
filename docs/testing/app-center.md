@@ -39,7 +39,9 @@ Which app the build joins depends on its bundle ID and on the app selected in th
    - Android: an `.apk`.
 3. Optionally, set **Status (optional)** and **Label (optional)**. The status is the build's [review status](#review-status). The default, **None**, leaves it unset. The label is a note shown on the row and matched by search, such as a branch name or `staging, feature X`.
 4. Optionally, open **Override version** to show a version or build number other than the file's. A field left empty keeps the file's value.
-5. Click **Upload**. The dialog closes, and an **Uploading build…** notice stays while the file is sent. When the upload finishes, the notice reads **Build uploaded** and the build appears in the list. If it fails, the notice gives the reason.
+5. Click **Upload**. The dialog closes, and an **Uploading build…** notice stays while the file is sent. When the upload finishes, the notice reads **Build uploaded** and the build appears in the list.
+
+If the upload fails, the notice shows the file name and an error message. Before switching apps, click **Retry** in the notice to choose a file again without reentering the build details.
 
 A build file can be up to 500 MB, unless your operator changed the limit.
 

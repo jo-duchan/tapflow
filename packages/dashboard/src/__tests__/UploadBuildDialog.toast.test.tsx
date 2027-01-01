@@ -237,6 +237,8 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
       expect(toast.error).toHaveBeenCalledWith('Unsupported file format', expect.objectContaining({
         id: 'upload-toast-1',
         action: { label: 'Retry', onClick: expect.any(Function) },
+        duration: Infinity,
+        closeButton: true,
         dismissible: true,
       }))
     })
@@ -254,6 +256,8 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
       expect(toast.error).toHaveBeenCalledWith('Failed to upload build', expect.objectContaining({
         id: 'upload-toast-1',
         action: { label: 'Retry', onClick: expect.any(Function) },
+        duration: Infinity,
+        closeButton: true,
         dismissible: true,
       }))
     })
@@ -372,6 +376,9 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     FakeXMLHttpRequest.instances[1]!.emit('error')
     await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('Failed to upload build',
       expect.objectContaining({ id: 'late', action: undefined })))
+    const late = vi.mocked(toast.error).mock.calls[1]![1]
+    expect(late?.duration).toBeUndefined()
+    expect(late?.closeButton).toBeFalsy()
     act(() => first.action!.onClick({ preventDefault: vi.fn() }))
     expect(screen.getByRole('button', { name: 'Upload build' })).toHaveAttribute('aria-expanded', 'false')
   })
@@ -400,7 +407,7 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled()
   })
 
-  it.each(['onAutoClose', 'onDismiss'] as const)('returns focus only for the Retry removed by %s', async close => {
+  it.each(['Retry', 'Close', 'Toast'] as const)('returns focus only when dismissing the toast with %s focused', async target => {
     const { unmount } = render(<><UploadBuildDialog onSuccess={vi.fn()} canWrite /><ol data-sonner-toaster /></>)
     const trigger = screen.getByRole('button', { name: 'Upload build' })
     for (const id of ['pending', 'first', 'second']) {
@@ -417,15 +424,20 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     const marker = (i: number) => vi.mocked(toast.loading).mock.calls[i]![1]!.classNames?.actionButton
     appendToastDom(toaster, 'Uploading build…', 'Cancel', marker(0))
     const [first, second] = vi.mocked(toast.error).mock.calls.map(([, opts], i) => {
-      const { id, action, [close]: onClose } = opts ?? {}
-      if (!onClose || id === undefined) throw new Error(`Missing toast ID or ${close}`)
+      const { id, action, onDismiss } = opts ?? {}
+      if (!onDismiss || id === undefined) throw new Error('Missing toast ID or onDismiss')
       expect(action).toMatchObject({ label: 'Retry' })
       const { toastEl, actionBtn } = appendToastDom(toaster, 'Upload failed', 'Retry', marker(i + 1))
-      return { actionBtn, remove: () => { onClose({ id }); toastEl.remove() } }
+      toastEl.className = opts?.className ?? ''
+      const closeBtn = document.createElement('button')
+      closeBtn.setAttribute('data-close-button', 'true')
+      toastEl.appendChild(closeBtn)
+      const focused = { Retry: actionBtn, Close: closeBtn, Toast: toastEl }[target]
+      return { focused, remove: () => { onDismiss({ id }); toastEl.remove() } }
     })
-    second.actionBtn.focus()
+    second.focused.focus()
     first.remove()
-    expect(second.actionBtn).toHaveFocus()
+    expect(second.focused).toHaveFocus()
     second.remove()
     expect(trigger).toHaveFocus()
 
@@ -521,7 +533,7 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
       expect(document.activeElement).toBe(uploadBuildBtn)
     })
 
-    // Auto-dismissing the error toast later does not drop focus onto document.body.
+    // Dismissing the error toast later does not drop focus onto document.body.
     toastEl.remove()
     expect(document.activeElement).toBe(uploadBuildBtn)
   })

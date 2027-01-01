@@ -84,10 +84,9 @@ function focusFirstLiveControl(root: ParentNode | null, removedAction: HTMLEleme
 }
 
 /**
- * Return keyboard focus to the "Upload build" trigger button before removing this upload
- * toast's `Cancel` or `Retry` action so unmounting the focused button does not drop focus onto
- * `document.body` (and does not leave focus on an auto-dismissing toast). When the trigger
- * is no longer connected (e.g. the user navigated away from App Center while the upload ran),
+ * Return keyboard focus to the "Upload build" trigger before removing the focused Cancel
+ * button or retry toast. The toast itself is a tab stop, so mark the whole toast once
+ * a retry is available. If the trigger is gone (e.g. the user left App Center),
  * fall back to a live focusable control in the current page (`main`, then `document.body`
  * outside the toaster). Scoped to `actionMarker` so concurrent uploads never move focus off
  * another upload's still-mounted `Cancel` button or any unrelated control.
@@ -98,8 +97,7 @@ function moveFocusOffRemovedToastAction(
 ) {
   if (typeof document === 'undefined') return
   const active = document.activeElement
-  if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
-  if (!active.classList.contains(actionMarker)) return
+  if (!(active instanceof HTMLElement) || !active.closest(`.${actionMarker}`)) return
   if (trigger?.isConnected && !trigger.disabled && !isHiddenOrDisabledSubtree(trigger)) {
     trigger.focus({ preventScroll: true })
     if (document.activeElement === trigger) return
@@ -282,6 +280,9 @@ function AppUploadDialog({ onSuccess, appId }: UploadProps) {
         toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
           id: toastId,
           description: fileName,
+          className: canRetry ? actionMarker : undefined,
+          duration: canRetry ? Infinity : undefined,
+          closeButton: canRetry,
           action: canRetry ? {
             label: 'Retry',
             onClick: (event) => {
@@ -296,7 +297,6 @@ function AppUploadDialog({ onSuccess, appId }: UploadProps) {
               openDialog(details)
             },
           } : undefined,
-          onAutoClose: closeRetry,
           onDismiss: closeRetry,
           dismissible: true,
         })
