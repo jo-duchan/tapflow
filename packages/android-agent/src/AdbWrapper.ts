@@ -509,7 +509,7 @@ export class AdbWrapper {
    *
    * **The last two are the same shape, and the value is what tells them apart** — a caller comparing
    * `offline` against what it asked for learns which of the two it got, and that is the only place
-   * that distinction exists. It is load-bearing: `AndroidAgent.classifyWrite` reads it to decide
+   * that distinction exists. It is load-bearing: `classifyWrite` in `NetworkRequests.ts` reads it to decide
    * between `unsupported-device` (the device answered and had not moved) and `state-unconfirmed`
    * (nothing was observed, or a network was still there). Returning the requested value in the disagreement branch would collapse
    * them. Neither is a claim about permanence — see the members' own docs for why.
