@@ -15,7 +15,7 @@ interface Internals {
   initDeviceStates(sessions: Array<{ deviceId: string; sessionId: string }>): void
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
-  installBuild(...args: unknown[]): Promise<void>
+  builds: { install(...args: unknown[]): Promise<void> }
   observation: { nameApp(deviceId: string, bundleId: string): Promise<void> }
   screen: { readApp(deviceId: string): Promise<ObserverRead> }
   captures: { reinstallWaits(udid: string): boolean; freshRunner(udid: string, isStale: () => boolean, waitMs: number): Promise<boolean> }
@@ -38,7 +38,7 @@ function setup() {
   const sent: AgentControlOutbound[] = []
   internals.sendMsg = (msg) => { log.push(msg.type); sent.push(msg) }
   const builds: Build[] = []
-  internals.installBuild = (...args) => {
+  internals.builds.install = (...args) => {
     log.push('build')
     return new Promise<void>((resolve, reject) => { builds.push({ resolve, reject, args }) })
   }

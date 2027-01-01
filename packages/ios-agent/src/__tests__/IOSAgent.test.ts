@@ -349,10 +349,10 @@ describe('IOSAgent', () => {
       expect(simctl.screenshot).not.toHaveBeenCalled()
     })
 
-    // installBuild: extract .app.zip / .tar.gz to a temp dir, then simctl install the .app.
+    // BuildInstaller: extract .app.zip / .tar.gz to a temp dir, then simctl install the .app.
     // The real simulator install+launch (fidelity/exec-bit) is manual QA; here we verify the
     // archive branch resolves the .app path via mocked simctl.
-    type WithInstallBuild = { installBuild(udid: string, filePath: string, bundleId?: string): Promise<void> }
+    type WithInstallBuild = { builds: { install(udid: string, filePath: string, bundleId?: string): Promise<void> } }
     const makeSimAppArchive = (name: string, ext: string): string => {
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-src-'))
       const appDir = path.join(src, `${name}.app`)
@@ -392,7 +392,7 @@ describe('IOSAgent', () => {
         vi.mocked(simctl.installApp).mockImplementation(async () => { ticksAtInstall = ticks })
         const timer = setInterval(() => { ticks++ }, 1)
         try {
-          await (new IOSAgent({}, simctl) as unknown as WithInstallBuild).installBuild('dev-1', archive)
+          await (new IOSAgent({}, simctl) as unknown as WithInstallBuild).builds.install('dev-1', archive)
         } finally {
           clearInterval(timer)
         }
@@ -404,7 +404,7 @@ describe('IOSAgent', () => {
         const archive = makeSimAppArchive('NoTool', '.app.zip')
         process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-empty-path-'))
         const err = await (new IOSAgent({}, mockSimctl()) as unknown as WithInstallBuild)
-          .installBuild('dev-1', archive).catch((e: unknown) => e)
+          .builds.install('dev-1', archive).catch((e: unknown) => e)
         expect(String(err)).toMatch(/archive extraction failed to run \(unzip: ENOENT\)/)
       })
     })
@@ -416,10 +416,12 @@ describe('IOSAgent', () => {
     // the wiring between them**, and it had none — the half that decides whether a ticket is used at
     // all, and whether the downloaded file keeps the extension the extract branch below reads.
     type WithRemoteInstall = {
-      installBuild(
-        udid: string, filePath: string, bundleId?: string,
-        remote?: { buildTicket?: string; buildName?: string; buildBytes?: number },
-      ): Promise<void>
+      builds: {
+        install(
+          udid: string, filePath: string, bundleId?: string,
+          remote?: { buildTicket?: string; buildName?: string; buildBytes?: number },
+        ): Promise<void>
+      }
       relayUrl: string | null
     }
 
@@ -446,7 +448,7 @@ describe('IOSAgent', () => {
 
       // A path that exists **nowhere on this machine** — the shape the relay actually sends from a
       // container. If the ticket branch is skipped, `unzip` reports it and the install fails.
-      await agent.installBuild('dev-1', '/app/.tapflow/data/uploads/builds/RemoteApp.app.zip', undefined, {
+      await agent.builds.install('dev-1', '/app/.tapflow/data/uploads/builds/RemoteApp.app.zip', undefined, {
         buildTicket: 'tkt', buildName: 'RemoteApp.app.zip', buildBytes: fs.statSync(archive).size,
       })
 
@@ -467,7 +469,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({}, simctl) as unknown as WithRemoteInstall
       agent.relayUrl = `ws://127.0.0.1:${relay.port}`
 
-      await agent.installBuild('dev-1', '/app/nowhere/TarRemote.tar.gz', undefined, {
+      await agent.builds.install('dev-1', '/app/nowhere/TarRemote.tar.gz', undefined, {
         buildTicket: 'tkt', buildName: 'TarRemote.tar.gz', buildBytes: fs.statSync(archive).size,
       })
 
@@ -485,7 +487,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({}, simctl) as unknown as WithRemoteInstall
       agent.relayUrl = null
 
-      await agent.installBuild('dev-1', archive, undefined, {
+      await agent.builds.install('dev-1', archive, undefined, {
         buildTicket: 'tkt', buildName: 'LocalApp.app.zip', buildBytes: 1,
       })
 
@@ -505,7 +507,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({}, simctl) as unknown as WithRemoteInstall
       agent.relayUrl = `ws://127.0.0.1:${relay.port}`
 
-      await agent.installBuild('dev-1', '/app/nowhere/X.app.zip', 'com.example.demo', {
+      await agent.builds.install('dev-1', '/app/nowhere/X.app.zip', 'com.example.demo', {
         buildTicket: 'tkt', buildName: 'X.app.zip', buildBytes: 9_999,
       }).catch(() => { /* the download is meant to fail */ })
 
@@ -523,7 +525,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({}, simctl) as unknown as WithRemoteInstall
       agent.relayUrl = `ws://127.0.0.1:${relay.port}`
 
-      await agent.installBuild('dev-1', '/app/nowhere/ReplaceApp.app.zip', 'com.example.demo', {
+      await agent.builds.install('dev-1', '/app/nowhere/ReplaceApp.app.zip', 'com.example.demo', {
         buildTicket: 'tkt', buildName: 'ReplaceApp.app.zip', buildBytes: fs.statSync(archive).size,
       })
 
@@ -540,7 +542,7 @@ describe('IOSAgent', () => {
       const agent = new IOSAgent({}, simctl) as unknown as WithRemoteInstall
       agent.relayUrl = `ws://127.0.0.1:${relay.port}`
 
-      const err = await agent.installBuild('dev-1', '/app/nowhere/X.app.zip', undefined, {
+      const err = await agent.builds.install('dev-1', '/app/nowhere/X.app.zip', undefined, {
         buildTicket: 'tkt', buildName: 'X.app.zip', buildBytes: 9_999,
       }).catch((e: unknown) => e)
 
@@ -550,32 +552,32 @@ describe('IOSAgent', () => {
       await relay.close()
     })
 
-    it('installBuild extracts a .tar.gz and installs the .app (R4)', async () => {
+    it('BuildInstaller extracts a .tar.gz and installs the .app (R4)', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const tarPath = makeSimAppArchive('TarApp', '.tar.gz')
-      await agent.installBuild('dev-1', tarPath)
+      await agent.builds.install('dev-1', tarPath)
       expect(simctl.installApp).toHaveBeenCalledTimes(1)
       expect((simctl.installApp as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatch(/\/TarApp\.app$/)
     })
 
-    it('installBuild supports the .tgz extension', async () => {
+    it('BuildInstaller supports the .tgz extension', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const tarPath = makeSimAppArchive('TgzApp', '.tgz')
-      await agent.installBuild('dev-1', tarPath)
+      await agent.builds.install('dev-1', tarPath)
       expect((simctl.installApp as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatch(/\/TgzApp\.app$/)
     })
 
-    it('installBuild still handles legacy .app.zip (regression)', async () => {
+    it('BuildInstaller still handles legacy .app.zip (regression)', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const zipPath = makeSimAppArchive('ZipApp', '.app.zip')
-      await agent.installBuild('dev-1', zipPath)
+      await agent.builds.install('dev-1', zipPath)
       expect((simctl.installApp as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatch(/\/ZipApp\.app$/)
     })
 
-    it('installBuild does not take a top-level .app that is a symlink out of the extraction', async () => {
+    it('BuildInstaller does not take a top-level .app that is a symlink out of the extraction', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-link-'))
@@ -586,14 +588,14 @@ describe('IOSAgent', () => {
       const out = path.join(src, 'Evil.app.zip')
       // -y stores the link itself rather than the folder it points to.
       expect(spawnSync('zip', ['-y', out, 'Evil.app'], { cwd: src }).status).toBe(0)
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/No \.app directory found in the archive/)
+      await expect(agent.builds.install('dev-1', out)).rejects.toThrow(/No \.app directory found in the archive/)
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
     // The app being replaced stays until there is an app to put in its place: an archive that does not extract, or
     // holds no usable `.app`, used to fail only after the uninstall and leave the simulator with neither.
     // Mutation: uninstall before extracting. `uninstallApp` is then called for both.
-    it('installBuild keeps the installed app when the archive is refused', async () => {
+    it('BuildInstaller keeps the installed app when the archive is refused', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-keep-'))
@@ -605,52 +607,52 @@ describe('IOSAgent', () => {
       expect(spawnSync('zip', ['-y', linked, 'Evil.app'], { cwd: src }).status).toBe(0)
 
       for (const archive of [corrupt, linked]) {
-        await expect(agent.installBuild('dev-1', archive, 'com.example.demo')).rejects.toThrow(ValidationError)
+        await expect(agent.builds.install('dev-1', archive, 'com.example.demo')).rejects.toThrow(ValidationError)
       }
       expect(simctl.uninstallApp).not.toHaveBeenCalled()
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
-    it('installBuild uninstalls the previous app after extracting and before installing', async () => {
+    it('BuildInstaller uninstalls the previous app after extracting and before installing', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
-      await agent.installBuild('dev-1', makeSimAppArchive('OrderApp', '.app.zip'), 'com.example.demo')
+      await agent.builds.install('dev-1', makeSimAppArchive('OrderApp', '.app.zip'), 'com.example.demo')
       const uninstall = (simctl.uninstallApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
       const install = (simctl.installApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
       expect(uninstall).toBeLessThan(install)
     })
 
-    it('installBuild rejects a tar.gz with no .app directory', async () => {
+    it('BuildInstaller rejects a tar.gz with no .app directory', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-noapp-'))
       fs.writeFileSync(path.join(src, 'readme.txt'), 'hi')
       const out = path.join(src, 'noapp.tar.gz')
       spawnSync('tar', ['-czf', out, '-C', src, 'readme.txt'])
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+      await expect(agent.builds.install('dev-1', out)).rejects.toThrow(
         /No \.app directory found in the archive\. Upload a \.app\.zip or \.tar\.gz that contains a \.app directory\./,
       )
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
-    it('installBuild throws a validation error on a corrupt .tar.gz (bad archive, not a spawn failure)', async () => {
+    it('BuildInstaller throws a validation error on a corrupt .tar.gz (bad archive, not a spawn failure)', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-bad-'))
       const out = path.join(src, 'corrupt.tar.gz')
       fs.writeFileSync(out, Buffer.from('not a real gzip stream'))
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/Could not extract the \.tar\.gz/)
+      await expect(agent.builds.install('dev-1', out)).rejects.toThrow(/Could not extract the \.tar\.gz/)
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
-    it('installBuild throws a validation error on a corrupt .app.zip', async () => {
+    it('BuildInstaller throws a validation error on a corrupt .app.zip', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-badzip-'))
       const out = path.join(src, 'corrupt.app.zip')
       fs.writeFileSync(out, Buffer.from('not a real zip archive'))
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(ValidationError)
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+      await expect(agent.builds.install('dev-1', out)).rejects.toThrow(ValidationError)
+      await expect(agent.builds.install('dev-1', out)).rejects.toThrow(
         /Could not extract the \.app\.zip\. Upload a simulator \.app\.zip\./,
       )
       expect(simctl.installApp).not.toHaveBeenCalled()
@@ -1393,7 +1395,7 @@ describe('IOSAgent', () => {
       const read = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValue(answer({ reason: 'no-focus' }))
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true))
       let finish!: () => void
-      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = () => new Promise<void>((r) => { finish = r })
+      ;(agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = () => new Promise<void>((r) => { finish = r })
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'rq-i', payload: { filePath: '/b.zip', bundleId: 'com.installed' } } as never)
       internals.handleRelayMessage({ type: 'ui:keyboard:request', sessionId: agent.sessionId!, requestId: 'rq-k1' })
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'ui:keyboard:response')).toBeDefined(), { timeout: 2000 })
@@ -1412,7 +1414,7 @@ describe('IOSAgent', () => {
       const read = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValue({ kind: 'silent' })
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true))
       const finishes: Array<(fail?: boolean) => void> = []
-      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = () => new Promise<void>((resolve, reject) => { finishes.push((fail) => (fail ? reject(new Error('x')) : resolve())) })
+      ;(agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = () => new Promise<void>((resolve, reject) => { finishes.push((fail) => (fail ? reject(new Error('x')) : resolve())) })
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'rq-a', payload: { filePath: '/a.zip', bundleId: 'com.a' } } as never)
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { filePath: '/b.zip', bundleId: 'com.a' } } as never)
       finishes[1]!(true)
@@ -1433,7 +1435,7 @@ describe('IOSAgent', () => {
     it('stops saying so once an install failed, rather than for the rest of the session', async () => {
       const read = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValue({ kind: 'silent' })
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true))
-      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => { throw new Error('no space') }
+      ;(agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = async () => { throw new Error('no space') }
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'rq-i', payload: { filePath: '/b.zip', bundleId: 'com.installed' } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-error')).toBe(true), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'ui:keyboard:request', sessionId: agent.sessionId!, requestId: 'rq-k' })
@@ -1447,7 +1449,7 @@ describe('IOSAgent', () => {
       const readField = vi.spyOn(AppObserver.prototype, 'read').mockResolvedValue(answer({ reason: 'no-focus' }))
       const simctl = mockSimctl(true)
       const { agent, browser, internals, sent } = await bootedAgent(simctl)
-      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => {}
+      ;(agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = async () => {}
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'rq-i', payload: { filePath: '/b.zip', bundleId: 'com.installed' } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'ui:field:request', sessionId: agent.sessionId!, requestId: 'rq-f' })
@@ -2151,7 +2153,7 @@ describe('IOSAgent', () => {
         const simctl = mockSimctl(true)
         const clear = vi.spyOn(simctl, 'clearAppData').mockImplementation(async () => { order.push('clear') })
         const booted = await bootedAgent(simctl, false, options)
-        ;(booted.agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => { order.push('install') }
+        ;(booted.agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = async () => { order.push('install') }
         const send = (type: string, requestId: string, payload: unknown) =>
           booted.internals.handleRelayMessage({ type, sessionId: booted.agent.sessionId!, requestId, payload } as never)
         const boot = async (observed: boolean, n: number) => {
@@ -2398,7 +2400,7 @@ describe('IOSAgent', () => {
       const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
       const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockResolvedValue()
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
-      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => {}
+      ;(agent as unknown as { builds: { install: () => Promise<void> } }).builds.install = async () => {}
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true, observed: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       // Held after the boot, whose own write has run: the off's write is the one that waits. The recorded boot's own
