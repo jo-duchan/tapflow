@@ -1143,7 +1143,8 @@ that dispatches HID events on virtual services it registers. Its stdin protocol 
   out of the respawn budget is not.
 - **`hinge` gets a 30 s answer deadline, not 10.** On a loaded 8 GB Mac the answer came after 10.8 s, the
   helper was replaced as wedged, and the next fold was dropped. A fold's success is the panel lighting,
-  watched at the same time, never the helper's answer.
+  watched at the same time, never the helper's answer. (Until the timer was cleared on an answer, one that came in
+  time was replaced at its deadline too, so the 10.8 s may have been that.)
 
 #### Which panel is lit is read, never inferred
 

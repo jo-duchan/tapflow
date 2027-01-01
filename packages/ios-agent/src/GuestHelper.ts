@@ -30,6 +30,8 @@ const COMMAND_MARGIN_MS = 10_000
 // mini with a session streaming: a sweep went unanswered past 10.8 s although its panel lit at 10.6 s, so
 // the helper was replaced just after it had folded the device — and the next press, landing while the new
 // helper started, was refused. A late answer to a fold is harmless; it is what was asked for.
+// 10.8 s is also exactly the old deadline, and an answer did not stop its timer then, so that sweep may well have
+// answered in time. Not measured again; the longer margin stays, as it costs only a slower sign of a wedge.
 const HINGE_MARGIN_MS = 30_000
 
 const STOP_SIGKILL_AFTER_MS = 1_000
@@ -357,7 +359,8 @@ export class GuestHelper {
         this.options.onAvailable?.()
       }
     } else if (word === 'done') {
-      this.pending.shift()?.resolve(rest[0] === '0')
+      const answered = this.pending.shift()
+      if (answered) { clearTimeout(answered.timer); answered.resolve(rest[0] === '0') }
     } else if (word === 'err') {
       // A touch frame the guest refused. Touches are acked on the write, so this only gets logged.
       logger.warn(`guest-helper refused: ${rest.slice(1).join(' ')} (status ${rest[0]})`)

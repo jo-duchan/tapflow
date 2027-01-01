@@ -246,6 +246,35 @@ describe('GuestHelper input', () => {
     await expect(hinge).resolves.toBe(true)
   })
 
+  // Mutation: answer without clearing the timer.
+  it('leaves a helper that answered alone, long after the answer was due', async () => {
+    vi.useFakeTimers()
+    const proc = makeProc()
+    const { helper, native } = await started([proc, makeProc()])
+    say(proc, 'pid 9001', 'ready')
+    const answers = [helper.hinge(0, 180, 800), helper.orient('portrait'), helper.key(0x0C, 0x40, 250)]
+    say(proc, 'done 0 hinge 0 180 800', 'done 1 orient portrait', 'done 0 key 12 64 250')
+    expect(await Promise.all(answers)).toEqual([true, false, true])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(proc.kill).not.toHaveBeenCalled()
+    expect(native.killPid).not.toHaveBeenCalled()
+    expect(helper.inputState()).toBe('ready')
+  })
+
+  // Mutation: clear every pending timer on an answer.
+  it('still replaces a helper that answered one command and not the next', async () => {
+    vi.useFakeTimers()
+    const proc = makeProc()
+    const { helper, native } = await started([proc])
+    say(proc, 'pid 9001', 'ready')
+    const key = helper.key(0x0C, 0x40, 250)
+    const orient = helper.orient('portrait')
+    say(proc, 'done 0 key 12 64 250')
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(await Promise.all([key, orient])).toEqual([true, false])
+    expect(native.killPid).toHaveBeenCalledWith(9001, 'SIGKILL')
+  })
+
   it('rejects pending commands when the helper dies', async () => {
     const { helper, proc } = await readyHelper()
     const hinge = helper.hinge(0, 130, 800)
