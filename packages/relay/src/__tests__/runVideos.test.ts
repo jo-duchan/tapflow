@@ -315,19 +315,23 @@ describe('flow run videos', () => {
     expect((await chunk(id, 0, Buffer.alloc(8 * 1024 * 1024, 7))).status).toBe(200)   // large enough not to finish in one tick
     const openFiles = () => fs.readdirSync('/dev/fd').length
 
+    // Each request must actually start streaming the video: a refused one also sends data and would pass the count
+    // without opening the file. An error after the abort lands on a settled promise and is ignored.
+    const statuses: number[] = []
     const before = openFiles()
     for (let i = 0; i < 8; i++) {
-      await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
         const req = http.request(
           { hostname: '127.0.0.1', port, path: v(id), headers: bearer(PAT_VIEW) },
-          (res) => { res.once('data', () => { req.destroy(); resolve() }) },
+          (res) => { res.once('data', () => { statuses.push(res.statusCode ?? 0); req.destroy(); resolve() }) },
         )
-        req.on('error', () => resolve())
+        req.on('error', reject)
         req.end()
       })
     }
     await new Promise((r) => setTimeout(r, 200))
 
+    expect(statuses).toEqual(Array(8).fill(200))
     expect(openFiles() - before).toBeLessThan(4)
   })
 
