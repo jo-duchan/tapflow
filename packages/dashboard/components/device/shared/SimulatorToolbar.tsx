@@ -424,7 +424,7 @@ export function SimulatorToolbar({
         <Tooltip>
           <TooltipTrigger asChild>
             {/* A deeplink is "go to this screen", which is why it is here and not with the tools. */}
-            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Open a deeplink" onClick={onDeepLink}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Open a deeplink" data-deeplink-trigger onClick={onDeepLink}>
               <Link2 className="h-4 w-4" />
             </Button>
           </TooltipTrigger>

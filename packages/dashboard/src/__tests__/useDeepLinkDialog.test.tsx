@@ -12,11 +12,11 @@ import { DeepLinkDialog } from '@/components/device/DeepLinkDialog'
 function Harness() {
   const toolbarRef = useRef<HTMLDivElement>(null)
   const { open, setOpen, openFrom, restoreFocus } = useDeepLinkDialog(
-    () => toolbarRef.current?.querySelector<HTMLElement>('[aria-label="Open a deeplink"]') ?? null,
+    () => toolbarRef.current?.querySelector<HTMLElement>('[data-deeplink-trigger]') ?? null,
   )
   return (
     <div ref={toolbarRef}>
-      <button aria-label="Open a deeplink" onClick={(e) => openFrom(e.currentTarget)}>Deeplink</button>
+      <button aria-label="Open a deeplink" data-deeplink-trigger onClick={(e) => openFrom(e.currentTarget)}>Deeplink</button>
       <button onClick={() => openFrom(document.body)}>Open from body</button>
       <button onClick={(e) => openFrom(e.currentTarget)}>Open from here</button>
       <DeepLinkDialog open={open} onOpenChange={setOpen} onCloseAutoFocus={restoreFocus} openUrl={() => {}} />
