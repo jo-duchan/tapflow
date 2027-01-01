@@ -444,30 +444,29 @@ describe('AdbWrapper', () => {
   })
 
   describe('hasAppProcessForUid', () => {
-    it('detects any process using the app UID and rejects a header-only result', async () => {
+    it('is whether the uid has any process, and ps\'s exit 1 for none is an answer, not a failure', async () => {
       const runner = mockRunner()
-      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('PID\n123\n456\n')
-      const wrapper = new AdbWrapper(runner)
-
+      const wrapper = new AdbWrapper(runner), exec = runner.exec as ReturnType<typeof vi.fn>
+      exec.mockResolvedValueOnce('  PID NAME\n  123 com.example.app\n')
       await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123)).resolves.toBe(true)
-      expect(runner.exec).toHaveBeenCalledWith(
-        '-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID', '-u', '10123'
-      )
-
-      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('PID\n')
+      expect(exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID,NAME', '-u', '10123')
+      exec.mockRejectedValueOnce(Object.assign(new Error('exit 1'), { code: 1, killed: false, stdout: '  PID NAME\n' }))
       await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123)).resolves.toBe(false)
+      exec.mockRejectedValueOnce(Object.assign(new Error('device offline'), { code: 1, killed: false, stdout: '' }))
+      await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123)).rejects.toThrow('device offline')
+    })
+
+    it('a ps cut short by its bound has not said there is none', async () => {
+      const runner = mockRunner()
+      runner.execBounded = vi.fn().mockRejectedValue(Object.assign(new Error('timed out'), { code: null, killed: true, stdout: '  PID NAME\n' }))
+      await expect(new AdbWrapper(runner).hasAppProcessForUid('emulator-5554', 10123)).rejects.toThrow('timed out')
     })
 
     it('bounds the process lookup when the runner supports a command timeout', async () => {
       const runner = mockRunner()
-      runner.execBounded = vi.fn().mockResolvedValue('PID\n123\n')
-      const wrapper = new AdbWrapper(runner)
-
-      await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123, 900)).resolves.toBe(true)
-      expect(runner.execBounded).toHaveBeenCalledWith(
-        900,
-        '-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID', '-u', '10123'
-      )
+      runner.execBounded = vi.fn().mockResolvedValue('  PID NAME\n  123 com.example.app\n')
+      await expect(new AdbWrapper(runner).hasAppProcessForUid('emulator-5554', 10123, 900)).resolves.toBe(true)
+      expect(runner.execBounded).toHaveBeenCalledWith(900, '-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID,NAME', '-u', '10123')
     })
   })
 

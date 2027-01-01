@@ -726,8 +726,9 @@ export class AdbWrapper {
         : await this.runner.exec(...args)
     } catch (e) {
       // `ps` exits 1 when the uid has no process (measured, API 34), with its header on stdout: none, not a failure.
-      const stdout = (e as { stdout?: unknown }).stdout
-      if (typeof stdout !== 'string' || !/^\s*PID\b/.test(stdout)) throw e
+      // One killed at its bound may have printed the header and not got to the processes.
+      const { stdout, killed } = e as { stdout?: unknown; killed?: boolean }
+      if (killed || typeof stdout !== 'string' || !/^\s*PID\b/.test(stdout)) throw e
       output = stdout
     }
     const processes: Array<{ pid: number; name: string }> = []
@@ -744,11 +745,7 @@ export class AdbWrapper {
   }
 
   async hasAppProcessForUid(serial: string, uid: number, timeoutMs = 2_000): Promise<boolean> {
-    const args = ['-s', serial, 'shell', 'ps', '-A', '-o', 'PID', '-u', String(uid)]
-    const output = this.runner.execBounded
-      ? await this.runner.execBounded(timeoutMs, ...args)
-      : await this.runner.exec(...args)
-    return output.split(/\r?\n/).some((line) => /^\d+$/.test(line.trim()))
+    return (await this.processesForUid(serial, uid, timeoutMs)).length > 0
   }
 
   /**
