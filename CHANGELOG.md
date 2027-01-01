@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Keyboard focus is no longer lost when deleting an app or closing the deeplink dialog.** Cancelling Delete app in Settings returns focus to that app's menu, deleting the last app leaves an empty Apps card with a link to App Center, and closing the deeplink dialog opened with Cmd+K returns focus to the toolbar's deeplink button. Token revoke buttons and team member Remove and Reset pwd buttons are now named for the token or member they act on.
+
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.
 - **An iOS simulator no longer stays silent until its next boot when the agent's first look at its processes finds none.** That can happen when the Mac is busy as the simulator starts. The agent now looks again every 1.5 seconds and starts the audio capture at the first look that finds them.
 - **The keyboard button shows the keyboard on the first press after an iOS simulator restarts.** When the simulator was shut down with the soft keyboard on screen, the first press did nothing and the keyboard came up on the second. The button also no longer looks pressed after the restart.

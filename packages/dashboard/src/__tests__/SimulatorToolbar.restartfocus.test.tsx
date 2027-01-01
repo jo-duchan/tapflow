@@ -68,6 +68,15 @@ describe('SimulatorToolbar restart dialog focus', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('returns focus to the restart button when the restart is confirmed', async () => {
+    const user = userEvent.setup()
+    toolbar()
+    const button = screen.getByRole('button', { name: 'Restart the device' })
+    await user.click(button)
+    await user.click(await screen.findByRole('button', { name: 'Restart' }))
+    expect(document.activeElement).toBe(button)
+  })
+
   it('leaves focus where the viewer put it when the toolbar unmounts as the dialog closes (simulated)', async () => {
     const user = userEvent.setup()
     render(<RestartUnmounts />)

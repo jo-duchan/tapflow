@@ -10,8 +10,9 @@ import { withQuery } from './withQuery'
 // #979 lists that as an accessible-name gap: the button now carries its own name, and the avatar's initial is
 // decoration, which is what stops it from joining the name.
 
+const auth = vi.hoisted(() => ({ avatarUrl: null as string | null }))
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ user: { id: 1, email: 'ann@test.local', displayName: 'Ann', avatarUrl: null, role: 'Admin' }, loading: false }),
+  useAuth: () => ({ user: { id: 1, email: 'ann@test.local', displayName: 'Ann', avatarUrl: auth.avatarUrl, role: 'Admin' }, loading: false }),
 }))
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 
@@ -31,11 +32,20 @@ function mount() {
 }
 
 describe('the sidebar account button', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { auth.avatarUrl = null; vi.unstubAllGlobals() })
 
   it('is named for the person rather than for what its contents spell out', () => {
     mount()
     expect(screen.getByRole('button', { name: 'Account menu for Ann' })).toBeInTheDocument()
+  })
+
+  it('keeps a photo avatar out of that name too', () => {
+    auth.avatarUrl = '/avatars/ann.png'
+    const { container } = mount()
+    expect(screen.getByRole('button', { name: 'Account menu for Ann' })).toBeInTheDocument()
+    // The name beside the photo already says who it is, so the picture itself is decoration.
+    expect(container.querySelector('img[src="/avatars/ann.png"]')?.getAttribute('alt')).toBe('')
+    expect(screen.queryByRole('img', { name: 'Ann' })).toBeNull()
   })
 
   it('keeps the avatar letter out of that name', () => {

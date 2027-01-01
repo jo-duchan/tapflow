@@ -106,9 +106,11 @@ export function AndroidViewer({
 
   const { recordState, recordCanvasRef, setComposeFrame, startClientRecording, stopClientRecording } = useClientRecording({ sessionId, buildId, onRecordingUploaded });
 
-  const { open: deepLinkOpen, setOpen: setDeepLinkOpen, openFrom: openDeepLinkFrom, restoreFocus: restoreDeepLinkFocus } = useDeepLinkDialog();
   const launchButtonRef = useRef<HTMLButtonElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // Cmd+K with focus on `body` has no opener to return to, so the toolbar's deeplink button is the fallback.
+  const { open: deepLinkOpen, setOpen: setDeepLinkOpen, openFrom: openDeepLinkFrom, restoreFocus: restoreDeepLinkFocus } =
+    useDeepLinkDialog(() => toolbarRef.current?.querySelector<HTMLElement>('[aria-label="Open a deeplink"]') ?? null);
   // When the app log box closes under focus (#1234), return focus to Launch when it is mounted and
   // enabled, otherwise to the first enabled toolbar control so focus never falls to `<body>`.
   const appLogReturnFocus = useCallback((): HTMLElement | null => {

@@ -65,7 +65,7 @@ The six colors are DESIGN.md's Avatar Palette (`--avatar-1-bg` … `--avatar-6-f
   button, which owns the hover fill.
 - **An image that fails to load shows the browser's broken-image mark**, not the letter: nothing falls back. Draw
   `image` only as a loaded picture.
-- The image carries the person's name as its alt text; the letter has none of its own and is read as the letter.
+- Neither form carries a name of its own: the image's alt is empty and the letter is `aria-hidden`, because both call sites print the person's name beside the avatar. In the sidebar the account button is named for the person instead.
 
 ## Variations at the call site
 
@@ -97,8 +97,8 @@ as part of the picker, not as a size of UserAvatar.
 - Put the person's name next to it wherever there is room. The avatar alone does not say who it is to someone who
   does not know the color or the picture.
 - Where only the avatar shows, as in the collapsed sidebar, whatever holds it still has to be named after the
-  person. A picture is named by its alt text, but a letter is named by the letter alone. The account button keeps the
-  name and email visually hidden (#1026); before that, a lettered avatar left it named by its initial.
+  person. Neither a picture nor a letter names it, so the account button carries its own name, "Account menu for <name>"
+  (#979), and keeps the name and email visually hidden when collapsed (#1026).
 
 ## Figma
 

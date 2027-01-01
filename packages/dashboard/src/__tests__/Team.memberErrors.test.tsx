@@ -31,7 +31,7 @@ function renderMembers(mutation: () => Response | Promise<Response>) {
 async function removeMember() {
   const user = userEvent.setup()
   const row = (await screen.findByText('ann@example.test')).closest('tr')!
-  await user.click(within(row).getByRole('button', { name: 'Remove' }))
+  await user.click(within(row).getByRole('button', { name: /^Remove Ann/ }))
   const dialog = await screen.findByRole('alertdialog')
   await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
 }

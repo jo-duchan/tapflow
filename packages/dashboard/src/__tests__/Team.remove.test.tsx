@@ -29,7 +29,7 @@ function renderMembers() {
 async function openRemove() {
   const user = userEvent.setup()
   const row = (await screen.findByText('second@example.test')).closest('tr')!
-  const trigger = within(row).getByRole('button', { name: 'Remove' })
+  const trigger = within(row).getByRole('button', { name: 'Remove Ann (second@example.test)' })
   trigger.focus()
   await user.keyboard('{Enter}')
   const dialog = await screen.findByRole('alertdialog')

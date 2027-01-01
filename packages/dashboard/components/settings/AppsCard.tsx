@@ -1,5 +1,6 @@
-import { Fragment, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   DndContext, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
   type Announcements, type DragEndEvent, type DragStartEvent, type KeyboardCoordinateGetter,
@@ -7,6 +8,7 @@ import {
 import { Ellipsis, GripVertical } from 'lucide-react'
 import { toast } from 'sonner'
 import { queryKeys } from '@/lib/queries'
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import type { App } from '@/lib/types'
 import { canDrop, canSplit, rowsOf, UNKNOWN_BUNDLE_ID, whyFixed, type AppRow } from '@/lib/appRows'
 import { cn } from '@/lib/utils'
@@ -93,8 +95,17 @@ export function AppsCard({ apps }: { apps: App[] }) {
   const returnFocus = (e: Event) => {
     e.preventDefault()
     const back = focusAfterRef.current ? document.querySelector<HTMLElement>(focusAfterRef.current) : null
-    ;(back ?? modeButtonRef.current)?.focus()
+    // The empty state's link, for a refetch that removed the last app during the exit animation.
+    const emptyLink = document.querySelector<HTMLElement>('[data-apps-empty-link]')
+    ;(back ?? emptyLink ?? modeButtonRef.current)?.focus()
   }
+  // Deleting the last app swaps the list for the empty state below, taking the menu focus went
+  // back to with it. The swap puts focus on the empty state's first control, its App Center link.
+  const swapFocus = useFocusAfterSwap<HTMLDivElement>(apps.length === 0 ? 'empty' : 'list')
+  // Focus lands on the empty state's link, so the link is described by the line above it: without
+  // that, landing there says where the link goes but not that there are no apps. Unique per card,
+  // in case two cards are ever on one page.
+  const emptyDescriptionId = useId()
 
   // ── Renaming ────────────────────────────────────────────────────────────
   const [editing, setEditing] = useState<App | null>(null)
@@ -137,10 +148,9 @@ export function AppsCard({ apps }: { apps: App[] }) {
   const [deleting, setDeleting] = useState<App | null>(null)
 
   function openDelete(app: App) {
-    // The app's own menu goes with it, so focus lands on a neighbour's.
-    const i = apps.findIndex((a) => a.id === app.id)
-    const neighbour = apps[i + 1] ?? apps[i - 1]
-    focusAfterRef.current = neighbour ? menuOf(neighbour.id) : null
+    // Cancel and Escape go back to the app's own menu. Confirming moves the target to a
+    // neighbour's menu, because the app's own goes with it (see the Delete action below).
+    focusAfterRef.current = menuOf(app.id)
     setDeleting(app)
   }
 
@@ -317,7 +327,7 @@ export function AppsCard({ apps }: { apps: App[] }) {
   let rowIndex = 0
 
   return (
-    <Card>
+    <Card {...swapFocus}>
       <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
         <CardTitle>Apps</CardTitle>
         <div className="flex items-center gap-3">
@@ -331,6 +341,12 @@ export function AppsCard({ apps }: { apps: App[] }) {
         </div>
       </CardHeader>
       <CardContent>
+        {apps.length === 0 ? (
+          <div className="flex flex-col items-start gap-2">
+            <p id={emptyDescriptionId} className="text-sm text-muted-foreground">No apps yet.</p>
+            <Link to="/app-center" data-apps-empty-link aria-describedby={emptyDescriptionId} className="text-sm underline underline-offset-4">Go to App Center</Link>
+          </div>
+        ) : (
         <TooltipProvider>
           <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}
             accessibility={{
@@ -373,6 +389,7 @@ export function AppsCard({ apps }: { apps: App[] }) {
             </div>
           </DndContext>
         </TooltipProvider>
+        )}
       </CardContent>
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open && !nameBusy) setEditing(null) }}>
@@ -412,7 +429,16 @@ export function AppsCard({ apps }: { apps: App[] }) {
                 <AlertDialogCancel className="w-24">Cancel</AlertDialogCancel>
                 <AlertDialogAction
                   className={cn(buttonVariants({ variant: 'destructive' }), 'w-24')}
-                  onClick={() => handleAppDelete(deleting.id)}
+                  onClick={() => {
+                    // The app's own menu goes with it once the list is read again, so focus lands
+                    // on a neighbour's. With no neighbour it stays on the app's own menu until
+                    // the empty state swaps in and `swapFocus` moves it to that link. A failed
+                    // delete keeps the app, and focus on a neighbour is still a named control.
+                    const i = apps.findIndex((a) => a.id === deleting.id)
+                    const neighbour = apps[i + 1] ?? apps[i - 1]
+                    focusAfterRef.current = neighbour ? menuOf(neighbour.id) : menuOf(deleting.id)
+                    void handleAppDelete(deleting.id)
+                  }}
                 >
                   Delete
                 </AlertDialogAction>
