@@ -25,6 +25,7 @@ import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
 import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
+import type { DeviceRotation, RotatedDevice } from '../DeviceRotation'
 import type { SessionBackend } from '../SessionBackend'
 import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
@@ -262,7 +263,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
       await vi.waitFor(() => expect((s.state.backend as SessionBackend).emulatorVideo).not.toBeNull())
       video.sizeChange!(1, 2, 'PORTRAIT')
     }],
-    ['a run standing the body up', (s) => call(s, 'standUpHeld', s.state, 'emulator-5554', () => false)],
+    ['a run standing the body up', (s) => (s.internals as unknown as { rotation: DeviceRotation }).rotation.standUpHeld(s.state as unknown as RotatedDevice, 'emulator-5554', () => false)],
     ['a rotation', (s) => { s.state.screen.body = 0; return call(s, 'handleRelayMessage', { type: 'input:rotate', sessionId: 's1', payload: { orientation: 'landscape' } }) }],
   ]
   it.each(reads.flatMap(([what, read]) => [true, false].map((up) => ({ what, read, up }))))('a screen that changed with $what is described only when the device is up ($up)', async ({ read, up }) => {
@@ -271,7 +272,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
     setUp(s, up)
     serve(s.state.backend, { grpcClient: { close: () => {} } })
     const reconcile = vi.fn(async () => true)
-    Object.assign(s.internals, { turnBodyTo: async () => 0 })
+    Object.assign((s.internals as unknown as { rotation: object }).rotation, { turnBodyTo: async () => 0 })
     Object.assign(s.state.screen, { reconcileSerial: reconcile })
     await read(s)
     await vi.advanceTimersByTimeAsync(10)

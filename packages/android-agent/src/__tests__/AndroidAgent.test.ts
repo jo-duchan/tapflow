@@ -209,8 +209,12 @@ interface AndroidAgentInternals {
   finishPosture(state: TestState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void>
   handleRelayMessage(msg: unknown): void
   normaliseOnBoot(state: TestState, serial: string): Promise<void>
-  uprightOnBoot(serial: string): Promise<void>
-  prepareBody(state: TestState, serial: string, upright: boolean): Promise<void>
+  rotation: {
+    deps: { lock: { forget(avdName: string): void } }
+    uprightOnBoot(serial: string): Promise<void>
+    prepareBody(state: TestState, serial: string, upright: boolean): Promise<void>
+    turnBodyTo(state: TestState, serial: string, want: number): Promise<unknown>
+  }
 }
 const internals = (agent: AndroidAgent): AndroidAgentInternals =>
   agent as unknown as AndroidAgentInternals
@@ -490,7 +494,7 @@ describe('AndroidAgent', () => {
         ;(adb as unknown as { body: { at: number } }).body.at = 180
         const agent = new AndroidAgent({}, adb)
         // The wiring itself: this suite streams over scrcpy, which stands an emulator up whatever the boot asked.
-        const prepare = vi.spyOn(agent as unknown as { prepareBody(s: unknown, serial: string, upright: boolean): Promise<void> }, 'prepareBody')
+        const prepare = vi.spyOn(internals(agent).rotation, 'prepareBody')
         await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
@@ -3265,7 +3269,7 @@ describe('AndroidAgent', () => {
       // forgotten so the next gRPC session frees it. Mutation: leave the marker.
       it('forgets having freed the AVD when the toggle locks an emulator', async () => {
         const forgot: string[] = []
-        ;(agent as unknown as { rotationLock: { forget(n: string): void } }).rotationLock.forget = (n) => { forgot.push(n) }
+        internals(agent).rotation.deps.lock.forget = (n) => { forgot.push(n) }
         inject({ type: 'input:rotate', payload: { orientation: 'landscape' } })
         await vi.waitFor(() => expect(forgot).toEqual(['Pixel_8_API_34']))
       })
@@ -6097,7 +6101,7 @@ describe('standing a device up on boot', () => {
     else vi.spyOn(adb, 'getUserRotation').mockResolvedValue(lock)
     const set = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
-    const outcome = internals(agent).uprightOnBoot('emulator-5554')
+    const outcome = internals(agent).rotation.uprightOnBoot('emulator-5554')
     return { outcome, set }
   }
 
@@ -7055,10 +7059,10 @@ describe('an emulator\'s body', () => {
     vi.mocked(adb.rotateBodyClockwise).mockResolvedValue(undefined) // takes it, does not turn
     const agent = new AndroidAgent({}, adb)
     const state = grpcState(0)
-    await internals(agent).prepareBody({ ...state, deviceId: 'avd:X' } as unknown as TestState, 'emulator-5554', false)
+    await internals(agent).rotation.prepareBody({ ...state, deviceId: 'avd:X' } as unknown as TestState, 'emulator-5554', false)
     body(adb).at = 90
     const s2 = grpcState(90)
-    await (agent as unknown as { turnBodyTo(s: TestState, serial: string, want: number): Promise<unknown> }).turnBodyTo(s2, 'emulator-5554', 0)
+    await internals(agent).rotation.turnBodyTo(s2, 'emulator-5554', 0)
     expect(s2.screen.body).toBe(90)
   }, 10_000)
 
@@ -7068,8 +7072,8 @@ describe('an emulator\'s body', () => {
     const adb = mockAdb(true)
     const freedAvds = new Set<string>()
     const agent = new AndroidAgent({ rotationLockMemory: { freed: (n) => freedAvds.has(n), markFreed: (n) => { freedAvds.add(n) }, forget: (n) => { freedAvds.delete(n) } } }, adb)
-    await internals(agent).prepareBody(grpcState(), 'emulator-5554', false)
-    await internals(agent).prepareBody(grpcState(), 'emulator-5554', false)
+    await internals(agent).rotation.prepareBody(grpcState(), 'emulator-5554', false)
+    await internals(agent).rotation.prepareBody(grpcState(), 'emulator-5554', false)
     expect(adb.freeRotation).toHaveBeenCalledTimes(1)
     expect([...freedAvds]).toEqual(['Pixel_8_API_34'])
   })
@@ -7082,7 +7086,7 @@ describe('an emulator\'s body', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const agent = new AndroidAgent({ rotationLockMemory: { freed: () => false, markFreed: () => { throw new Error('EROFS') }, forget: () => {} } }, adb)
     const state = grpcState()
-    await internals(agent).prepareBody(state, 'emulator-5554', false)
+    await internals(agent).rotation.prepareBody(state, 'emulator-5554', false)
     expect(state.screen.body).toBe(90)
     expect(warn.mock.calls.flat().join(' ')).not.toContain('could not free')
   })
@@ -7094,10 +7098,10 @@ describe('an emulator\'s body', () => {
     body(adb).at = 270
     const agent = new AndroidAgent({}, adb)
     const left = grpcState()
-    await internals(agent).prepareBody(left, 'emulator-5554', false)
+    await internals(agent).rotation.prepareBody(left, 'emulator-5554', false)
     expect(body(adb).at).toBe(270)
     expect(left.screen.body).toBe(270)
-    await internals(agent).prepareBody(grpcState(), 'emulator-5554', true)
+    await internals(agent).rotation.prepareBody(grpcState(), 'emulator-5554', true)
     expect(body(adb).at).toBe(0)
   })
 })

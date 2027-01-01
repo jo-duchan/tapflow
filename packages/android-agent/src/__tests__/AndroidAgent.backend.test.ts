@@ -83,7 +83,7 @@ function setup(serial: string | undefined = SERIAL) {
   const internals = agent as unknown as Internals
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   const stubs = {
-    enqueueRotation: vi.fn(async () => {}), normaliseOnBoot: vi.fn(async () => {}), audioEnabled: () => false,
+    rotation: { beforeFirstFrame: vi.fn(async () => {}), standUp: vi.fn(async () => {}) }, normaliseOnBoot: vi.fn(async () => {}), audioEnabled: () => false,
   }
   Object.assign(internals, stubs)
   const screen = { reconcileScreen: vi.fn(async () => false), reconcileSerial: vi.fn(async () => false), watch: vi.fn(), sendChrome: vi.fn() }

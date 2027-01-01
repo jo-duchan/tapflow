@@ -53,6 +53,7 @@ import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
+import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { SessionScreen } from './SessionScreen.js'
 import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -107,11 +108,6 @@ const POSTURE_COMMIT_TIMEOUT_MS = 3_000
 const KEYGUARD_POLL_MS = 50
 const KEYGUARD_APPEAR_MS = 1_000
 const KEYGUARD_DISMISS_MS = 1_000
-// `emu rotate` lands at once (the next gRPC frame came 53 ms later, measured); the console read that confirms it
-// is tens of ms. The stop is for an emulator that took the command and did not turn.
-const BODY_TURN_POLL_MS = 50
-const BODY_TURN_SETTLE_MS = 2_000
-
 // Parse H.264 SPS NAL unit to extract frame dimensions.
 // scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
 // e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
@@ -317,14 +313,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /** The relay takes `capture:missed`, said the same way. */
   private relayTakesMissed = false
   private readonly appUnderTest = new AppUnderTest()
-  /**
-   * One queue of rotation commands per device (#910). Each `setRotation` is its own `adb` process, so
-   * two sent back to back can land in either order, and a held ⌘⇧O or a boot reset racing the first
-   * press would leave the device on the earlier target. Keyed here rather than on `DeviceState`
-   * because a re-register replaces the states while a command already in flight keeps running — the
-   * boot reset that follows has to queue behind it, not start fresh beside it.
-   */
-  private readonly rotations = new Map<string, Promise<void>>()
   // Holds a macOS power assertion while connected so the host doesn't idle-throttle the
   // emulator (its software H.264 encoder starves badly when the Mac idles). No-op off macOS.
   private readonly sleepBlocker: SleepBlocker
@@ -360,7 +348,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
   private readonly deviceWatcher: DeviceListWatcher
-  private readonly rotationLock: RotationLockMemory
+  private readonly rotation: DeviceRotation
   /** How long a shutdown whose kill failed watches for the emulator to finish exiting. A field so tests can
    *  shorten it — see `handleDeviceShutdown` for why it waits at all. */
   private shutdownSettleMs = 3_000
@@ -408,8 +396,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       onReadError: (e) => logger.debug(`device list re-read failed, trying again later: ${e instanceof Error ? e.message : String(e)}`),
       intervalMs: options.deviceRereadMs,
     })
-    this.rotationLock = options.rotationLockMemory
-      ?? (process.env.VITEST ? { freed: () => true, markFreed: () => {}, forget: () => {} } : avdRotationLockMemory)
+    this.rotation = new DeviceRotation({
+      adb: this.adb,
+      lock: options.rotationLockMemory
+        ?? (process.env.VITEST ? { freed: () => true, markFreed: () => {}, forget: () => {} } : avdRotationLockMemory),
+    })
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
     // No-op under vitest so the suite never spawns real `caffeinate` processes.
     this.sleepBlocker = options.sleepBlocker ?? (process.env.VITEST ? { acquire() {}, release() {} } : createSleepBlocker())
@@ -886,12 +877,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const after = await this.settled.read(serial)
     if (!after || after.rotation === before) return
     // Asked again after the settling read: a boot can replace scrcpy with gRPC in that second, after its
-    // `prepareBody` has freed the lock this would write back.
+    // `DeviceRotation` has freed the lock this would write back.
     if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
     const quarter = (before / 90) as 0 | 1 | 2 | 3
     logger.info(`posture: carrying rotation ${before} across`)
     await this.adb.setRotation(serial, quarter)
-      .then(() => { if (state) this.lockWritten(state, serial) })
+      .then(() => { if (state) this.rotation.lockWritten(state.deviceId, serial) })
       .catch((e: unknown) => logger.warn(`could not carry the rotation across: ${(e as Error).message}`))
     // **And say so, for the same reason `input:rotate` does.** A rotation changes the correction
     // the viewer applies but not the frame's dimensions — the capture is the skin, which does not
@@ -951,7 +942,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // **No rotation lock any more.** This used to lock a foldable to 0, because a posture change was unreadable
     // from an unknown starting state while the viewer drew Android's display. A gRPC viewer now draws the body,
     // which folding does not move (measured), and Android rotates the display itself; the body was stood up
-    // before the stream started (`prepareBody`), and the lock is what kept apps from following it.
+    // before the stream started (`DeviceRotation`), and the lock is what kept apps from following it.
   }
 
   private sendDeviceInfo(state: DeviceState, device: Device): void {
@@ -1029,15 +1020,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // started (#611). The boot checks this before describing the device or declaring it ready; this is the backstop.
     if (!serial) throw new PlatformError(EMULATOR_GONE)
     // Ahead of the backend split, so it covers an emulator that ends up on scrcpy too. Queued with the
-    // rotations, so an undo from the viewer this boot replaced lands first. An emulator turns its **body**
-    // (console only — no gRPC needed): its rotation lock is freed once per AVD, and the body is stood up
-    // only for a boot that brought it up or a run — the orientation is otherwise the device's. A real
-    // device keeps #910's stand-up of a locked rotation.
-    if (!opts.restart) {
-      await this.enqueueRotation(state.deviceId, () => (serial.startsWith('emulator-')
-        ? this.prepareBody(state, serial, opts.upright === true)
-        : this.uprightOnBoot(serial)))
-    }
+    // rotations, so an undo from the viewer this boot replaced lands first. Stood up only for a boot that
+    // brought the emulator up or a run.
+    if (!opts.restart) await this.rotation.beforeFirstFrame(state, serial, opts.upright === true)
 
     // Emulator: capture via gRPC streamScreenshot + Mac VideoToolbox (bypasses the guest SW H.264
     // encoder). On any failure (e.g. an externally-booted emulator without `-grpc`), fall back to
@@ -1069,7 +1054,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
       // **An emulator on scrcpy is not in body mode**: its frames are the natural panel and its viewer toggles,
       // starting upright — so its body is stood up, or a Fold that boots turned a quarter would show sideways.
-      if (serial.startsWith('emulator-')) await this.enqueueRotation(state.deviceId, async () => { await this.turnBodyTo(state, serial, 0) })
+      if (serial.startsWith('emulator-')) await this.rotation.standUp(state, serial)
       if (!owns()) throw new StreamSuperseded()
       const session = new ScrcpySession()
       created.scrcpySession = session
@@ -1465,8 +1450,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (client) steps.push({ item: 'pasteboard', run: () => this.clipboard.clearForRun(state.deviceId, client, ms, stop) })
     if (held && serial) {
       steps.push({ item: 'network', run: () => this.networkRequests.resetForRun(state.deviceId, held.sessionId) })
-      // An emulator's body, as a run's boot stands it up (`prepareBody`); a device with no body to turn has no item.
-      if (client) steps.push({ item: 'orientation', run: () => this.standUpHeld(state, serial, stop) })
+      // An emulator's body, as a run's boot stands it up (`DeviceRotation`); a device with no body to turn has no item.
+      if (client) steps.push({ item: 'orientation', run: () => this.rotation.standUpHeld(state, serial, stop) })
     }
     return runResetSteps(steps, isStale, (item, e) => logger.warn(`run reset: ${item} failed: ${(e as Error).message}`), deadline)
   }
@@ -1937,115 +1922,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     } catch { return false }
   }
 
-  /** Run `step` after every rotation already queued for this device. A failing step is logged and does
-   *  not stop the ones behind it.
-   *
-   *  **No timeout, unlike iOS.** A hung `adb` would hold this device's queue and the boot waiting on it.
-   *  The boot already awaits other `adb` calls with none (`normaliseOnBoot`), and bounding them means a
-   *  timeout on `AdbRunner.exec` for every caller — a change to make once a hang has been seen. */
-  private enqueueRotation(deviceId: string, step: () => Promise<void>): Promise<void> {
-    const next = (this.rotations.get(deviceId) ?? Promise.resolve())
-      .then(step)
-      .catch((e: unknown) => { logger.warn(`rotate failed: ${(e as Error).message}`) })
-    this.rotations.set(deviceId, next)
-    void next.then(() => { if (this.rotations.get(deviceId) === next) this.rotations.delete(deviceId) })
-    return next
-  }
-
-  /**
-   * Stand a device up for a new session (#910): a fresh viewer always starts portrait, so a device
-   * left turned by an earlier session — or by one whose undo never arrived, as on a reload — would
-   * otherwise stream sideways under an upright frame. Only a device that is already **locked** to a
-   * turn is touched: `wm user-rotation lock` is persistent device state, and writing one onto an
-   * auto-rotating AVD would take auto-rotate away from it outside tapflow too (see `normaliseOnBoot`).
-   * Replacing one lock with another takes nothing away. An unreadable lock is left alone.
-   */
-  /**
-   * An emulator's body turned upright for `device:run-reset`, as a run's boot leaves it, and the viewer told as a turn
-   * from `input:rotate` is. Queued with the rotations, and failing the step when the turn fails or the body cannot be
-   * read, which the queue alone would only log.
-   */
-  private async standUpHeld(state: DeviceState, serial: string, stop: () => boolean): Promise<void> {
-    let failure: unknown
-    await this.enqueueRotation(state.deviceId, async () => {
-      if (stop()) return
-      try {
-        if ((await this.turnBodyTo(state, serial, 0)) !== 0) throw new PlatformError('the body could not be read or did not turn upright')
-      } catch (e) {
-        failure = e
-        return
-      }
-      void state.screen.refresh(serial)
-        .catch((e: unknown) => { logger.warn(`run reset: could not re-read the screen: ${(e as Error).message}`) })
-    })
-    if (failure !== undefined) throw failure
-  }
-
-  /**
-   * An emulator's boot: free the rotation lock the first time tapflow sees the AVD (earlier versions wrote one;
-   * a person's later lock is theirs — `RotationLockMemory`), stand the body up when `upright`, and read where it
-   * is held so the first chrome can say so. Best-effort: a failed step leaves the device as it was.
-   */
-  private async prepareBody(state: DeviceState, serial: string, upright: boolean): Promise<void> {
-    const avd = state.deviceId.replace(/^avd:/, '')
-    if (!this.rotationLock.freed(avd)) {
-      const freed = await this.adb.freeRotation(serial).then(() => true, (e: unknown) => {
-        logger.warn(`could not free the rotation lock on ${avd}: ${(e as Error).message}`)
-        return false
-      })
-      // Apart from the free: a marker that cannot be written is not a lock that stayed, and saying so would send
-      // someone after the wrong problem. The cost is freeing it again next time, a person's later lock with it.
-      if (freed) {
-        logger.info(`rotation: freed the rotation lock on ${avd} (once per AVD)`)
-        try { this.rotationLock.markFreed(avd) } catch (e) {
-          logger.warn(`freed the rotation lock on ${avd}, but could not remember it beside the AVD: ${(e as Error).message}`)
-        }
-      }
-    }
-    if (upright) await this.turnBodyTo(state, serial, 0)
-    else state.screen.body = await this.adb.readBodyRotation(serial).catch(() => null)
-  }
-
-  /**
-   * Turn an emulator's body to `want`, a quarter clockwise at a time (`emu rotate` is relative), **from a fresh
-   * reading** and confirming each step — a remembered start is what #910 was, and a lost step is put right by
-   * the next turn's read. Returns where the body ended up, also kept in the session's screen (`body`).
-   */
-  private async turnBodyTo(state: DeviceState, serial: string, want: 0 | 90 | 180 | 270): Promise<0 | 90 | 180 | 270 | null> {
-    let held = await this.adb.readBodyRotation(serial).catch(() => null)
-    if (held === null) { logger.warn(`rotate ${serial}: could not read where the body is, not turning`); return null }
-    for (let steps = ((want - held + 360) % 360) / 90; steps > 0; steps--) {
-      const next = ((held + 90) % 360) as 0 | 90 | 180 | 270
-      await this.adb.rotateBodyClockwise(serial)
-      const deadline = Date.now() + BODY_TURN_SETTLE_MS
-      let read: 0 | 90 | 180 | 270 | null = held
-      while (read !== next && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, BODY_TURN_POLL_MS))
-        read = await this.adb.readBodyRotation(serial).catch(() => null)
-      }
-      if (read !== next) { logger.warn(`rotate ${serial}: asked for ${next}, body reads ${read ?? 'unreadable'}`); held = read ?? held; break }
-      held = next
-    }
-    state.screen.body = held
-    return held
-  }
-
-  /** tapflow just wrote a rotation lock. On an emulator that makes the lock tapflow's again, so the AVD is
-   *  forgotten and the next gRPC session frees it (`RotationLockMemory`). A real device has no AVD to remember. */
-  private lockWritten(state: DeviceState, serial: string): void {
-    if (!serial.startsWith('emulator-')) return
-    try { this.rotationLock.forget(state.deviceId.replace(/^avd:/, '')) } catch (e) {
-      logger.warn(`could not forget freeing ${state.deviceId}'s rotation lock: ${(e as Error).message}`)
-    }
-  }
-
-  private async uprightOnBoot(serial: string): Promise<void> {
-    const lock = await this.adb.getUserRotation(serial)
-    if (lock.mode !== 'lock' || lock.rotation === 0) return
-    logger.info(`rotation: standing the device up from lock ${lock.rotation}`)
-    await this.adb.setRotation(serial, 0)
-  }
-
   private handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; payload?: unknown }): void {
     const acted = this.deviceStates.get(msg.sessionId)
     if (acted) this.actions.received(acted.deviceId, msg.type, msg.requestId)
@@ -2338,63 +2214,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'input:rotate': {
-        const state = this.deviceStates.get(msg.sessionId)
+        const { sessionId } = msg
+        const state = this.deviceStates.get(sessionId)
         if (!state) break
         const serial = this.adb.getSerial(state.deviceId)
         if (!serial) break
-        // The viewer owns rotation intent locally (CSS); here we only ask the device to
-        // rotate so rotation-capable apps re-layout. user_rotation=3 = canonical landscape
-        // (home-left/punch-right). Portrait-locked apps ignore it — the viewer's CSS handles
-        // their cosmetic rotation.
-        //
-        // **A target when the viewer sends one, a toggle when it does not** (#910) — an older
-        // dashboard's. `landscape` is read when the step runs, not when it was queued, and written
-        // only once the device took it: a step queued behind another toggles from what that one
-        // applied, and a failed one leaves the memory where the device still is.
-        const sessionId = msg.sessionId
-        const payload = msg.payload as { orientation?: 'portrait' | 'landscape'; direction?: 'clockwise' | 'counterclockwise' } | undefined
-        const target = payload?.orientation
-        const turned = this.enqueueRotation(state.deviceId, async () => {
-          const live = this.deviceStates.get(sessionId) ?? state
-          // **Body mode (gRPC): turn the emulator's body**, a quarter at a time from where it is read to be held —
-          // a `direction`, or an older viewer's target, met by either landscape since that viewer stands the picture
-          // up by `streamRotation` whichever it is. No lock: the app follows the body if it supports the turn.
-          //
-          // **A `direction` is a body turn even with no gRPC client** — the gap while a stream restarts, or a step
-          // that ran after its session was cleaned up. Only a viewer drawing the body sends one, and the toggle below
-          // would answer it with `wm user-rotation lock`, the state this model exists to remove. The console needs
-          // no gRPC. A device with no body has nothing to turn.
-          const bodyTurn = !!live.backend.grpcClient || (payload?.direction !== undefined && serial.startsWith('emulator-'))
-          if (!bodyTurn && payload?.direction !== undefined) {
-            logger.warn(`rotate ${serial}: a ${payload.direction} turn for a device with no body to turn, ignoring`)
-            return
-          }
-          if (bodyTurn) {
-            const held = await this.adb.readBodyRotation(serial).catch(() => null) ?? live.screen.body
-            if (held === null) { logger.warn(`rotate ${serial}: could not read where the body is, not turning`); return }
-            const landscape = held === 90 || held === 270
-            const want = payload?.direction === 'clockwise' ? (held + 90) % 360
-              : payload?.direction === 'counterclockwise' ? (held + 270) % 360
-              : target === 'portrait' ? (held === 0 ? null : 0)
-              : target === 'landscape' ? (landscape ? null : 90)
-              : (landscape ? 0 : 90)
-            if (want !== null) await this.turnBodyTo(live, serial, want as 0 | 90 | 180 | 270)
-          } else {
-            const next = target ? target === 'landscape' : !live.screen.landscape
-            await this.adb.setRotation(serial, next ? 3 : 0)
-            live.screen.landscape = next
-            this.lockWritten(live, serial)
-          }
-          // **Report it, rather than leaving it to the watcher's next tick.** The viewer releases its turn
-          // when a chrome says the body got there (`bodyRotation`), and the display's rotation follows the
-          // body a few hundred milliseconds later; this pass reports both without waiting for the watcher.
-          // **Outside the queue.** Settling samples the display until it holds still — 0.6s at best,
-          // 3.6s at worst — and the next rotation, or a boot waiting to stand the device up, must not
-          // wait on that. The screen coalesces its passes, so a later pass still runs.
-          void live.screen.refresh(serial)
-            .catch((e: unknown) => { logger.warn(`rotate: could not re-read the screen: ${(e as Error).message}`) })
-        })
-        this.actions.track(state.deviceId, turned)
+        this.actions.track(state.deviceId, this.rotation.turn(state.deviceId, serial, msg.payload as RotateRequest | undefined, () => this.deviceStates.get(sessionId) ?? state))
         break
       }
       case 'input:posture': {
