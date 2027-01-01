@@ -251,7 +251,7 @@ export function rewriteSpsLowLatency(spsNal: Uint8Array): Uint8Array | null {
   const { walk, rbsp } = parsed
   if (!walk.vuiPresent || walk.restrictionFlagPos < 0) return null
   if (walk.bitstreamRestriction) return null // already declared — leave as-is
-  // max_num_ref_frames is at most 16. Past 2^30, ue() overflows to a negative number.
+  // max_num_ref_frames is at most 16. From 2^31 - 1 up, ue() overflows (negative at 31 leading zeros).
   if (walk.numRefFrames < 0 || walk.numRefFrames > 16) return null
 
   const w = new BitWriter()
