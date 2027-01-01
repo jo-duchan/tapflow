@@ -44,30 +44,43 @@ export function consolePortFromSerial(serial: string): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** The gRPC port a running emulator advertises for the given serial, or null if not discoverable. The newest file that
- *  names one: an emulator that crashed leaves its file behind, and the next one on that console port writes its own. */
-export function discoverGrpcPort(serial: string, dir: string = runningDir()): number | null {
-  const consolePort = consolePortFromSerial(serial)
-  if (consolePort == null) return null
+/** Where an emulator listens when nothing says otherwise. */
+const DEFAULT_GRPC_PORT = 8554
+
+/** The port to reach this emulator's gRPC on, or null when none is known to be its own. What it advertises comes before
+ *  the port it was launched with: one quit and started again outside tapflow has another, and the old one can be another
+ *  emulator's by now. For the same reason the launch port and the default are not used while another advertises them. */
+export function grpcPortOf(serial: string, launchedWith: number | null, dir: string = runningDir()): number | null {
+  const advertised = advertisedGrpcPorts(dir)
+  const own = advertised.get(consolePortFromSerial(serial) ?? NaN)
+  if (own !== undefined) return own
+  const port = launchedWith ?? DEFAULT_GRPC_PORT
+  return [...advertised.values()].includes(port) ? null : port
+}
+
+/** Console port → gRPC port. The newest file for each console port: an emulator that crashed leaves its file behind, and
+ *  the next one on that port writes its own. */
+function advertisedGrpcPorts(dir: string): Map<number, number> {
+  const newest = new Map<number, { grpcPort: number; writtenAt: number }>()
   let files: string[]
   try {
     files = fs.readdirSync(dir).filter((f) => f.startsWith('pid_') && f.endsWith('.ini'))
   } catch {
-    return null // dir absent (no running emulators / non-default home)
+    return new Map() // dir absent (no running emulators / non-default home)
   }
-  let newest: { grpcPort: number; writtenAt: number } | null = null
   for (const f of files) {
     try {
       const file = path.join(dir, f)
       const info = parseDiscoveryIni(fs.readFileSync(file, 'utf8'))
-      if (info.consolePort !== consolePort || info.grpcPort == null) continue
+      if (info.consolePort == null || info.grpcPort == null) continue
       const writtenAt = fs.statSync(file).mtimeMs
-      if (!newest || writtenAt > newest.writtenAt) newest = { grpcPort: info.grpcPort, writtenAt }
+      const seen = newest.get(info.consolePort)
+      if (!seen || writtenAt > seen.writtenAt) newest.set(info.consolePort, { grpcPort: info.grpcPort, writtenAt })
     } catch {
       /* skip unreadable/partial ini */
     }
   }
-  return newest?.grpcPort ?? null
+  return new Map([...newest].map(([consolePort, { grpcPort }]) => [consolePort, grpcPort]))
 }
 
 /** True if a TCP port can be bound on all interfaces (i.e. no emulator/process holds it yet). */

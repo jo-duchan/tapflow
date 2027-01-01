@@ -5106,8 +5106,8 @@ describe('AndroidAgent', () => {
         fs.rmSync(running, { recursive: true, force: true })
       })
 
-      const advertise = (grpcPort: number) =>
-        fs.writeFileSync(path.join(running, 'pid_1.ini'), `port.serial=5554\ngrpc.port=${grpcPort}\n`)
+      const advertise = (grpcPort: number, consolePort = 5554) =>
+        fs.writeFileSync(path.join(running, `pid_${consolePort}.ini`), `port.serial=${consolePort}\ngrpc.port=${grpcPort}\n`)
       const listed = (status: 'booted' | 'shutdown') =>
         vi.mocked(adb.listDevices).mockResolvedValue([{ id: AVD, name: 'Pixel_8_API_34', platform: 'android', status }])
       const streamPort = () => Number(String(vi.mocked(EmulatorGrpcClient).mock.lastCall![0]).split(':')[1])
@@ -5157,6 +5157,44 @@ describe('AndroidAgent', () => {
           await shutDown()
           expect(await bootRunning()).toBe(8554)
         } finally { delete process.env.TAPFLOW_ANDROID_GRPC_PORT }
+      })
+
+      it('is never another emulator\'s: the session goes on with scrcpy', async () => {
+        const first = await launched()
+        advertise(first, 5556)
+        vi.mocked(EmulatorGrpcClient).mockClear()
+        adb.setSerial(AVD, 'emulator-5554')
+        listed('booted')
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-taken', sessionId: agent.sessionId, payload: { deviceId: AVD } }))
+        await ready
+        expect(EmulatorGrpcClient).not.toHaveBeenCalled()
+        expect(getState().scrcpySession).not.toBeNull()
+      })
+
+      it('is read again when the stream restarts', async () => {
+        const first = await launched()
+        advertise(first + 100)
+        await internals(agent).restartVideoStream(getState())
+        expect(streamPort()).toBe(first + 100)
+      })
+
+      it('is given back by a boot that a shutdown overtook while it looked for one', async () => {
+        const ports = agent as unknown as { pendingGrpcPorts: Set<number>; pickFreeGrpcPort(): Promise<number> }
+        let found = (): void => {}
+        vi.spyOn(ports, 'pickFreeGrpcPort').mockImplementation(async () => {
+          ports.pendingGrpcPorts.add(18600)
+          await new Promise<void>((resolve) => { found = resolve })
+          return 18600
+        })
+        adb.clearSerial(AVD)
+        listed('shutdown')
+        void bootDevice().catch(() => {}) // never ready
+        await vi.waitFor(() => expect(ports.pickFreeGrpcPort).toHaveBeenCalled())
+        await shutDown()
+        found()
+        await vi.waitFor(() => expect(ports.pendingGrpcPorts.size).toBe(0))
+        expect((getState() as unknown as { grpcPort: number | null }).grpcPort).toBeNull()
       })
 
       it('is kept when the shutdown ends after a newer boot launched the emulator', async () => {

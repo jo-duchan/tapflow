@@ -69,7 +69,7 @@ import { fieldResponseOf, keyboardStateOf } from './keyboard.js'
 import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
-import { discoverGrpcPort, isTcpPortFree } from './emulator/discovery.js'
+import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
 import type { SkinRotation } from './emulator/EmulatorGrpcClient.js'
 import type { DisplayMetrics } from './displayMetrics.js'
 import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
@@ -375,7 +375,7 @@ interface DeviceState {
   emulatorVideo: EmulatorVideo | null
   emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
   audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
-  grpcPort: number | null             // gRPC port this device's emulator was launched with, or advertised when a boot found it running; null if neither
+  grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
   grpcClient: EmulatorGrpcClient | null
   /** The panel's baked rounded-corner radius in **device pixels** (0 = square).
    *
@@ -2043,9 +2043,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // **A restart is not a boot** — see `normaliseOnBoot`.
     if (!opts.restart) await this.normaliseOnBoot(state, serial, owns)
     if (!owns()) throw new StreamSuperseded()
-    // Connect to THIS emulator's port: the one we launched it with, else the port it advertises in
-    // its discovery .ini (covers externally-booted emulators), else the legacy default.
-    const port = state.grpcPort ?? discoverGrpcPort(serial) ?? 8554
+    // None is a failure, and the caller goes on with scrcpy: another emulator's port shows, and touches, that one.
+    const port = grpcPortOf(serial, state.grpcPort)
+    if (port === null) throw new Error(`no gRPC port is known for ${serial}`)
     // Downscale box (longest side), server-side resize. Per-session tier from the viewer context
     // (secure→native / LAN-HTTP→1280 / external→1000); TAPFLOW_ANDROID_MAX_SIZE | TAPFLOW_MAX_SIZE
     // is a hard override.
@@ -2553,11 +2553,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (target.status !== 'booted' || fullErase) {
         // One unique gRPC port per emulator (undefined when forced to scrcpy → no `-grpc`).
         const grpcPort = this.forceScrcpy() ? undefined : await this.pickFreeGrpcPort()
-        state.grpcPort = grpcPort ?? null
         // The port probe is an await, and the launch below is destructive now that it can carry
         // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
         // it would now bring the device back *erased* seconds after the tester asked for it to stop.
-        if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+        if (seq !== state.bootSeq) {
+          if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
+          this.abandonBoot(state, seq, sessionId, requestId)
+          return
+        }
+        state.grpcPort = grpcPort ?? null
         try {
           this.launcher.launch(avdName, grpcPort, { audio: this.audioEnabled(), wipeData: fullErase })
           const serial = await this.launcher.findSerial(avdName)
@@ -2571,11 +2575,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // The emulator now holds the port (or boot failed) — drop the reservation either way.
           if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
         }
-      } else {
-        // Already running, and not always the emulator an earlier boot launched: one quit and started again outside
-        // tapflow has another port, and the old one can be another emulator's by now — its screen, and its touches.
-        const serial = this.adb.getSerial(avdId)
-        state.grpcPort = (serial ? discoverGrpcPort(serial) : null) ?? state.grpcPort
       }
 
       const refreshed = await this.adb.listDevices()
