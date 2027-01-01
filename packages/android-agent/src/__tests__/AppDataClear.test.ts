@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppDataClear } from '../AppDataClear'
 
-// What a clear answers, and which clears are waited for. `AndroidAgent.test.ts` holds who waits, through the relay.
+// What a clear answers, and which clears are waited for. `AndroidAgent.clears.test.ts` and `AndroidAgent.test.ts`
+// hold who waits.
 
 function setup() {
   const did: string[] = []
