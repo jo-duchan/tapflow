@@ -19,6 +19,7 @@ import {
 import { toast } from 'sonner'
 import { ChevronRight, Upload } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import { cn } from '@/lib/utils'
 import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uploadBuild'
 
@@ -111,17 +112,17 @@ type UploadProps = { onSuccess: () => void; appId?: number | null }
 type UploadDetails = { statusLabel: string; label: string; version: string; buildNumber: string; overrideOpen: boolean }
 
 export function UploadBuildDialog({ canWrite, ...props }: UploadProps & { canWrite: boolean }) {
-  // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
-  if (!canWrite) {
-    return (
-      <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
-        <Upload className="mr-2 h-4 w-4" />Upload build
-      </Button>
-    )
-  }
-
   // Browser history can change the selected app even with a modal open. Never submit its draft to another app.
-  return <AppUploadDialog key={props.appId} {...props} />
+  const focus = useFocusAfterSwap<HTMLDivElement>(canWrite ? String(props.appId) : 'viewer')
+  return (
+    <div className="contents" {...focus}>
+      {canWrite ? <AppUploadDialog key={props.appId} {...props} /> : (
+        <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
+          <Upload className="mr-2 h-4 w-4" />Upload build
+        </Button>
+      )}
+    </div>
+  )
 }
 
 function AppUploadDialog({ onSuccess, appId }: UploadProps) {

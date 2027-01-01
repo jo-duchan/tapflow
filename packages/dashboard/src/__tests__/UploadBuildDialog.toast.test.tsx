@@ -390,11 +390,9 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement, makeFile('fixed.apk'))
     expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
 
-    if (change === 'switch apps') rerender(dialog(8))
-    else {
-      rerender(dialog(7, false))
-      rerender(dialog(7))
-    }
+    rerender(change === 'switch apps' ? dialog(8) : dialog(7, false))
+    expect(screen.getByRole('button', { name: 'Upload build' })).toHaveFocus()
+    if (change === 'lose write access') rerender(dialog(7))
     const trigger = screen.getByRole('button', { name: 'Upload build' })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     await userEvent.click(trigger)
