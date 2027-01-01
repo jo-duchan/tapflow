@@ -3152,7 +3152,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         this.networkRequests.report(msg.sessionId)
         break
       }
-      // `requestId` is asserted by the wire type rather than checked, as for the screenshot and ui:tree requests below: a
+      // `requestId` is asserted by the wire type rather than checked, as for the screenshot and ui:tree requests: a
       // third-party client could omit it, and then the reply would be uncorrelatable. That is inbound validation (#444).
       case 'clipboard:read': {
         this.clipboard.read(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardRead)

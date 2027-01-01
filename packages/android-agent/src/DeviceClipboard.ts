@@ -85,10 +85,6 @@ export class DeviceClipboard {
       this.fail(request, UNSUPPORTED, true)
       return
     }
-    // Answering is separate from cleaning up: the restore is a `finally`, which runs after
-    // the `catch` that replies, so the viewer hears back as soon as the outcome is known.
-    // The queue is still held until the restore lands — that is what stops the next
-    // operation seeing a sentinel. Mirrors the iOS read path.
     // The ceiling applies to whatever leaves the device, not just the sentinel path —
     // iOS gets this from getPasteboard's maxBuffer, so Android is the only side that
     // could put a multi-MB guest clipboard on the socket the video shares.
@@ -98,6 +94,10 @@ export class DeviceClipboard {
       }
       return text
     }
+    // Answering is separate from cleaning up: the restore is a `finally`, which runs after
+    // the `catch` that replies, so the viewer hears back as soon as the outcome is known.
+    // The queue is still held until the restore lands — that is what stops the next
+    // operation seeing a sentinel. Mirrors the iOS read path.
     const read = async (): Promise<void> => {
       if (!press) {
         this.reply(request, { type: 'clipboard:data', payload: { text: capped(await client.getClipboard()) } })
