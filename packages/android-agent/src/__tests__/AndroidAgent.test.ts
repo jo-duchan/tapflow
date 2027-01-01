@@ -6240,10 +6240,14 @@ describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
     // divides by a grid this backend does not inject into.
     const agent = new AndroidAgent({}, mockAdb(true))
     const state = grpcLeftovers()
+    const forgetGesture = vi.fn()
+    Object.assign(state, { input: { forgetGesture } })
 
     internals(agent).cleanupDeviceState(state)
 
     cleared(state)
+    // Nor the gesture: its end would be sent to whatever channel serves next.
+    expect(forgetGesture).toHaveBeenCalledTimes(1)
   })
 })
 

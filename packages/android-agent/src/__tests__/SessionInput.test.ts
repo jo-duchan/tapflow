@@ -521,6 +521,16 @@ describe('SessionInput', () => {
       expect(s.sent).toEqual([])
       for (const what of ['touch:end', 'button', 'key']) expect(errors.filter((l) => l.includes(`input:${what} ack failed:`))).toHaveLength(1)
     })
+
+    it('to a pinch, that cannot be made, is logged', async () => {
+      const s = setup({ booted: false })
+      s.isBooted.mockRejectedValue(new Error('broken'))
+      s.input.pinchStart(FINGERS)
+      s.input.pinchEnd('r1')
+      await tick()
+      expect(s.sent).toEqual([])
+      expect(errors.filter((l) => l.includes('input:pinch:end ack failed:'))).toHaveLength(1)
+    })
   })
 
   it('has an answer for a session nobody holds', () => {

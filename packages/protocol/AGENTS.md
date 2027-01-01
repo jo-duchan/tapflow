@@ -324,7 +324,7 @@ keeps the pointers a cancel leaves.
 
 **Required on both sides, unlike the lifecycle pair**, and the discriminator is the one this file already
 uses: no producer of these four replies sends one unsolicited. `ackInput` on both agents fires on terminal
-outcomes only; `ackNoSession` (iOS: `noSessionAnswer`) answers a terminal input for a session the agent lost; the relay answers a
+outcomes only; `noSessionAnswer` answers a terminal input for a session the agent lost; the relay answers a
 terminal input it cannot dispatch. Six producers of `input:error`, every one of them behind a request.
 
 **So the compiler holds more here than anywhere else in this work.** The relay's own `input:error` goes
@@ -340,7 +340,7 @@ set was never the fix for it.
 
 ### The correlator is a parameter, never shared state
 
-A gesture is dozens of frames and two can overlap, so `ackInput` and `ackNoSession` (iOS: `noSessionAnswer`) take the id as an
+A gesture is dozens of frames and two can overlap, so `ackInput` and `noSessionAnswer` take the id as an
 argument, beside `seq` and for the same reason: state moves under the awaited dispatch. A correlator read
 from `DeviceState` would answer one input with another's id — #499 rebuilt inside the agent, where no test
 downstream could see it.

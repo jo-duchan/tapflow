@@ -726,7 +726,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
   }
 
-
   // Port to launch the emulator with (`-grpc <port>`, unsecured localhost). A plain `-grpc` endpoint
   // is unsecured; without it the emulator opens its DEFAULT gRPC port with token auth, which our
   // unauthenticated client can't use. Launches are always AVDs (emulators), so default to gRPC
@@ -913,7 +912,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   // gRPC emulator backend: capture via EmulatorVideo (gRPC streamScreenshot + Mac VT encode) through
-  // the shared pump. Input is routed to the gRPC client in handleRelayMessage. No auto-restart —
+  // the shared pump. Input reaches the gRPC client through `SessionInput`. No auto-restart —
   // the backend is torn down with the device state.
   private async startGrpcVideoStream(
     state: DeviceState, streamWs: WebSocket, serial: string,
