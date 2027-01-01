@@ -2710,10 +2710,10 @@ describe('IOSAgent', () => {
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      const internal = agent as unknown as { cleanupDeviceState(s: unknown): void; deviceStates: Map<string, unknown> }
+      const internal = agent as unknown as { teardown: { endSession(s: unknown): void }; deviceStates: Map<string, unknown> }
       // The agent's start already stops what an earlier agent left on a running device.
       stop.mockClear()
-      internal.cleanupDeviceState(internal.deviceStates.get(agent.sessionId!))
+      internal.teardown.endSession(internal.deviceStates.get(agent.sessionId!))
       expect(stop).toHaveBeenCalledWith('dev-1')
       watch.mockRestore(); stop.mockRestore()
       agent.disconnect()
@@ -3018,8 +3018,8 @@ describe('IOSAgent', () => {
       expect(d.procs[1]!.kill).toHaveBeenCalledWith('SIGTERM')
       await boot(5, { observed: true, touchObservations: true })
       await vi.waitFor(() => expect(d.procs).toHaveLength(3))
-      const internal = agent as unknown as { cleanupDeviceState(s: unknown): void; deviceStates: Map<string, unknown>; relayFeatures: string[] }
-      internal.cleanupDeviceState(internal.deviceStates.get(agent.sessionId!))
+      const internal = agent as unknown as { teardown: { endSession(s: unknown): void }; deviceStates: Map<string, unknown>; relayFeatures: string[] }
+      internal.teardown.endSession(internal.deviceStates.get(agent.sessionId!))
       expect(d.procs[2]!.kill).toHaveBeenCalledWith('SIGTERM')
       // A relay from before #1214: nothing is read.
       internal.relayFeatures = internal.relayFeatures.filter((f) => f !== 'touch-landings')
@@ -3735,8 +3735,8 @@ describe('IOSAgent', () => {
       const { agent, browser, guest } = await bootedDuo()
       await vi.waitFor(() => expect(guest.procs).toHaveLength(1))
       const proc = guest.procs[0]
-      const internal = agent as unknown as { cleanupDeviceState(s: unknown): void; deviceStates: Map<string, unknown> }
-      internal.cleanupDeviceState(internal.deviceStates.get(agent.sessionId!))
+      const internal = agent as unknown as { teardown: { endSession(s: unknown): void }; deviceStates: Map<string, unknown> }
+      internal.teardown.endSession(internal.deviceStates.get(agent.sessionId!))
       expect(proc.stdin.end).not.toHaveBeenCalled()
       browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-off', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
       await vi.waitFor(() => expect(proc.stdin.end).toHaveBeenCalled())
@@ -4995,7 +4995,7 @@ describe('IOSAgent', () => {
     })
 
     it('does not install a helper onto a state that a reconnect has already dropped', async () => {
-      // What retiring the boots before `cleanupDeviceState` is actually for. A boot awaiting simctl holds its
+      // What retiring the boots before `DeviceTeardown.endSession` is actually for. A boot awaiting simctl holds its
       // own reference to the state, and `_scheduleReconnect`'s `deviceStates.clear()` does not
       // reach it. `presentDevice`'s `!this.ws` guard covers the window only until the reconnect
       // completes — after that the socket is live again and the abandoned boot goes on to build a
@@ -6715,6 +6715,19 @@ describe('IOSAgent', () => {
         agent.disconnect()
       })
 
+      it('a session shuts down its own device, not the first registered one', async () => {
+        const simctl = mockSimctlTwoDevices()
+        const agent = new IOSAgent({ intervalMs: 50 }, simctl)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const [sessionId] = [...internals(agent).deviceStates.entries()].find(([, v]) => v.deviceId === 'dev-2')!
+
+        deliver(agent, { type: 'device:shutdown', requestId: 'rq-2', sessionId, payload: { deviceId: 'dev-2' } })
+        await vi.waitFor(() => expect(simctl.shutdown).toHaveBeenCalled())
+        expect(vi.mocked(simctl.shutdown).mock.calls).toEqual([['dev-2']])
+
+        agent.disconnect()
+      })
+
       it('a session drives its own device, not the first registered one', async () => {
         const simctl = mockSimctlTwoDevices()
         const agent = new IOSAgent({ intervalMs: 50 }, simctl)
@@ -7822,7 +7835,7 @@ describe('IOSAgent', () => {
       // the session teardown — which is right to drop the moment a shutdown is asked for — handed an
       // ambiguous choice back to the resolvers for a simulator tapflow was still driving.
       //
-      // Mutation: moving the `ownedDevices.delete` back above the `await` fails here.
+      // Mutation: moving `disown` above the `await` in `DeviceTeardown.shutDown` fails here.
       const simctl = mockSimctl(true)
       ;(simctl.shutdown as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('device busy'))
       ;(simctl.listDevices as ReturnType<typeof vi.fn>).mockResolvedValue([
@@ -8346,10 +8359,10 @@ describe('IOSAgent', () => {
       // then the re-register builds a fresh one.
       const inner = agent as unknown as {
         deviceStates: Map<string, unknown>
-        cleanupDeviceState(state: unknown): void
+        teardown: { endSession(state: unknown): void }
         initDeviceStates(s: Array<{ deviceId: string; sessionId: string }>): void
       }
-      for (const state of inner.deviceStates.values()) inner.cleanupDeviceState(state)
+      for (const state of inner.deviceStates.values()) inner.teardown.endSession(state)
       inner.initDeviceStates([{ deviceId: 'dev-1', sessionId: agent.sessionId! }])
       const turns = chromeTurns(browser)
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-910-again', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))

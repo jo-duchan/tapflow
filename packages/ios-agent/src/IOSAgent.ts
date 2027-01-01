@@ -3,7 +3,7 @@ import path from 'path'
 import { tmpdir } from 'os'
 import { WebSocket } from 'ws'
 import type { Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, BOOT_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, InputType,
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, ServiceTier, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
@@ -56,6 +56,7 @@ import { defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } fr
 import { AppInstaller } from './AppInstaller.js'
 import { NetworkRequests } from './NetworkRequests.js'
 import { RunReset } from './RunReset.js'
+import { DeviceTeardown } from './DeviceTeardown.js'
 import { SimulatorKeyboards } from './SimulatorKeyboards.js'
 import { AppDataClear } from './AppDataClear.js'
 import { AppLauncher } from './AppLauncher.js'
@@ -266,6 +267,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly launcher: AppLauncher
   private readonly dataClear: AppDataClear
   private readonly keyboards: SimulatorKeyboards
+  private readonly teardown: DeviceTeardown
   private readonly runReset: RunReset
   private readonly networkRequests: NetworkRequests
   private readonly builds: BuildInstaller
@@ -524,6 +526,21 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       installs: this.installer,
       send: (reply) => this.sendMsg(reply),
     })
+    this.teardown = new DeviceTeardown({
+      simctl: this.simctl,
+      network: this.network,
+      app: this.app,
+      inApp: this.inApp,
+      keyboards: this.keyboards,
+      runner: this.uiTreeReader,
+      touches: this.touches,
+      appAccessibility: this.appAccessibility,
+      tiers: this.tiers,
+      stopGuest: (deviceId) => this.stopGuest(deviceId),
+      disown: (deviceId) => { this.ownedDevices.delete(deviceId) },
+      readListSoon: () => this.deviceWatcher.sendNext(),
+      send: (message) => this.sendMsg(message),
+    })
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.deviceWatcher = new DeviceListWatcher({
@@ -686,7 +703,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       const state = this.deviceStates.get(sessionId)
       if (!state) continue
       state.boots.retire('shut-down')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
       this.deviceStates.delete(sessionId)
       // What its boot or arm wanted of app accessibility goes with the last session on the device, booted or still
       // booting: left, a runner's end would keep writing it on for nobody (CodeRabbit, #1520). The marker stays.
@@ -713,7 +730,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }, this.appLogsDeps),
         frame,
         input: new SessionInput({ sessionId, deviceId, boots, frame }, this.inputDeps),
-        stream: new SessionStream({ sessionId, deviceId, quit: (streamWs) => this.endStreamOfQuitDevice(state, streamWs) }, this.streamDeps),
+        stream: new SessionStream({ sessionId, deviceId, quit: (streamWs) => this.teardown.quit(state, streamWs) }, this.streamDeps),
         audio: new SessionAudio(deviceId, boots),
       }
       this.deviceStates.set(sessionId, state)
@@ -728,7 +745,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.deviceWatcher.stop()
     for (const state of this.deviceStates.values()) {
       state.boots.retire('relay-lost')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
       // Every session goes: what their boots and arms wanted of app accessibility goes with them (CodeRabbit, #1520).
       this.appAccessibility.forget(state.deviceId)
     }
@@ -759,10 +776,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // `handleDeviceBoot` awaiting simctl holds its own reference and would not be stale, so it
       // would go on to build a TouchHelper on a state nobody owns. That used to leak one child process;
       // a self-reviving helper would respawn for the life of the agent with no reference left to stop it.
-      // Retired here rather than inside `cleanupDeviceState` so that all three retirements name a reason —
+      // Retired here rather than inside `DeviceTeardown.endSession` so that all three retirements name a reason —
       // and so Android, whose boot path calls its own cleanup mid-boot, can hold the same shape.
       state.boots.retire('relay-lost')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
       this.appAccessibility.forget(state.deviceId)
     }
     this.deviceStates.clear()
@@ -821,25 +838,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     } finally {
       if (this.resourcesInFlight === ws) this.resourcesInFlight = null
     }
-  }
-
-  private cleanupDeviceState(state: DeviceState): void {
-    state.appLogs.stop()
-    // Nobody records this device's touches once its session is gone: reports off, and what is on disk removed.
-    this.touches.stop(state.deviceId)
-    // Drop this device out of the filter rule. The rule lives on the host and is keyed only by udid,
-    // so a simulator that goes away while offline would otherwise keep its udid named there for the
-    // rest of the Mac's uptime — and the next boot of that same device would come up offline with
-    // nothing on screen saying why.
-    this.inApp.forget(state.deviceId)
-    void this.network.forget(state.deviceId).catch((e: unknown) => {
-      logger.warn('could not clear the network rule for a retired device:', (e as Error).message)
-    })
-    state.stream.stopCapture()
-    state.audio.stop()
-    state.input.stop()
-    state.boots.booted = false
-    state.stream.closeSocket()
   }
 
   /** Resolves `false` when a newer boot or a relay loss retired this one during the chrome load, in which case
@@ -1210,86 +1208,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  private async handleDeviceShutdown(sessionId: string, deviceId: string, requestId?: string): Promise<void> {
-    const state = this.deviceStates.get(sessionId)
-    if (!state) {
-      // Answered only when someone asked: nothing was attempted, and the idle timer's id-less shutdown has no
-      // waiter to tell. A failure below is answered either way — `requestId` is optional on `device:shutdown`,
-      // so an id-less sender that is waiting can only learn of the failure this way (protocol/AGENTS.md,
-      // 「The sender must hold the session」).
-      if (requestId) this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_NO_SESSION_STATE })
-      return
-    }
-    // As `handleDeviceBoot`, but answered either way: the relay's own id-less shutdowns always name the session's device,
-    // so this one came from a client, and the relay took it for a shutdown under way until it hears otherwise.
-    if (deviceId !== state.deviceId) {
-      logger.warn(`refused a shutdown of another device through the session of ${state.deviceId}`)
-      this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_OTHER_DEVICE })
-      return
-    }
-
-    state.boots.retire('shut-down')
-    state.appLogs.stop()
-    // **Said here as well as in `cleanupDeviceState`, because this path does not go through it.**
-    // The teardown below is a copy of that method's, and the copy is older than the network rule —
-    // so a device shut down from the dashboard while offline kept its udid in the host filter for
-    // the rest of the Mac's uptime, and its next boot came up with traffic dead and nothing on
-    // screen saying why. The audio stop below was missing from the copy the same way. Calls rather
-    // than a merge: a shutdown forgets more about the device than a session's cleanup does.
-    this.inApp.forget(deviceId)
-    void this.network.forget(deviceId).catch((e: unknown) => {
-      logger.warn('could not clear the network rule for a shut-down device:', (e as Error).message)
-    })
-    state.stream.stopCapture()
-    // Closing the stream socket does not end it: its poll kept starting `ps` for a device that is off.
-    state.audio.stop()
-    state.input.stop()
-    this.stopGuest(deviceId)
-    state.boots.booted = false
-    state.stream.closeSocket()
-    this.app.forget(deviceId)
-    this.keyboards.forget(deviceId)
-    // Each device has its own tree runner; stop this one's, never another device's.
-    this.uiTreeReader.stopIfDevice(deviceId)
-
-    this.touches.stopAndSweep(deviceId)
-    // While it still runs: the setting is written inside the device. A shutdown that fails leaves it for the next boot.
-    this.appAccessibility.forget(deviceId)
-    await this.appAccessibility.restore(deviceId).catch((e: unknown) => {
-      logger.warn('could not restore app accessibility before the shutdown:', (e as Error).message)
-    })
-    try {
-      await this.simctl.shutdown(deviceId)
-      state.input.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
-      this.tiers.revert(deviceId)
-      // **After the shutdown lands, not with the teardown above.** Everything before this point is
-      // the session's state, which is correct to drop the moment a shutdown is asked for. Ownership
-      // is about the *device*, and a shutdown that throws leaves it running — forgetting it was ours
-      // there would hand an ambiguous choice back to the resolvers for a simulator tapflow is still
-      // driving. `cleanupDeviceState` deliberately does not clear it at all: that path is a relay
-      // disconnect, where the device outlives the session and ownership is the thing worth keeping.
-      this.ownedDevices.delete(deviceId)
-      this.sendMsg({
-        type: 'device:shutdown-done',
-        sessionId,
-        requestId,
-        payload: { deviceId },
-      })
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      logger.error('shutdown failed:', message)
-      // "Already shut down" never reaches here — `SimctlWrapper.shutdown` absorbs it — so this is a device
-      // that is still running, with its stream already torn down above. Said, because silence left the
-      // caller waiting out its deadline (#455).
-      this.sendMsg({
-        type: 'device:shutdown-error',
-        sessionId,
-        requestId,
-        message: `The simulator did not shut down, and its stream has been stopped: ${message}`,
-      })
-    }
-  }
-
   /** Point every stream of this device at its lit panel, and give its viewers that panel's frame. */
   private applyLitPanel(deviceId: string): void {
     const panel = this.foldables.litPanel(deviceId)
@@ -1365,35 +1283,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     } catch { return undefined }
   }
 
-  /** A device simctl reports shut down under its stream: the session's teardown in `handleDeviceShutdown` runs, and the
-   *  stream socket is closed, which the relay takes as the stream gone. The list is sent at the next read, since a
-   *  `shutdown` listed while the socket was open was dropped. Not done, because the device is already down: restoring
-   *  app accessibility (written inside the device; the next boot's marker check puts it back), reverting Lean mode and
-   *  forgetting ownership, which follow a shutdown tapflow made. The session is kept, and the next boot starts
-   *  everything again as any boot does. */
-  private endStreamOfQuitDevice(state: DeviceState, streamWs: WebSocket): void {
-    const deviceId = state.deviceId
-    logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
-    this.appAccessibility.forget(deviceId)
-    state.stream.forgetCapture()
-    state.audio.stop()
-    state.input.stop()
-    this.stopGuest(deviceId)
-    this.app.forget(deviceId)
-    this.keyboards.forget(deviceId)
-    this.uiTreeReader.stopIfDevice(deviceId)
-    state.appLogs.stop()
-    this.touches.stop(deviceId)
-    this.inApp.forget(deviceId)
-    void this.network.forget(deviceId).catch((e: unknown) => {
-      logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
-    })
-    state.input.softKeyboardVisible = false
-    state.boots.booted = false
-    state.stream.endSocket(streamWs)
-    this.deviceWatcher.sendNext()
-  }
-
   private async isBooted(deviceId: string): Promise<boolean> {
     try {
       const devices = await this.simctl.listDevices()
@@ -1414,9 +1303,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       }
       case 'device:shutdown': {
         const { deviceId } = msg.payload as { deviceId: string }
-        const sessionId = msg.sessionId
-        this.handleDeviceShutdown(sessionId, deviceId, msg.requestId)
-          .catch((e) => logger.error('handleDeviceShutdown failed:', e))
+        this.teardown.shutDown(this.deviceStates.get(msg.sessionId), { sessionId: msg.sessionId, deviceId, requestId: msg.requestId })
+          .catch((e) => logger.error('shutting down a device failed:', e))
         break
       }
       case 'app:install': {

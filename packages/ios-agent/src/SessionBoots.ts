@@ -77,7 +77,7 @@ export class SessionBoots {
   }
 
   /** As `staleAfterRestart`, and stale too when a device that was up is no longer: a simulator quit outside tapflow leaves
-   *  the number where it was (`endStreamOfQuitDevice`). */
+   *  the number where it was (`DeviceTeardown.quit`). */
   staleAfterRestartOrQuit(): () => boolean {
     const restarted = this.staleAfterRestart()
     const up = this.booted

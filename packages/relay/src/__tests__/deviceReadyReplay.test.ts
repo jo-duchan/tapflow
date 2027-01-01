@@ -154,7 +154,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
     agent.close(); browser.close()
   })
 
-  // The agent does not always get to say the stream ended: `handleDeviceShutdown` tears the
+  // The agent does not always get to say the stream ended: `DeviceTeardown.shutDown` tears the
   // streamer down first and only then runs `simctl shutdown`, which can throw — and then no
   // `device:shutdown-done` is sent at all. The stream socket closing is the signal that survives
   // that, and without it a later join is told a stream exists and fires an install into nothing.

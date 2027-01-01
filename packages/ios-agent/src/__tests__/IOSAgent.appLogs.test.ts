@@ -41,7 +41,7 @@ interface Internals {
   appAccessibility: { beforeLaunch(): Promise<void> }
   builds: { install(): Promise<void> }
   runReset: { resetHeld(): Promise<{ type: string }> }
-  endStreamOfQuitDevice(state: State, streamWs: { close(): void }): void
+  teardown: { quit(state: State, streamWs: { close(): void }): void }
 }
 
 /** Everything already queued runs: the fakes answer at once, so what a frame starts settles within microtasks. */
@@ -324,7 +324,7 @@ describe('IOSAgent app logs', () => {
       s.simctl.getAppExecutablePath.mockReturnValueOnce(new Promise((r) => { found = r }))
       await s.watch('w1')
       vi.spyOn(console, 'log').mockImplementation(() => {})
-      s.internals.endStreamOfQuitDevice(s.state, { close() {} })
+      s.internals.teardown.quit(s.state, { close() {} })
       found('/sim/late/Example.app/Example')
       await settle()
       expect(s.watches).toHaveLength(0)
