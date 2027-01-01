@@ -29,12 +29,22 @@ An email already in use by a member is refused, with a message under the email f
 
 When tapflow can send email (SMTP is set up in [Configuration](/reference/configuration)), the teammate also gets the link by email. The emailed link starts with the tunnel's public address or `relay.url`, and without either it starts with `localhost`, which works only on the relay host. If you send invites by email, set up a tunnel or `relay.url`.
 
+## Pending invitations {#pending-invitations}
+
+The **Pending invitations** list in **Settings → Team**, below **Members**, shows every invitation that has not been used, revoked or expired, soonest to expire first. Each row shows the invited email, the role the invitation grants, who sent it and the expiry date. An invitation made without an email shows **No email address**, and one made before tapflow recorded the sender shows **Not recorded** under **Invited by**. When there are none, the list shows **No pending invitations.**
+
+To revoke an invitation, click **Revoke** in its row, then **Revoke** in the confirmation dialog. The link stops working at once. Any Admin can revoke any pending invitation, including one another Admin sent.
+
+When an Admin's role changes to Developer, QA or Viewer, every pending invitation recorded as sent by them is revoked at the same time, and removing a member revokes theirs in the same way. Invitations sent by other Admins stay pending. Keeping the Admin role leaves pending invitations in place, and changing a member back to Admin does not restore invitations that were revoked. Send a fresh invitation if the teammate still needs to join.
+
+Invitations that show **Not recorded** are the exception. Because tapflow does not know who sent them, a role change or removal does not revoke them. They stay pending until they expire or an Admin revokes them from the list.
+
 ## Manage members {#team}
 
 The **Members** list in **Settings → Team** shows each member's nickname, email, role and join date. Only an Admin sees this page.
 
-- **Change a role**: pick another role in the member's row. The new role applies at once, without the member signing in again.
-- **Remove**: deletes the account. The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. What they made stays: their builds and recordings are kept without an uploader name, and their comments are shown as written by **Removed member**. You cannot remove yourself.
+- **Change a role**: pick another role in the member's row. The new role applies at once, without the member signing in again. If an Admin moves to another role, the pending invitations recorded as sent by them are revoked too ([Pending invitations](#pending-invitations)).
+- **Remove**: deletes the account and revokes the pending invitations recorded as sent by the member ([Pending invitations](#pending-invitations)). The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. What they made stays: their builds and recordings are kept without an uploader name, and their comments are shown as written by **Removed member**. You cannot remove yourself.
 - **Reset pwd**: creates a password reset link and shows it in a dialog to copy and send. When SMTP is set up, the member also gets it by email. The link works once, for 2 hours, and creating a new one turns off the earlier one. When the member uses it, their tokens are revoked, CI and agents included, as described below.
 
 Nothing changes for the member until they use the reset link. When they set a new password with it, they are signed out everywhere and every PAT they own is revoked, including those in CI and on agents. The same happens when an Admin resets their own password with a link. Changing a password in **Settings → Default** keeps the tokens.
