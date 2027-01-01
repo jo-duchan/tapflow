@@ -95,10 +95,6 @@ const AGENT_CAPABILITIES: AgentCapability[] = [
   'field-value', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe',
 ]
 
-// Parse H.264 SPS NAL unit to extract frame dimensions.
-// scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
-// e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
-// actual video dimensions and keep ScrcpyControl.screenSize in sync without guessing.
 /** How long a keyboard read waits for the device's home package (`onHome`): the first read's PackageManager query, ~50 ms. */
 const HOME_WAIT_MS = 300
 
@@ -121,6 +117,10 @@ const KEYGUARD_DISMISS_MS = 1_000
 const BODY_TURN_POLL_MS = 50
 const BODY_TURN_SETTLE_MS = 2_000
 
+// Parse H.264 SPS NAL unit to extract frame dimensions.
+// scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
+// e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
+// actual video dimensions and keep ScrcpyControl.screenSize in sync without guessing.
 export function parseSpsFromNal(nal: Buffer): { width: number; height: number } | null {
   // Locate NAL header byte after Annex B start code
   let offset = 0

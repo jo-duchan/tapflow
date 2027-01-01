@@ -3172,7 +3172,7 @@ describe('AndroidAgent', () => {
 
       // Body mode measures the pointer on the frame and says so. The turn is the newest frame's skin, so a touch
       // right after a turn lands where it was aimed while the chrome still describes the turn before.
-      // Mutation: drop `fromFrame` from either handler, or read `state.skin` (the chrome's) instead of the frame's.
+      // Mutation: drop `fromFrame` from either handler, or read the screen's `skin` (the chrome's) instead of the frame's.
       describe('a point measured on the frame', () => {
         it('is turned by the frame\'s skin', () => {
           const control = getState().backend.scrcpySession!.control

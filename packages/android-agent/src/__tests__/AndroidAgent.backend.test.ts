@@ -217,6 +217,19 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     expect(serving(s)).toEqual([])
   })
 
+  it('a gRPC stream that fails leaves scrcpy none of its coordinates', async () => {
+    on('grpc')
+    const s = setup(), video = park('video1.start')
+    const started = s.start()
+    await video.reached()
+    expect(s.state.screen.touchRange).not.toBeNull()
+    Object.assign(s.state.screen, { rotation: 90, skin: 'LANDSCAPE', streamRotation: 90 })
+    video.fail(new Error('no frames'))
+    await started
+    expect(serving(s)).toEqual(['touchHelper', 'scrcpySession'])
+    expect(s.state.screen).toMatchObject({ touchRange: null, rotation: null, skin: null, streamRotation: 0 })
+  })
+
   it("a session's end forgets the scrcpy session of a device adb has let go of, and sends it nothing", () => {
     const s = setup()
     s.device.serial = undefined

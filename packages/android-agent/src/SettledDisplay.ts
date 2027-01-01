@@ -29,7 +29,7 @@ export class SettledDisplay {
   ) {}
 
   /**
-   * `getDisplayMetrics`, sampled until two consecutive reads agree.
+   * `getDisplayMetrics`, sampled until three reads in a row agree.
    *
    * **A fold changes the panel before Android rotates onto it.** Measured on a Pixel 9 Pro Fold:
    * 300ms after unfolding, `init` was already the inner panel while `cur` and `mRotation` still
