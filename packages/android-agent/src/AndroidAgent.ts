@@ -8,7 +8,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, ClipboardReplyBody, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
+  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -56,6 +56,8 @@ import {
 import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
+import { AppDataClear } from './AppDataClear.js'
+import { bounded } from './bounded.js'
 import { toJpeg } from './screenshotJpeg.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -447,22 +449,7 @@ const RUN_RESET_CMD_TIMEOUT_MS = 10_000
 /** A launch slower than this is logged with where it waited (Flow Capture waits 30 s for one). */
 const LAUNCH_SLOW_MS = 10_000
 
-// Everything inside the per-device clipboard section must be bounded, or one stuck call wedges
-// every later copy/paste on that device. gRPC carries its own deadline; adb does not (and a
-// blanket AdbRunner timeout would break legitimately slow calls like app install), so bound it
-// here. The child process may outlive this — the point is to release the queue.
-function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>
-  return Promise.race([
-    // The adb child is not killed — `input keyevent` is idempotent for our purposes and killing
-    // it mid-write could leave the guest in a worse state. What matters is releasing the section
-    // so one stuck call cannot wedge every later clipboard op on this device.
-    work,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new PlatformError(`${what} timed out after ${ms}ms`)), ms)
-    }),
-  ]).finally(() => clearTimeout(timer))
-}
+/** A key press inside the per-device clipboard queue, where one stuck call would hold every later copy and paste. */
 const ADB_KEYEVENT_TIMEOUT_MS = 5_000
 
 // `implements NetworkControlCapability` as well as `DeviceAgent`, and the clause is the whole
@@ -568,6 +555,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
   private readonly runResetCmdTimeoutMs: number
+  private readonly dataClear: AppDataClear
   private readonly lean: boolean
   private readonly avdFormFactor: (avdName: string) => FormFactor | undefined
   private readonly avdOsVersion: (avdName: string) => string | undefined
@@ -592,6 +580,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.runResetCmdTimeoutMs = options.runResetCmdTimeoutMs ?? RUN_RESET_CMD_TIMEOUT_MS
+    this.dataClear = new AppDataClear({ adb: this.adb, waitMs: this.runResetCmdTimeoutMs, send: (m) => this.sendMsg(m) })
     this.lean = options.lean ?? false
     this.avdFormFactor = options.avdFormFactor ?? ((name) => formFactorOf(name))
     // Never the developer's real AVDs under vitest: a suite's expectations would follow whatever images this Mac has.
@@ -2215,11 +2204,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const steps: RunResetStep[] = []
     const ms = this.runResetCmdTimeoutMs
     if (apps.length > 0 && serial) {
-      const clear = (id: string) => {
-        const work = this.adb.clearAppDataIfInstalled(serial, id)
-        this.trackClear(state.deviceId, work)
-        return bounded(work, ms, `pm clear ${id}`)
-      }
+      const clear = (bundleId: string) => this.dataClear.clearForRun({ deviceId: state.deviceId, serial, bundleId })
       steps.push({ item: 'app-data', run: () => resetApps(apps, clear, stop) })
     }
     const client = state.backend.grpcClient
@@ -2279,31 +2264,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const isStale = () => restarted() || this.deviceStates.get(sessionId) !== state
     try {
       const report = await this.resetForRun(state, { uninstall: [], clear: apps }, isStale, { sessionId })
-      await this.awaitPendingClears(state.deviceId)
+      await this.dataClear.lateClears(state.deviceId)
       if (isStale()) return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
       return { type: 'device:run-reset-done', report }
     } catch (e) {
       return { type: 'device:run-reset-error', message: (e as Error).message }
     }
-  }
-
-  /**
-   * `bounded` releases the wait, not the adb child: a `pm clear` that timed out, or whose boot a newer one replaced, may
-   * still land, and wipe an app a run installed after the ready. So every `pm clear` a reset starts is kept here by
-   * device until it settles, and every boot of that device waits for them before its ready (`awaitPendingClears`) —
-   * a boot that asked for no reset too.
-   */
-  private readonly pendingClears = new Map<string, Set<Promise<unknown>>>()
-
-  private trackClear(deviceId: string, work: Promise<unknown>): void {
-    let pending = this.pendingClears.get(deviceId)
-    if (!pending) { pending = new Set(); this.pendingClears.set(deviceId, pending) }
-    const settled = work.catch(() => {})
-    pending.add(settled)
-    void settled.then(() => {
-      pending.delete(settled)
-      if (pending.size === 0 && this.pendingClears.get(deviceId) === pending) this.pendingClears.delete(deviceId)
-    })
   }
 
   /**
@@ -2327,18 +2293,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       ...(this.relayTakesLandings ? { landings: { send: (m) => this.sendMsg(m), home: (sr) => this.adb.homePackage(sr) } } : {}),
       ...(this.relayTakesMissed ? { missed: (m) => this.sendMsg(m) } : {}),
     }, serial, () => this.appPackages.get(avdId)))
-  }
-
-  /** One more step's time at most. A clear still running past that fails the boot rather than announcing a device the
-   *  run's install could lose its data on: failing the step does not stop the clear, and nothing else orders the two. */
-  private async awaitPendingClears(deviceId: string): Promise<void> {
-    const pending = this.pendingClears.get(deviceId)
-    if (!pending || pending.size === 0) return
-    try {
-      await bounded(Promise.all(pending), this.runResetCmdTimeoutMs, 'waiting for a late pm clear')
-    } catch {
-      throw new PlatformError('a pm clear from a run reset is still running on the device, so it is not ready for an install')
-    }
   }
 
   private async handleDeviceBoot(sessionId: string, avdId: string, fullErase = false, tier?: { secureContext: boolean; external: boolean }, requestId?: string, runReset?: RunResetRequest, observeTouches = false): Promise<void> {
@@ -2485,7 +2439,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // run installs its app after it and the report rides on it.
       const runResetReport = runReset ? await this.resetForRun(state, runReset, boot.isStale) : undefined
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      await this.awaitPendingClears(state.deviceId)
+      await this.dataClear.lateClears(state.deviceId)
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // Clear a network condition the last session left behind (#607), **before the ready**: whoever booted the device
       // launches its app on that ready, and airplane mode going off a moment later started the app offline (#1552).
@@ -3182,7 +3136,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const doInstall = async () => {
           // Not past a run reset's `pm clear` still running: it would land on the app installed here. A client that
           // joined without booting (MCP's `connect_device`) reaches this without the boot's own wait.
-          await this.awaitPendingClears(state.deviceId)
+          await this.dataClear.lateClears(state.deviceId)
           // The relay's own path only opens where the relay's disk is. A ticket means it can hand
           // us the bytes instead; without one, this is a relay that predates downloading and the
           // old behaviour is all there is.
@@ -3256,7 +3210,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         slow.unref?.()
         const appLogGeneration = this.stopAppLogStream(state!)
         // Same reason as `app:install`: a launched app writes data a late `pm clear` would take.
-        this.awaitPendingClears(state!.deviceId)
+        this.dataClear.lateClears(state!.deviceId)
           .then(async () => {
             phase = `launching (clears took ${Date.now() - started}ms)`
             let logStartTime: string | undefined
@@ -3589,7 +3543,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           break
         }
         // Same reason as `app:install`: the URL can start the app.
-        this.awaitPendingClears(state!.deviceId)
+        this.dataClear.lateClears(state!.deviceId)
           .then(() => this.adb.openUrl(serial, url))
           .then(() => respond({ type: 'open-url:done' }))
           .catch((e: unknown) => {
@@ -3678,25 +3632,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
       case 'app:clear-state': {
         const { bundleId } = (msg.payload ?? {}) as { bundleId?: string }
-        const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
           console.warn('[tapflow] app:clear-state without a requestId — dropped, cannot correlate a reply')
           break
         }
-        const respond = (body: AppClearStateReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
+        const state = this.deviceStates.get(msg.sessionId)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial || !bundleId) {
-          respond({ type: 'app:clear-state-error', message: !serial ? 'No booted device' : 'bundleId missing' })
-          break
-        }
-        this.adb.clearAppData(serial, bundleId)
-          .then(() => respond({ type: 'app:clear-state-done' }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'app:clear-state-error', message })
-          })
+        this.dataClear.clear(serial, { bundleId, sessionId: msg.sessionId, requestId })
         break
       }
       case 'network:set': {
