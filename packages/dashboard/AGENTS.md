@@ -267,7 +267,7 @@ function alone rather than guessing — and **none of the 15 is ours.** Fourteen
 lower yet, nine of them `try`/`catch` shapes (value blocks inside a `try`, a `finally` clause, a
 `throw` inside a `try`), plus `UpdateExpression` on a variable captured in a lambda and dynamic
 `import()`. The fifteenth is an internal invariant in `useClientRecording.ts`, recorded at the top
-of that file with both its bails and why neither is worth working around.
+of that file with why it is not worked around.
 
 `src/__tests__/noSuppressedCompilation.test.ts` is what keeps that "none of the 15 is ours" true. It
 runs the compiler over the package and fails on any skip whose **reason** is a suppression, which is

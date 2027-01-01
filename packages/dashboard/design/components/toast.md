@@ -41,7 +41,7 @@ tokens.
   alternates. The wrapper makes the toaster inherit it; sonner's own default is the system font (#1022).
 - **Description** (optional) — 13px regular under the title, **in the same color as the title** on the colored
   types.
-- **No close button.** Only the build-upload `loading` toast passes an action button (`Cancel`, while bytes are transferring; removed once the relay starts processing); no other toast passes one.
+- **No close button.** Two toasts have buttons: the build-upload `loading` toast (`Cancel`, while bytes are transferring; removed once the relay starts processing) and the failed recording upload (`Save recording`, `Discard`), which puts them on a row of their own under the text, right-aligned, 8px apart.
 - **Place** — bottom-right, 24px from both edges. Over every page, above dialogs.
 
 ## Properties
@@ -70,6 +70,7 @@ Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in c
 
 - **Lifetime** — 4 seconds, paused while the stack is spread (pointer over it, or Alt+T) and while the browser tab is
   hidden. `loading` has no timer: it stays until the upload settles, then counts 4 seconds as `success` or `error`.
+  A toast that asks the user to act has no timer either (see Usage).
   Input-failure toasts on the device viewer stay 6 seconds and reuse one `id`, so repeats refresh one toast instead
   of stacking.
 - **Stack** — newest at the bottom, up to three visible. Collapsed, each older toast peeks 14px above the one in
@@ -77,19 +78,22 @@ Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in c
   stack), they sit 14px apart at full size.
 - **Motion** — slides up from below the edge and fades in, 400ms; leaves by sliding back down and fading, 400ms. With
   reduced motion it appears and leaves at once.
-- **Takes no action and does not move focus when it appears.** Each toast is still a tab stop, with sonner's own
+- **Does not move focus when it appears.** Each toast is still a tab stop, with sonner's own
   focus ring (2px black at 20% around the shadow, not DESIGN.md's `--ring`). Alt+T (Option+T on a Mac) moves focus
-  to the stack and spreads it; Esc folds it. Dragging a toast down or right dismisses it. The stack is a polite live
-  region.
+  to the stack and spreads it; Esc folds it. Dragging a toast down or right dismisses it, unless it is
+  `dismissible: false`. The stack is a polite live region.
 
 ## Usage
 
 - Use a toast to confirm something just done (`success`) or to say that something failed (`error`). Most of the
   dashboard's toasts are one of these two.
 - Say what happened in the title, in a few words. Put the cause or the next step in the description.
-- Do not put anything the user must read to continue in a toast: it leaves on its own. A result that belongs to an
-  open dialog is said inside the dialog (packages/dashboard/AGENTS.md, "A toast fired while a dialog is open is not
-  heard").
+- **A toast that asks the user to act stays until they close it**: `duration: Infinity`, and a button that closes it.
+  When closing it loses something, as with a recording that could not be uploaded, also pass `dismissible: false` so
+  a swipe cannot close it, and name the button for what it does (`Discard`).
+- Do not put anything the user must read to continue in a toast with a timer: it leaves on its own. A result that
+  belongs to an open dialog is said inside the dialog (packages/dashboard/AGENTS.md, "A toast fired while a dialog is
+  open is not heard").
 - Raise it with `toast` from `'sonner'`. Mount nothing: the one Toaster is the wrapper in `App.tsx`, and a lint rule
   forbids mounting sonner's own.
 

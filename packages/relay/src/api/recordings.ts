@@ -14,7 +14,8 @@ const TTL_MS = 72 * 60 * 60 * 1000
 
 /**
  * The dashboard records a whole session into one file and sets no limit of its own, so this is sized for a long
- * session (an hour is about 1 GB at the browser's default bitrate), not for a typical one.
+ * session, not for a typical one. How long that is depends on the browser: the same screen recorded at 2.5 Mbps in
+ * Chrome and about 4.2 Mbps in Firefox (#202). Over it, the dashboard offers the tester the file to save instead.
  */
 function maxRecordingBytes(): number {
   const v = Number(process.env.TAPFLOW_MAX_RECORDING_BYTES)

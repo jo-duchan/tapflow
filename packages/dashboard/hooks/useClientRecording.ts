@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { showRecordingUploadFailure } from '@/components/device/shared/recordingUploadToast'
 
 type RecordState = 'idle' | 'recording' | 'uploading' | 'done'
 
@@ -18,19 +19,15 @@ const MIME_CANDIDATES = [
 /**
  * **This hook does not compile under the React Compiler, and that is recorded rather than fixed.**
  *
- * Measured with `babel-plugin-react-compiler@1.0.0`, both bails predating the viewers' rotation
- * work and neither a Rules of React violation:
- *
- * - `[InferMutationAliasingEffects] Expected value kind to be initialized` on `rafLoop` — an
- *   internal invariant, tripped by the hoisted named function expression. Declaring the same
- *   recursion inside `startClientRecording` compiles, and was tried and reverted: it buys nothing
- *   while the second bail stands, and it costs the comment below, which describes a real hazard.
- * - `Support value blocks … within a try/catch statement` on the upload — the `res.ok && json.url`
- *   test and the `onUploadedRef.current?.()` call sit inside the `try`. Hoisting them out changes
- *   what happens when the download trigger throws, and that path has no tests.
+ * Measured with `babel-plugin-react-compiler@1.0.0`, and not a Rules of React violation:
+ * `[InferMutationAliasingEffects] Expected value kind to be initialized` on `rafLoop` — an internal
+ * invariant, tripped by the hoisted named function expression. With `rafLoop` out of the way the rest
+ * of the hook compiles. Declaring the same recursion inside `startClientRecording` was tried and
+ * reverted while the upload's `try` stopped the compiler too; it costs the comment below, which
+ * describes a real hazard.
  *
  * What it costs is the auto-memoization, and every callback here is already wrapped by hand, so
- * nothing downstream reaches it. Revisit when the compiler lifts the try/catch limitation.
+ * nothing downstream reaches it.
  */
 export function useClientRecording({ sessionId, buildId, onRecordingUploaded }: UseClientRecordingOptions) {
   const [recordState, setRecordState] = useState<RecordState>('idle')
@@ -121,24 +118,30 @@ export function useClientRecording({ sessionId, buildId, onRecordingUploaded }: 
     const blob = new Blob(recordChunksRef.current, { type: mime })
     recordChunksRef.current = []
 
+    const fileName = `tapflow-${Date.now()}${ext}`
     const formData = new FormData()
-    formData.append('file', blob, `tapflow-${Date.now()}${ext}`)
+    formData.append('file', blob, fileName)
+    const params = new URLSearchParams({ sessionId })
+    if (buildId) params.set('buildId', String(buildId))
+
+    let status: number | undefined
+    let url: string | undefined
     try {
-      const params = new URLSearchParams({ sessionId })
-      if (buildId) params.set('buildId', String(buildId))
       const res = await fetch(`/api/v1/recordings/upload?${params}`, { method: 'POST', credentials: 'include', body: formData })
-      const json = await res.json() as { url?: string }
-      if (res.ok && json.url) {
-        const a = document.createElement('a'); a.href = json.url; a.download = ''; a.click()
-        onUploadedRef.current?.()
-        setRecordState('done')
-        setTimeout(() => setRecordState('idle'), 2000)
-      } else {
-        setRecordState('idle')
-      }
-    } catch {
+      // Taken before the body is read, which fails when a proxy answered with a page of its own.
+      status = res.status
+      if (res.ok) url = (await res.json() as { url?: string }).url
+    } catch { /* No answer, or not the relay's. `status` tells which. */ }
+
+    if (!url) {
       setRecordState('idle')
+      showRecordingUploadFailure(blob, fileName, status)
+      return
     }
+    const a = document.createElement('a'); a.href = url; a.download = ''; a.click()
+    onUploadedRef.current?.()
+    setRecordState('done')
+    setTimeout(() => setRecordState('idle'), 2000)
   }, [sessionId, buildId])
 
   // Auto-stop on tab hide + cleanup on unmount
