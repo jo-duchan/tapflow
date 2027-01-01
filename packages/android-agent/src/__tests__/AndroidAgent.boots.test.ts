@@ -1,0 +1,270 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
+import { bootAbandonMessage, type BootAbandonReason } from '@tapflowio/agent-core'
+
+// What asks `SessionBoots` whether it is stale or whether the device is up, for the askers no other test holds. No socket
+// and no emulator: each piece of work is parked at its wait, something happens to the device, and the wait is let go.
+
+vi.mock('../EmulatorLauncher', async (original) => ({
+  ...await original<typeof import('../EmulatorLauncher')>(),
+  probeEmulator: () => ({ state: 'running', pid: 1 }), findEmulatorPid: () => null,
+}))
+const video = vi.hoisted(() => ({ sizeChange: null as ((w: number, h: number, skin: string) => void) | null }))
+vi.mock('../emulator/EmulatorVideo', () => ({
+  EmulatorVideo: vi.fn(function (_client: unknown, options: { onSizeChange: typeof video.sizeChange }) {
+    video.sizeChange = options.onSizeChange
+    return { start: () => new Promise(() => {}), stop: () => {} }
+  }),
+}))
+vi.mock('../emulator/EmulatorGrpcClient', () => ({
+  EmulatorGrpcClient: vi.fn(function () { return { getDisplaySize: async () => null, close: () => {} } }),
+}))
+
+import { AndroidAgent } from '../AndroidAgent'
+import type { AdbWrapper } from '../AdbWrapper'
+import type { SessionBoots } from '../SessionBoots'
+
+type Session = { deviceId: string; sessionId: string }
+type State = Record<string, unknown> & { boots: SessionBoots }
+type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown }
+
+const SESSION: Session = { deviceId: 'avd:Pixel', sessionId: 's1' }
+const STEPS = ['list', 'exit', 'port', 'serial', 'booted', 'list again', 'socket', 'stream', 'reset', 'late clears', 'network'] as const
+type Step = (typeof STEPS)[number]
+
+function gate() {
+  let open!: () => void, fail!: (e: Error) => void
+  const wait = new Promise<void>((resolve, reject) => { open = resolve; fail = reject })
+  return { wait, open, fail }
+}
+
+/** An agent holding one session, whose boot is a list of steps that each say they ran. The boot waits at `at`. */
+function setup(at?: Step) {
+  const trace: string[] = []
+  const sent: Array<Record<string, unknown>> = []
+  const hold = gate()
+  const step = async <T>(name: Step, value: T): Promise<T> => { trace.push(name); if (name === at) await hold.wait; return value }
+  const device = { id: SESSION.deviceId, name: 'Pixel', platform: 'android', status: 'booted' }
+  const listDevices = vi.fn(() => step(trace.includes('list') ? 'list again' : 'list', [device]))
+  const adb = new Proxy({ listDevices, getSerial: () => 'emulator-5554', setSerial: () => {}, clearSerial: () => {}, then: undefined } as Record<string, unknown>,
+    { get: (known, name: string) => (name in known ? known[name] : (known[name] = vi.fn(async () => undefined))) })
+  const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
+  const internals = agent as unknown as Internals
+  internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
+  internals.launcher = { waitForExit: () => step('exit', undefined), launch: () => {}, findSerial: () => step('serial', 'emulator-5554'), waitForBoot: () => step('booted', undefined) }
+  const streamWs = { readyState: WebSocket.OPEN, close: vi.fn() }
+  const real = { clearNetworkAtBoot: internals.clearNetworkAtBoot!.bind(agent) as (...args: never[]) => unknown }
+  const stubs = {
+    pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
+    resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), awaitPendingClears: vi.fn(() => step('late clears', undefined)),
+    clearNetworkAtBoot: vi.fn(() => step('network', undefined)), reportNetworkState: vi.fn(async () => {}), sendPostures: vi.fn(async () => {}),
+    reconcileLeanForSession: vi.fn(async () => {}), applyObservation: vi.fn(), sendChrome: vi.fn(),
+  }
+  Object.assign(internals, stubs)
+  internals.initDeviceStates!(...[[SESSION]] as never[])
+  const state = internals.deviceStates.get('s1')!
+  const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
+  return { agent, internals, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, real, streamWs, trace, sent, hold, boot,
+    answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
+}
+type Setup = ReturnType<typeof setup>
+
+const retire = (s: Setup, reason: BootAbandonReason) => s.state.boots.retire(reason)
+const setUp = (s: Setup, up: boolean) => { s.state.boots.booted = up }
+const isUp = (s: Setup) => s.state.boots.booted
+const call = (s: Setup, name: string, ...args: unknown[]) => s.internals[name]!(...args as never[])
+const abandoned = (reason: BootAbandonReason) => ({ type: 'device:boot-error', sessionId: 's1', requestId: 'b1', message: bootAbandonMessage(reason) })
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+describe('AndroidAgent: work that waits on a device', () => {
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {}) })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('a boot runs every step and says the device is up', async () => {
+    const s = setup()
+    await s.boot()
+    expect(s.trace).toEqual(STEPS)
+    expect(s.answers()).toMatchObject([{ type: 'device:ready', requestId: 'b1' }])
+    expect(isUp(s)).toBe(true)
+    // Ended: what retires the device later must not keep a reason for a boot that has answered.
+    expect((s.state.boots as unknown as { running: Set<number> }).running.size).toBe(0)
+  })
+
+  it.each(STEPS)('a boot overtaken at "%s" goes no further and says why', async (at) => {
+    const s = setup(at)
+    const boot = s.boot()
+    await vi.waitFor(() => expect(s.trace.at(-1)).toBe(at))
+    retire(s, 'shut-down')
+    s.hold.open()
+    await boot
+    expect(s.trace).toEqual(STEPS.slice(0, STEPS.indexOf(at) + 1))
+    expect(s.answers()).toEqual([abandoned('shut-down')])
+    expect(isUp(s)).toBe(false)
+    if (at === 'socket') expect(s.streamWs.close).toHaveBeenCalled()
+  })
+
+  it('a step that fails because the boot was overtaken is not reported as a failed boot', async () => {
+    const s = setup('stream')
+    const boot = s.boot()
+    await vi.waitFor(() => expect(s.trace.at(-1)).toBe('stream'))
+    retire(s, 'superseded')
+    s.hold.fail(new Error('capture ended'))
+    await boot
+    expect(s.answers()).toEqual([abandoned('superseded')])
+  })
+
+  it('the stream and the reset a boot starts can ask whether it was overtaken', async () => {
+    const s = setup('reset')
+    void s.boot()
+    await vi.waitFor(() => expect(s.trace.at(-1)).toBe('reset'))
+    const owns = (s.stubs.startVideoStream.mock.calls as unknown as Array<[unknown, unknown, () => boolean]>)[0]![2]
+    const isStale = (s.stubs.resetForRun.mock.calls as unknown as Array<[unknown, unknown, () => boolean]>)[0]![2]
+    expect([owns(), isStale()]).toEqual([true, false])
+    retire(s, 'shut-down')
+    expect([owns(), isStale()]).toEqual([false, true])
+  })
+
+  it.each([
+    ['its device leaves', 'shut-down', (s: Setup) => call(s, 'applyDevices', [], [SESSION])],
+    ['the agent disconnects', 'relay-lost', (s: Setup) => s.agent.disconnect()],
+    ['the relay is lost', 'relay-lost', (s: Setup) => call(s, '_scheduleReconnect')],
+  ])('a boot goes no further once %s, and has no session to answer', async (_what, reason, happen) => {
+    const s = setup('list')
+    const boot = s.boot()
+    happen(s)
+    s.hold.open()
+    await boot
+    s.agent.disconnect()
+    expect(s.trace).toEqual(['list'])
+    expect(s.answers()).toEqual([])
+    expect(warn.mock.calls.flat().join('\n')).toContain(`abandoned (${reason})`)
+  })
+
+  it.each([[false, 1], [true, 0]])('the network report after the ready is not sent for a boot overtaken before its turn (%s)', async (overtaken, reports) => {
+    const s = setup()
+    const before = gate()
+    void call(s, 'networkQueue', SESSION.deviceId, () => before.wait)
+    await s.boot()
+    if (overtaken) retire(s, 'shut-down')
+    before.open()
+    await settle()
+    expect(s.stubs.reportNetworkState).toHaveBeenCalledTimes(reports)
+  })
+
+  it.each([[false, 1], [true, 0]])('a boot overtaken before its turn does not touch airplane mode (%s)', async (overtaken, reads) => {
+    const s = setup()
+    s.internals.clearNetworkAtBoot = s.real.clearNetworkAtBoot
+    const before = gate()
+    void call(s, 'networkQueue', SESSION.deviceId, () => before.wait)
+    const boot = s.boot()
+    await vi.waitFor(() => expect(s.trace.at(-1)).toBe('late clears'))
+    await settle()
+    if (overtaken) retire(s, 'shut-down')
+    before.open()
+    await boot
+    expect(s.adb.airplaneMode).toHaveBeenCalledTimes(reads)
+  })
+
+  it.each([
+    ['nothing happened', () => {}, 1],
+    ['a boot took over', (s: Setup) => retire(s, 'superseded'), 0],
+    ['its session went', (s: Setup) => s.internals.deviceStates.delete('s1'), 0],
+  ])('a stream restart starts the stream again only when %s', async (_what, happen, starts) => {
+    vi.useFakeTimers()
+    const s = setup()
+    s.state.streamWs = s.streamWs
+    const restart = call(s, 'restartVideoStream', s.state) as Promise<void>
+    await vi.advanceTimersByTimeAsync(1000)
+    happen(s)
+    await vi.advanceTimersByTimeAsync(1000)
+    await restart
+    expect(s.stubs.startVideoStream).toHaveBeenCalledTimes(starts)
+  })
+
+  it('a held reset whose session went is an error, not a report', async () => {
+    const s = setup('reset')
+    const reset = call(s, 'runResetHeld', 's1', [])
+    s.internals.deviceStates.delete('s1')
+    s.hold.open()
+    expect(await reset).toMatchObject({ type: 'device:run-reset-error' })
+  })
+
+  it('a shutdown whose session went while it was confirmed does not say the device is off', async () => {
+    const s = setup()
+    s.adb.shutdown!.mockRejectedValue(new Error('console refused'))
+    s.internals.settledProbe = async () => { s.internals.deviceStates.delete('s1'); return 'gone' }
+    await call(s, 'handleDeviceShutdown', 's1', SESSION.deviceId, 'd1')
+    expect(s.sent).toMatchObject([{ type: 'device:shutdown-error', requestId: 'd1' }])
+  })
+})
+
+describe('AndroidAgent: what asks whether the device is up', () => {
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('a shutdown leaves the device down', async () => {
+    const s = setup()
+    setUp(s, true)
+    await call(s, 'handleDeviceShutdown', 's1', SESSION.deviceId, 'd1')
+    expect(isUp(s)).toBe(false)
+  })
+
+  it('an input on a device that is up asks adb nothing before its answer', async () => {
+    const s = setup()
+    setUp(s, true)
+    s.state.touchHelper = { pressButton: async () => 'delivered', stop: () => {} }
+    call(s, 'handleRelayMessage', { type: 'input:button', sessionId: 's1', requestId: 'i1', payload: { name: 'home' } })
+    await vi.waitFor(() => expect(s.sent).toMatchObject([{ type: 'input:done', requestId: 'i1' }]))
+    expect(s.adb.listDevices).not.toHaveBeenCalled()
+  })
+
+  it.each([[true], [false]])('a posture change is finished for the session only when its device is up (%s)', async (up) => {
+    const s = setup()
+    setUp(s, up)
+    s.internals.beginPosture = async () => ({ serial: 'emulator-5554', before: null })
+    const finish = vi.fn(async (..._args: unknown[]) => {})
+    s.internals.finishPosture = finish
+    await s.agent.setPosture(SESSION.deviceId, '1')
+    expect(finish.mock.calls[0]![0]).toBe(up ? s.state : null)
+  })
+
+  it.each([[true], [false]])('an app log watch starts its stream only on a device that is up (%s)', (up) => {
+    const s = setup()
+    setUp(s, up)
+    s.state.appLogWatch = { watchId: 'w1', bundleId: 'com.example.app' }
+    call(s, 'raiseAppLogWatch', s.state)
+    expect(s.state.appLogWatcher !== null).toBe(up)
+    call(s, 'stopAppLogWatcher', s.state)
+  })
+
+  // The boot sends its own chrome once the values have settled: one before it describes a screen still changing.
+  const reads: Array<[string, (s: Setup) => unknown]> = [
+    ['a fold', (s) => {
+      s.state.scrcpySession = {}
+      s.internals.stableDisplayMetrics = async () => ({ rotation: 0 })
+      return call(s, 'finishPosture', s.state, 'emulator-5554', 90)
+    }],
+    ['the screen watch', (s) => { call(s, 'watchScreen', s.state, 'emulator-5554', 'PORTRAIT'); return vi.advanceTimersByTimeAsync(2500) }],
+    ['a frame of another size', async (s) => {
+      void call(s, 'startGrpcVideoStreamOwned', s.state, s.streamWs, 'emulator-5554', () => true, { restart: true }, {})
+      await vi.waitFor(() => expect(s.state.emulatorVideo).not.toBeNull())
+      video.sizeChange!(1, 2, 'PORTRAIT')
+    }],
+    ['a run standing the body up', (s) => call(s, 'standUpHeld', s.state, 'emulator-5554', () => false)],
+    ['a rotation', (s) => { s.state.body = 0; return call(s, 'handleRelayMessage', { type: 'input:rotate', sessionId: 's1', payload: { orientation: 'landscape' } }) }],
+  ]
+  it.each(reads.flatMap(([what, read]) => [true, false].map((up) => ({ what, read, up }))))('a screen that changed with $what is described only when the device is up ($up)', async ({ read, up }) => {
+    vi.useFakeTimers()
+    const s = setup()
+    setUp(s, up)
+    s.state.grpcClient = { close: () => {} }
+    const reconcile = vi.fn(async () => true)
+    Object.assign(s.internals, { reconcileSerial: reconcile, turnBodyTo: async () => 0 })
+    await read(s)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(reconcile).toHaveBeenCalled()
+    expect(s.stubs.sendChrome).toHaveBeenCalledTimes(up ? 1 : 0)
+    if (s.state.screenWatch) clearInterval(s.state.screenWatch as NodeJS.Timeout)
+  })
+})

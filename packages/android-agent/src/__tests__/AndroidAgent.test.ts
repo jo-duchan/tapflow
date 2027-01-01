@@ -152,6 +152,7 @@ import { AdbWrapper, DumpNoXmlError, StorageFullError } from '../AdbWrapper'
 import { ScrcpySession } from '../scrcpy/ScrcpySession'
 import { EmulatorVideo } from '../emulator/EmulatorVideo'
 import { EmulatorGrpcClient } from '../emulator/EmulatorGrpcClient'
+import { SessionBoots } from '../SessionBoots'
 import { findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 import { isAudioSupported, launchMuteOnlyTap } from '@tapflowio/audiotap-helper'
 import type { ScrcpyControl } from '../scrcpy/ScrcpyControl'
@@ -187,8 +188,7 @@ interface TestState {
   reconciling: boolean
   screenWatch: ReturnType<typeof setInterval> | null
   landscape: boolean
-  booted: boolean
-  bootSeq: number
+  boots: SessionBoots
   deviceId: string
   /** The skin orientation the last frame reported. */
   skin: SkinRotation | null
@@ -200,6 +200,9 @@ interface TestState {
   /** The panel's corner radius in device pixels. */
   cornerRadiusPx: number
 }
+
+/** The boots of a made-up session state: nothing under way. */
+const bootsOf = (booted: boolean) => Object.assign(new SessionBoots(), { booted })
 
 // Test-only view of AndroidAgent internals (device state + reconnect fields are private).
 interface AndroidAgentInternals {
@@ -875,7 +878,7 @@ describe('AndroidAgent', () => {
       expect(Object.keys(state.payload).sort()).toEqual(['available', 'reason'])
     })
 
-    // The boot reset **writes to the device**, so it has to answer to `bootSeq` like every other
+    // The boot reset **writes to the device**, so it has to answer to the boot like every other
     // await in that path. The window is a real one: the read below is an adb round trip, and a
     // tester whose device just went ready can arm the toggle inside it — after which a superseded
     // boot waking up would put them back online with nobody having asked.
@@ -892,11 +895,11 @@ describe('AndroidAgent', () => {
 
       boot('rq-1')
       await vi.waitFor(() => expect(parked.length).toBe(1))
-      // A second boot bumps the seq while the first reset is parked on its read.
+      // A second boot replaces it while the first reset is parked on its read.
       const state = internals(agent).deviceStates.get(agent.sessionId!)!
-      const seq = state.bootSeq
+      const replaced = state.boots.staleAfterRestart()
       boot('rq-2')
-      await vi.waitFor(() => expect(state.bootSeq).toBeGreaterThan(seq))
+      await vi.waitFor(() => expect(replaced()).toBe(true))
       parked[0]!(true)               // the superseded reset wakes up holding "device is offline"
       // The newer boot's own read comes after it on the device's queue, so by then the first is done.
       await vi.waitFor(() => expect(parked.length).toBe(2))
@@ -1771,7 +1774,7 @@ describe('AndroidAgent', () => {
     })
 
     it('tells each abandoned boot what actually superseded it', async () => {
-      // Two overlapping boots and one later event — the smallest sequence that tells a per-seq reason
+      // Two overlapping boots and one later event — the smallest sequence that tells a per-boot reason
       // apart from a single slot on the state, which would tell A it lost to the shutdown that took B.
       const { agent, browser } = await joinedAgent(mockAdb(false))
       const wait = holdingBoot(agent, 2)
@@ -1964,7 +1967,7 @@ describe('AndroidAgent', () => {
     // it does not see this pair either. These tests are the entire enforcement of the echo here.
     // ── #587 / #611: a boot owns the stream it starts, and only that ─────────────────────────────
     //
-    // `handleDeviceBoot` checks its seq after every await, but `startVideoStream` wrote to the shared
+    // `handleDeviceBoot` asks whether it was overtaken after every await, but `startVideoStream` wrote to the shared
     // state across awaits of its own. Two overlapping boots then left one session with nobody to stop
     // it — or the older boot wrote over the newer one's.
     describe('a boot owns the stream it starts', () => {
@@ -2114,7 +2117,7 @@ describe('AndroidAgent', () => {
       }, 8000)
 
       it('still restarts the newer stream when it dies after an older restart gave up', async () => {
-        // A restart that loses its seq returns without touching `restarting`, because by then the
+        // A restart that was overtaken returns without touching `restarting`, because by then the
         // flag is the newer boot's. So that boot's cleanup has to lower it — left up, its own stream's
         // death would never restart, for the life of the session.
         const { agent, browser } = await joinedAgent(mockAdb(true))
@@ -2282,7 +2285,7 @@ describe('AndroidAgent', () => {
       browser.close()
     })
 
-    it('second boot request cancels first via bootSeq', async () => {
+    it('second boot request cancels the first', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
       await agent.connect(`ws://127.0.0.1:${port}`)
@@ -2451,7 +2454,7 @@ describe('AndroidAgent', () => {
       agent.disconnect(); browser.close()
     })
 
-    // Mutation: drop the bootSeq recheck in `uninstallUpdates`, and a boot superseded while the
+    // Mutation: drop the staleness recheck in `uninstallUpdates`, and a boot superseded while the
     // install ran still has its apps rolled back.
     it('does not roll back once the boot it started on has been superseded', async () => {
       const adb = mockAdb(true)
@@ -2470,10 +2473,10 @@ describe('AndroidAgent', () => {
       }))
       await waitForType(browser, 'device:ready')
       ;(agent as unknown as { ownedDevices: Set<string> }).ownedDevices.add('avd:Pixel_8_API_34')
-      const state = (agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates.get(agent.sessionId!)
+      const state = (agent as unknown as { deviceStates: Map<string, { boots: SessionBoots }> }).deviceStates.get(agent.sessionId!)
       // A newer boot lands while the package list is read.
       vi.spyOn(adb, 'packageStates').mockImplementation(async () => {
-        state!.bootSeq++
+        state!.boots.retire('superseded')
         return { enabled: new Set(['android', LEAN_PACKAGES[0]]), disabled: new Set() }
       })
       await expect(agent.installApp('/tmp/App.apk')).rejects.toBeInstanceOf(StorageFullError)
@@ -3167,7 +3170,7 @@ describe('AndroidAgent', () => {
         const ack = await done
         expect(ack.sessionId).toBe(agent.sessionId)
         // L5c. The terminal frame's id, not any id: replacing the echo with a literal left all 263 tests
-        // passing in the mutation round. `requestId` rides beside `seq` as a caller-captured argument for
+        // passing in the mutation round. `requestId` rides beside `isStale` as a caller-captured argument for
         // the same reason — a gesture is dozens of frames and two can overlap, so a correlator read from
         // shared state would answer one input with another's id, which is #499 rebuilt inside the agent.
         expect(ack.requestId).toBe('rq-in1')
@@ -3775,7 +3778,7 @@ describe('AndroidAgent', () => {
       it('answers an error, not a partial report, when the device is restarted mid-reset', async () => {
         const runner = (adb as unknown as { runner: AdbRunner }).runner
         vi.mocked(runner.exec).mockImplementation(async (...args: string[]) => {
-          if (args.includes('pm')) getState().bootSeq++
+          if (args.includes('pm')) getState().boots.retire('superseded')
           return 'package:/data/app/x/base.apk'
         })
         const out = replies()
@@ -4154,27 +4157,27 @@ describe('AndroidAgent', () => {
         const state = getState()
         state.scrcpySession = null
         state.grpcClient = null
-        state.booted = false
+        state.boots.booted = false
         let release: (v: string) => void = () => {}
         state.touchHelper!.touchEnd.mockReturnValue(new Promise((r) => { release = r }))
 
         const done = waitForType(browser, 'input:done')
         inject({ type: 'input:touch:start', payload: { x: 0.5, y: 0.5 } })
         inject({ type: 'input:touch:end', requestId: 'rq-in21', payload: { x: 0.5, y: 0.5 } })
-        state.bootSeq += 1 // a reboot begins while the dispatch is still in flight
+        state.boots.retire('superseded') // a reboot begins while the dispatch is still in flight
         release('delivered')
         await done
 
-        expect(state.booted).toBe(false)
+        expect(state.boots.booted).toBe(false)
       })
 
-      // The mutation this missed: `state.booted` was cached from the verify without checking the
+      // The mutation this missed: `booted` was cached from the verify without checking the
       // outcome, so the *second* input on an unbooted session skipped the verify and answered done.
       it('does not cache the boot verify when the device is not booted', async () => {
         const listDevices = vi.spyOn(adb, 'listDevices').mockResolvedValue([
           { id: 'avd:Pixel_8_API_34', name: 'Pixel 8', platform: 'android', status: 'shutdown', osVersion: '14' },
         ])
-        getState().booted = false
+        getState().boots.booted = false
 
         for (const attempt of [1, 2]) {
           const errored = waitForType(browser, 'input:error')
@@ -4568,7 +4571,7 @@ describe('AndroidAgent', () => {
           // of the new boot — and clears the serial that boot is about to use.
           vi.spyOn(adb, 'shutdown').mockRejectedValue(new Error('device offline'))
           vi.mocked(probeEmulator)
-            .mockImplementationOnce(() => { getState().bootSeq += 1; return { state: 'running', pid: 4321 } })
+            .mockImplementationOnce(() => { getState().boots.retire('superseded'); return { state: 'running', pid: 4321 } })
             .mockReturnValue({ state: 'gone' })
 
           const done = waitForTypeOrNull(browser, 'device:shutdown-done', 400)
@@ -6212,7 +6215,7 @@ describe('standing a device up on boot', () => {
 
 describe('what a rotation does on each backend', () => {
   const stateOn = (backend: 'grpc' | 'scrcpy') => ({
-    deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, booted: true,
+    deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: null, streamRotation: 0, skin: null, reconciling: false, screenWatch: null,
     grpcClient: backend === 'grpc' ? {} : null,
@@ -6287,7 +6290,7 @@ describe('clearGrpcState — every teardown that can come back on scrcpy', () =>
   const grpcLeftovers = () => ({
     deviceId: 'avd:Pixel_8_API_34', screenWatch: null, scrcpySession: null,
     emulatorVideo: null, emulatorAudio: null, grpcClient: null, touchHelper: null,
-    streamWs: null, booted: true, restarting: true,
+    streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
   }) as unknown as TestState
@@ -6353,7 +6356,7 @@ describe('a posture change reports as soon as the guest commits', () => {
       send: (d: string) => { if ((JSON.parse(d) as { type: string }).type === 'device:postures') order.push('device:postures') },
     }
     // On scrcpy: the rotation carry these tests time runs only there.
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true, scrcpySession: {} } as unknown as TestState
+    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), scrcpySession: {} } as unknown as TestState
     internals(agent).deviceStates.set('s1', state)
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
     return order
@@ -6414,7 +6417,7 @@ describe('a fold takes down the keyguard it put up', () => {
       readyState: 1,
       send: (d: string) => { if ((JSON.parse(d) as { type: string }).type === 'device:postures') order.push('device:postures') },
     }
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true } as unknown as TestState
+    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true) } as unknown as TestState
     internals(agent).deviceStates.set('s1', state)
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: target } })
     return { order, dismiss }
@@ -6502,7 +6505,7 @@ describe('what the delta review found', () => {
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: true, booted: true,
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: true, boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     } as unknown as TestState
     const start = (restart: boolean) => (agent as unknown as {
@@ -6529,7 +6532,7 @@ describe('what the delta review found', () => {
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true, grpcClient: {},
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), grpcClient: {},
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424,
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
     } as unknown as TestState
@@ -6561,7 +6564,7 @@ describe('what the delta review found', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockImplementation(
       () => new Promise((r) => setTimeout(r, 120)))
     const agent = new AndroidAgent({}, adb)
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true, posturing: false } as unknown as TestState
+    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), posturing: false } as unknown as TestState
     internals(agent).deviceStates.set('s1', state)
 
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
@@ -6586,7 +6589,7 @@ describe('what the delta review found', () => {
     process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true,
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     } as unknown as TestState
     try {
@@ -6621,7 +6624,7 @@ describe('what the delta review found', () => {
       reconcileSerial(s: TestState, serial: string, w: number, h: number, skin: string): Promise<boolean>
     }
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true, reconciling: false,
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), reconciling: false,
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424,
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
     } as unknown as TestState
@@ -6643,7 +6646,7 @@ describe('the screen watch is cheap while nothing moves', () => {
     const metrics = vi.spyOn(adb, 'getDisplayMetrics').mockImplementation(metricsImpl)
     const agent = new AndroidAgent({}, adb)
     const state = {
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', booted: true, reconciling: false,
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), reconciling: false,
       screenWatch: null, skin: 'PORTRAIT',
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424, rotation: 0,
       streamRotation: 0, cornerRadiusPx: 0,
@@ -6965,7 +6968,7 @@ describe('PosturableAgent (the wiring)', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValueOnce(before).mockResolvedValue(after)
     const agent = new AndroidAgent({}, adb)
     // On scrcpy, where the viewer's toggle is the rotation — the only backend this carry is for.
-    internals(agent).deviceStates.set('s1', { deviceId: 'avd:Pixel_8_API_34', booted: true, grpcClient: null, scrcpySession: {} } as unknown as TestState)
+    internals(agent).deviceStates.set('s1', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: {} } as unknown as TestState)
 
     await agent.setPosture('avd:Pixel_8_API_34', '1')
 
@@ -6978,8 +6981,8 @@ describe('PosturableAgent (the wiring)', () => {
   // drawn by its body when it next streams; a restarting gRPC stream has no client for a moment. Mutations: pass no
   // state; carry when no session says otherwise; ask "is it gRPC" instead of "is it scrcpy".
   it.each([
-    ['a gRPC session', { deviceId: 'avd:Pixel_8_API_34', booted: true, grpcClient: {} }],
-    ['a gRPC stream restarting', { deviceId: 'avd:Pixel_8_API_34', booted: true, grpcClient: null, scrcpySession: null }],
+    ['a gRPC session', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: {} }],
+    ['a gRPC stream restarting', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: null }],
     ['no session', null],
   ])('carries no lock across a fold on an emulator with %s', async (_name, live) => {
     const adb = posturableAdb()
@@ -7000,7 +7003,7 @@ describe('PosturableAgent (the wiring)', () => {
   it('carries no lock when the stream turns gRPC while the carry settles', async () => {
     const adb = posturableAdb()
     const dm = await import('../displayMetrics')
-    const live = { deviceId: 'avd:Pixel_8_API_34', booted: true, grpcClient: null, scrcpySession: {} as unknown }
+    const live = { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), grpcClient: null, scrcpySession: {} as unknown }
     vi.spyOn(adb, 'getDisplayMetrics')
       .mockResolvedValueOnce(dm.parseDisplayMetrics('    init=2076x2152 cur=2152x2076\n mRotation=ROTATION_270'))
       .mockImplementation(async () => {
@@ -7062,7 +7065,7 @@ describe('PosturableAgent (the wiring)', () => {
 // The body-turning model (four-way rotation): an emulator streaming over gRPC turns its body and says how far.
 describe('an emulator\'s body', () => {
   const grpcState = (body: 0 | 90 | 180 | 270 | null = null) => ({
-    deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, booted: true,
+    deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: 0, streamRotation: 0, skin: null, body, reconciling: false, screenWatch: null, cornerRadiusPx: 0,
     grpcClient: {}, scrcpySession: null,

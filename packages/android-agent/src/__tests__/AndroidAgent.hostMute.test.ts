@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { SessionBoots } from '../SessionBoots'
 
 const execFile = vi.fn()
 const execFileSync = vi.fn()
@@ -16,7 +17,7 @@ vi.mock('../EmulatorLauncher.js', async (orig) => ({
 
 const { AndroidAgent } = await import('../AndroidAgent')
 
-type MuteState = { deviceId: string; audioMuteQemuPid: number | null; bootSeq?: number }
+type MuteState = { deviceId: string; audioMuteQemuPid: number | null; boots: SessionBoots }
 type HostMute = {
   startHostMute(state: MuteState): Promise<void>
   stopHostMute(state: MuteState): void
@@ -29,7 +30,7 @@ describe('host mute (#341)', () => {
   // A synchronous pkill held the event loop on every device cleanup and relay loss.
   it('stops the mute helper without a synchronous call, and forgets the pid at once', () => {
     const agent = agentFor()
-    const state = { deviceId: 'avd:Pixel', audioMuteQemuPid: 4242 }
+    const state = { deviceId: 'avd:Pixel', audioMuteQemuPid: 4242, boots: new SessionBoots() }
     agent.stopHostMute(state)
     expect(execFileSync).not.toHaveBeenCalled()
     expect(execFile).toHaveBeenCalledWith('pkill', ['-f', 'audiotap-helper.*--mute-only 4242$'], expect.any(Function))
@@ -42,8 +43,8 @@ describe('host mute (#341)', () => {
     let finishStop: () => void = () => {}
     execFile.mockImplementation((_cmd: string, _args: string[], cb: () => void) => { finishStop = cb })
     const agent = agentFor()
-    agent.stopHostMute({ deviceId: 'avd:Pixel', audioMuteQemuPid: 4242 })
-    const next = { deviceId: 'avd:Pixel', audioMuteQemuPid: null as number | null }
+    agent.stopHostMute({ deviceId: 'avd:Pixel', audioMuteQemuPid: 4242, boots: new SessionBoots() })
+    const next = { deviceId: 'avd:Pixel', audioMuteQemuPid: null as number | null, boots: new SessionBoots() }
     const started = agent.startHostMute(next)
     await new Promise((r) => setTimeout(r, 20))
     expect(launchMuteOnlyTap).not.toHaveBeenCalled()
@@ -59,11 +60,11 @@ describe('host mute (#341)', () => {
     let finishStop: () => void = () => {}
     execFile.mockImplementation((_cmd: string, _args: string[], cb: () => void) => { finishStop = cb })
     const agent = agentFor()
-    agent.stopHostMute({ deviceId: 'avd:Pixel', audioMuteQemuPid: 4242 })
-    const next: MuteState = { deviceId: 'avd:Pixel', audioMuteQemuPid: null, bootSeq: 1 }
+    agent.stopHostMute({ deviceId: 'avd:Pixel', audioMuteQemuPid: 4242, boots: new SessionBoots() })
+    const next: MuteState = { deviceId: 'avd:Pixel', audioMuteQemuPid: null, boots: new SessionBoots() }
     const started = agent.startHostMute(next)
     await new Promise((r) => setTimeout(r, 20))
-    next.bootSeq = 2 // torn down: shutdown, relay loss or a newer boot
+    next.boots.retire('shut-down') // torn down: shutdown, relay loss or a newer boot
     finishStop()
     await started
     expect(launchMuteOnlyTap).not.toHaveBeenCalled()

@@ -94,7 +94,7 @@ describe('the agent and its clock', () => {
       setAirplaneMode: setOffline, getSerial: () => 'emulator-5554', setSerial: () => {}, clearSerial: () => {}, then: undefined }
     const device = new Proxy({}, { get: (_t, name) => (name in known ? known[name as string] : call) })
     const agent = new AndroidAgent({}, device as unknown as AdbWrapper) as unknown as {
-      deviceStates: Map<string, object>; actions: ActionClock; ws: object; handleRelayMessage(m: object): void
+      deviceStates: Map<string, { boots: { booted: boolean } }>; actions: ActionClock; ws: object; handleRelayMessage(m: object): void
       initDeviceStates(sessions: object[]): void; settledProbe(): Promise<string>
     }
     agent.ws = { readyState: 1, send: () => {} }
@@ -104,7 +104,9 @@ describe('the agent and its clock', () => {
     // A press says how it went and never throws (`AndroidTouchHelper.pressButton`).
     const pressButton = async () => call().then(() => 'delivered', () => 'failed')
     const grpcClient = { getClipboard: call, setClipboard: call, close: () => {} }
-    Object.assign(agent.deviceStates.get('s1')!, { booted: true, touchHelper: { pressButton, stop: () => {} }, ...(clipboard ? { grpcClient } : {}) })
+    const state = agent.deviceStates.get('s1')!
+    state.boots.booted = true
+    Object.assign(state, { touchHelper: { pressButton, stop: () => {} }, ...(clipboard ? { grpcClient } : {}) })
     return { agent, open, asked }
   }
 
