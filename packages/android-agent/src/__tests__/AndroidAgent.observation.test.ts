@@ -35,6 +35,8 @@ function setup() {
   const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State>; teardown: { endSession(state: unknown): void } } & Record<string, unknown>
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
+  })
+  Object.assign((agent as unknown as { deviceBoot: { deps: object } }).deviceBoot.deps, {
     networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
     postures: { report: async () => {} }, deviceLean: { reconcile: async () => {} },
   })

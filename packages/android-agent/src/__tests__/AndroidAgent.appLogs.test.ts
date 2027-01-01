@@ -14,6 +14,7 @@ const fake = vi.hoisted(() => (kind: Made['kind']) => function (...args: unknown
 vi.mock('../AppLogStream', async (original) => ({ ...await original<typeof import('../AppLogStream')>(), AppLogStream: vi.fn(fake('launch')) }))
 vi.mock('../AppLogWatch', () => ({ AppLogWatch: vi.fn(fake('watch')) }))
 
+import type { DeviceBoot } from '../DeviceBoot'
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import { APP_LOG_SOCKET_BUFFER_LIMIT } from '../AppLogStream'
@@ -37,7 +38,7 @@ function setup() {
   const ws = { readyState: WebSocket.OPEN as number, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   internals.ws = ws
   internals.relayFeatures = ['app-logs']
-  Object.assign(internals, {
+  Object.assign((agent as unknown as { deviceBoot: { deps: object } }).deviceBoot.deps, {
     networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
     postures: { report: async () => {} }, deviceLean: { reconcile: async () => {} },
   })
@@ -147,7 +148,7 @@ describe("AndroidAgent: a session's app logs", () => {
     await s.launch()
     s.internals.teardown.endSession(s.state())
     expect(up()).toEqual([])
-    await s.internals.handleDeviceBoot!('s1', 'avd:Pixel', false, undefined, 'b1')
+    await (s.internals as unknown as { deviceBoot: DeviceBoot }).deviceBoot.boot(s.internals.deviceStates.get('s1') as never, { sessionId: 's1', deviceId: 'avd:Pixel', requestId: 'b1' })
     expect(s.types()).toContain('device:ready')
     expect(up()).toEqual(['watch'])
   })

@@ -43,10 +43,10 @@ It also toggles **airplane mode** per device (#607) — the Android half of the 
   vocabulary and prose live in `agent-core` (`bootAbandonMessage`) precisely so the two platforms cannot
   drift apart on what a tester is told.
   **Losing the relay mid-boot invalidates the boot here too, which it did not before.** Both agents clear
-  `deviceStates` on reconnect, but a running `handleDeviceBoot` holds its own reference to one — so this
+  `deviceStates` on reconnect, but a running `DeviceBoot.boot` holds its own reference to one — so this
   agent used to finish, stand up a video stream and announce `device:ready` for a session that no longer
   exists. iOS has invalidated since its helper-leak fix; the reconnect path calls `SessionBoots.retire` itself rather than
-  leaving it to `DeviceTeardown.endSession`, because this agent calls that cleanup from inside `handleDeviceBoot` and a
+  leaving it to `DeviceTeardown.endSession`, because this agent calls that cleanup from inside `DeviceBoot.boot` and a
   boot that retired there would supersede itself.
 - **Backend selection** (`pickAndroidBackend`): emulators (serial `emulator-*`) → **gRPC**; real devices → **scrcpy**. `TAPFLOW_ANDROID_BACKEND=grpc|scrcpy` overrides. On any gRPC failure (e.g. an emulator booted externally without `-grpc`), `SessionStream.start` falls back to scrcpy so streaming still works.
 - **Which backend a new feature is designed for: gRPC.** It is the primary path — emulators stream through it by
