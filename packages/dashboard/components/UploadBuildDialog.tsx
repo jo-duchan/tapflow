@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -108,6 +108,8 @@ function moveFocusOffRemovedToastAction(
 }
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
+type UploadDetails = { statusLabel: string; label: string; version: string; buildNumber: string; overrideOpen: boolean }
+type ToastId = string | number
 
 export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [open, setOpen] = useState(false)
@@ -120,14 +122,41 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [buildNumber, setBuildNumber] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const retries = useRef<Set<ToastId> | null>(null)
   const fileId = useId()
   const statusId = useId()
   const fileNameCharacters = Array.from(file?.name ?? '')
+
+  // Toasts outlive App Center. A late failure must not offer to retry against a different app or as a Viewer.
+  useLayoutEffect(() => {
+    if (!canWrite) return
+    const ids = new Set<ToastId>()
+    retries.current = ids
+    return () => {
+      retries.current = null
+      for (const id of ids) toast.dismiss(id)
+      ids.clear()
+    }
+  }, [appId, canWrite])
+
+  function openDialog(details?: UploadDetails) {
+    // Reset on entry: clearing on close would flash an empty form during the exit animation.
+    setFile(null)
+    setStatusLabel(details?.statusLabel ?? 'none')
+    setLabel(details?.label ?? '')
+    setVersion(details?.version ?? '')
+    setBuildNumber(details?.buildNumber ?? '')
+    setOverrideOpen(Boolean(details?.overrideOpen || details?.version || details?.buildNumber))
+    setOpen(true)
+  }
 
   function handleUpload(e: FormEvent) {
     e.preventDefault()
     if (!file) return
 
+    const ids = retries.current
+    const details = { statusLabel, label, version, buildNumber, overrideOpen }
+    const fileName = file.name
     const form = new FormData()
     form.append('file', file)
     if (statusLabel !== 'none') form.append('status', statusLabel)
@@ -229,26 +258,34 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
           })
           return
         }
+        const canRetry = ids && ids === retries.current
+        if (canRetry) ids.add(toastId)
+        const forget = () => ids?.delete(toastId)
         toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
           id: toastId,
-          description: undefined,
-          action: undefined,
+          description: fileName,
+          action: canRetry ? {
+            label: 'Retry',
+            onClick: (event) => {
+              // An older notification must never overwrite a form already being edited.
+              if (triggerRef.current?.getAttribute('aria-expanded') === 'true') {
+                event.preventDefault()
+                return
+              }
+              if (!forget()) return
+              // Let Sonner restore focus on blur before Radix moves it into the dialog.
+              triggerRef.current?.focus({ preventScroll: true })
+              openDialog(details)
+            },
+          } : undefined,
+          onAutoClose: forget,
+          onDismiss: forget,
           dismissible: true,
         })
       },
     )
 
     setOpen(false)
-  }
-
-  function handleOpenChange(next: boolean) {
-    setOpen(next)
-    // Cleared on the way in, not on the way out: a closing dialog stays on screen through its exit animation,
-    // and clearing it then showed the empty drop zone fading out in place of the file just chosen.
-    if (next) {
-      setFile(null); setStatusLabel('none'); setLabel('')
-      setOverrideOpen(false); setVersion(''); setBuildNumber('')
-    }
   }
 
   // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
@@ -261,7 +298,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={next => next ? openDialog() : setOpen(false)}>
       <DialogTrigger asChild>
         <Button ref={triggerRef} size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
       </DialogTrigger>

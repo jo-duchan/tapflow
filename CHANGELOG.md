@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Retry a failed build upload in App Center.** Click **Retry** in the error notice to keep the status, label, version and build number while you choose a replacement file. **Upload build** still opens a blank form ([#1654](https://github.com/jo-duchan/tapflow/issues/1654)).
+
 ### Fixed
 
 - **Shutting an iOS simulator down from tapflow stops its audio capture.** The agent kept checking the simulator's processes and volume every 1.5 seconds after the shutdown, until the next boot, a relay reconnect or the agent's exit.

@@ -41,7 +41,7 @@ tokens.
   alternates. The wrapper makes the toaster inherit it; sonner's own default is the system font (#1022).
 - **Description** (optional) — 13px regular under the title, **in the same color as the title** on the colored
   types.
-- **No close button.** Only the build-upload `loading` toast passes an action button (`Cancel`, while bytes are transferring; removed once the relay starts processing); no other toast passes one.
+- **No close button.** An upload offers `Cancel` while bytes are transferring and removes it when the relay starts processing. If the upload fails, the toast names the file and offers `Retry` while the same app is selected in App Center.
 - **Place** — bottom-right, 24px from both edges. Over every page, above dialogs.
 
 ## Properties
@@ -77,10 +77,12 @@ Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in c
   stack), they sit 14px apart at full size.
 - **Motion** — slides up from below the edge and fades in, 400ms; leaves by sliding back down and fading, 400ms. With
   reduced motion it appears and leaves at once.
-- **Takes no action and does not move focus when it appears.** Each toast is still a tab stop, with sonner's own
+- **A toast does not take focus when it appears.** Each toast is still a tab stop, with sonner's own
   focus ring (2px black at 20% around the shadow, not DESIGN.md's `--ring`). Alt+T (Option+T on a Mac) moves focus
   to the stack and spreads it; Esc folds it. Dragging a toast down or right dismisses it. The stack is a polite live
   region.
+- **Retry** opens Upload build with the failed upload's status, label, version and build number. Focus moves to File
+  so the user can choose a replacement. Opening Upload build from the page still starts a new form.
 
 ## Usage
 
