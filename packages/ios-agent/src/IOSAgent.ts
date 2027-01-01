@@ -115,7 +115,7 @@ import { FoldableInput } from './FoldableInput.js'
 import { FoldableDevices } from './FoldableDevices.js'
 import { defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
 import { PanelState } from './PanelState.js'
-import { PhysicalOrientation, ROTATE_SETTLE_MS, turned, type DeviceOrientation } from './PhysicalOrientation.js'
+import { PhysicalOrientation } from './PhysicalOrientation.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
 import { AppObserver } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
@@ -129,6 +129,7 @@ import { treeInAppSupported } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { TouchRecorder } from './TouchRecorder.js'
 import { DeviceFrames, noFrameYet, type SessionFrame } from './DeviceFrames.js'
+import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { DeviceChromeLoader } from './DeviceChromeLoader.js'
 import { TypePanels } from './TypePanels.js'
 import { KEY_CODE_MAP } from './KeyCodeMap.js'
@@ -224,11 +225,6 @@ const HELPER_BOOT_READY_MS = 60_000
 // a helper not ready by then is being replaced, and `ready` goes out anyway, leaving the input refused with
 // `channel-starting` as before rather than a device with a picture and no boot answer.
 const TOUCH_READY_WAIT_MS = 5_000
-// `rotation-helper` takes UIInterfaceOrientation's names, whose landscapes are the device's the other way round:
-// what it calls `landscapeRight` devicectl reads back as `landscapeLeft` (measured, Xcode 27 host, iOS 26.5).
-const PURPLE_ARGS: Record<DeviceOrientation, 'portrait' | 'landscapeLeft' | 'landscapeRight' | 'portraitUpsideDown'> = {
-  portrait: 'portrait', landscapeRight: 'landscapeLeft', portraitUpsideDown: 'portraitUpsideDown', landscapeLeft: 'landscapeRight',
-}
 
 interface DeviceState {
   sessionId: string
@@ -300,14 +296,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
   private deviceStates = new Map<string, DeviceState>()
   /**
-   * One queue of rotations per device (#910). Each is its own helper process, so two sent back to back
-   * can land in either order, and a held ⌘⇧O or the boot reset racing the first press would leave the
-   * simulator on the earlier target. Keyed here rather than on `DeviceState` because a re-register
-   * replaces the states while a rotation already in flight keeps running — the boot reset that follows
-   * has to queue behind it, not start fresh beside it.
-   */
-  private readonly rotations = new Map<string, Promise<void>>()
-  /**
    * Devices **this agent booted**, by device id.
    *
    * Separate from `SessionBoots.booted` because the two answer different questions and have different
@@ -351,6 +339,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly launcher: AppLauncher
   private readonly builds: BuildInstaller
   private readonly frames: DeviceFrames
+  private readonly rotation: DeviceRotation
   private readonly touches: TouchRecorder
   private readonly observation: AppObservation
   // Kept across a relay reconnect and a shutdown: see its comment.
@@ -526,6 +515,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       sessions: () => this.deviceStates.values(),
       connected: () => this.ws?.readyState === WebSocket.OPEN,
       send: (message) => this.sendMsg(message),
+    })
+    this.rotation = new DeviceRotation({
+      simctl: this.simctl,
+      physical: this.physical,
+      devices: this.offeredDevices,
+      foldables: this.foldables,
+      onFoldableTurned: (deviceId) => this.applyLitPanel(deviceId),
+      onSingleTurned: (deviceId) => this.frames.resendTurn(deviceId),
     })
     this.screen = new ScreenReads({
       simctl: this.simctl,
@@ -1256,11 +1253,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // reading and nothing remembered — and **for a run**: a flow replays from the same orientation every time,
       // whatever a person left the device in (`runReset` is a run's boot; review finding). Queued with the
       // rotations, so one still in flight lands first. A multi-panel device reads its own through its helper.
-      if (!this.offeredDevices.isMultiPanel(deviceId)) {
-        await this.enqueueRotation(deviceId, async () => {
-          if (runReset || !(await this.heldSingle(deviceId))) await this.standUp(deviceId)
-        })
-      }
+      if (!this.offeredDevices.isMultiPanel(deviceId)) await this.rotation.beforeFirstFrame(deviceId, Boolean(runReset))
       // Another await — a multi-second one — and `presentDevice` below starts a helper process. A
       // shutdown or a newer boot arriving in this gap would otherwise get a helper installed for the
       // device it is taking down — and one that revives itself, so the stale reference outlives the
@@ -1271,7 +1264,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // the device upright, as one always started. So that device is stood up, the old guarantee for the one
       // viewer that still relies on it (review finding).
       if (!this.offeredDevices.isMultiPanel(deviceId) && !state.frame.chrome && this.physical.last(deviceId) !== 'portrait') {
-        await this.enqueueRotation(deviceId, async () => { await this.standUp(deviceId) })
+        await this.rotation.standUp(deviceId)
       }
       // **A multi-panel device is usable only through its helper**, so the boot is not ready until the helper
       // is, and a runtime that refuses it fails the boot with the reason. The device is shut down only if this
@@ -1305,9 +1298,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // A newer boot can arrive while the turn waits in the queue: it neither turns for a boot already superseded
         // nor goes on to open a stream over the newer one's.
         if (runReset) {
-          await this.enqueueRotation(deviceId, async () => {
-            if (!boot.isStale()) await this.foldables.turnHeld(deviceId, undefined, 'portrait', boot.isStale)
-          })
+          await this.rotation.standUpFoldable(deviceId, boot.isStale)
           if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
           this.applyLitPanel(deviceId)
         }
@@ -1529,7 +1520,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             if (payload.offline) throw new PlatformError(`the device stayed offline${'reason' in payload ? `: ${payload.reason}` : ''}`)
           },
         },
-        { item: 'orientation', run: () => this.standUpHeld(deviceId, isStale) },
+        { item: 'orientation', run: () => this.rotation.standUpHeld(deviceId, isStale) },
       )
     }
     const report = await runResetSteps(steps, isStale, (item, e) => logger.warn(`run reset: ${item} failed: ${firstLine(e)}`), deadline)
@@ -1641,72 +1632,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   async setPosture(deviceId: string, postureId: string): Promise<void> {
     await this.foldables.setPosture(deviceId, postureId)
-  }
-
-  /**
-   * Where a single-panel device is held: read (devicectl on Xcode 27, the guest helper before — see
-   * `defaultPhysicalOrientationNative`), else the last known — the last reading, or what tapflow last set on a
-   * host where neither source answers. Read every time, never marked unreadable: one failure right after a
-   * boot would otherwise have left the device on memory for the life of the agent (review finding).
-   */
-  private async heldSingle(deviceId: string): Promise<DeviceOrientation | null> {
-    return (await this.physical.read(deviceId)) ?? this.physical.last(deviceId)
-  }
-
-  /**
-   * A held device turned upright for `device:run-reset`, the way a run's boot leaves it, and the viewer told. Queued with
-   * the rotations as the boot's is, and failing the step when the turn fails, which the queue alone would only log.
-   */
-  private async standUpHeld(deviceId: string, isStale: () => boolean): Promise<void> {
-    let failure: unknown
-    await this.enqueueRotation(deviceId, async () => {
-      if (isStale()) return
-      try {
-        if (this.offeredDevices.isMultiPanel(deviceId)) {
-          await this.foldables.turnHeld(deviceId, undefined, 'portrait', isStale)
-          this.applyLitPanel(deviceId)
-        } else {
-          await this.turnSingle(deviceId, undefined, 'portrait')
-          this.frames.resendTurn(deviceId)
-        }
-        // Read back: both turns only log a turn that did not take (no helper, a refusal, no settle), and the report
-        // would then call a device still on its side upright (pre-PR review of #1139).
-        const now = (await this.physical.read(deviceId).catch(() => null)) ?? this.physical.last(deviceId)
-        if (now !== 'portrait') throw new PlatformError(`the device did not turn upright (${now ?? 'unread'})`)
-      } catch (e) {
-        failure = e
-      }
-    })
-    if (failure !== undefined) throw failure
-  }
-
-  /** Turn a device nobody can say the orientation of upright, so there is one to turn from. */
-  private async standUp(deviceId: string): Promise<DeviceOrientation> {
-    await this.simctl.rotate(deviceId, PURPLE_ARGS.portrait)
-    this.physical.note(deviceId, 'portrait')
-    return 'portrait'
-  }
-
-  /**
-   * Turn a single-panel device, through Purple: a quarter turn `direction` from where it is held, or an older
-   * viewer's `target`. **That viewer draws landscape as 270**, so `landscape` means exactly `landscapeLeft` —
-   * the other landscape would show it upside down — and is met only there; `portrait` means upright. A device
-   * whose orientation cannot be read or remembered (an agent restarted under it) is stood up first.
-   */
-  private async turnSingle(deviceId: string, direction?: 'clockwise' | 'counterclockwise', target?: 'portrait' | 'landscape'): Promise<void> {
-    const held = (await this.heldSingle(deviceId)) ?? (await this.standUp(deviceId))
-    const want: DeviceOrientation | null = direction ? turned(held, direction)
-      : target === 'portrait' ? (held === 'portrait' ? null : 'portrait')
-      : target === 'landscape' ? (held === 'landscapeLeft' ? null : 'landscapeLeft')
-      : (held === 'portrait' ? 'landscapeLeft' : 'portrait')
-    if (!want) return
-    await this.simctl.rotate(deviceId, PURPLE_ARGS[want])
-    // Read back once; a host that cannot read at all remembers what it set instead of waiting out the settle.
-    const back = await this.physical.read(deviceId)
-    if (!back) { this.physical.note(deviceId, want); return }
-    if (back !== want && !(await this.physical.await(deviceId, (o) => o === want, ROTATE_SETTLE_MS))) {
-      logger.warn(`rotate ${deviceId}: asked for ${want}, still ${this.physical.last(deviceId) ?? 'unread'} after ${ROTATE_SETTLE_MS}ms`)
-    }
   }
 
   /** Tell the viewer which postures exist and which one the device is in — read from the device, so a fold
@@ -1855,17 +1780,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     } catch { return false }
   }
 
-  /** Run `step` after every rotation already queued for this device. A failing step is logged and does
-   *  not stop the ones behind it. */
-  private enqueueRotation(deviceId: string, step: () => Promise<void>): Promise<void> {
-    const next = (this.rotations.get(deviceId) ?? Promise.resolve())
-      .then(step)
-      .catch((e: unknown) => { logger.error('rotate failed:', e) })
-    this.rotations.set(deviceId, next)
-    void next.then(() => { if (this.rotations.get(deviceId) === next) this.rotations.delete(deviceId) })
-    return next
-  }
-
   private handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; payload?: unknown }): void {
     switch (msg.type) {
       case 'device:boot': {
@@ -1981,22 +1895,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       case 'input:rotate': {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
-        // **A target when the viewer sends one, a toggle when it does not** (#910) — an older
-        // dashboard's. The memory is read when the step runs, not when it was queued, and written only
-        // once the simulator took it: a step queued behind another toggles from what that one applied.
-        const sessionId = msg.sessionId
-        const payload = msg.payload as { orientation?: 'portrait' | 'landscape'; direction?: 'clockwise' | 'counterclockwise' } | undefined
-        const target = payload?.orientation
-        void this.enqueueRotation(state.deviceId, async () => {
-          const live = this.deviceStates.get(sessionId) ?? state
-          if (this.offeredDevices.isMultiPanel(live.deviceId)) {
-            await this.foldables.turnHeld(live.deviceId, payload?.direction, target)
-            this.applyLitPanel(live.deviceId)
-            return
-          }
-          await this.turnSingle(live.deviceId, payload?.direction, target)
-          this.frames.resendTurn(live.deviceId)
-        })
+        void this.rotation.turn(state.deviceId, msg.payload as RotateRequest | undefined)
         break
       }
       case 'input:posture': {
