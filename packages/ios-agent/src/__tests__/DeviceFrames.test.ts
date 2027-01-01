@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChromeData } from '../DeviceChromeLoader'
 import { DeviceFrames, noFrameYet, type FrameSession } from '../DeviceFrames'
+import type { IntegratedScreen } from '../panels'
 import type { DeviceOrientation } from '../PhysicalOrientation'
 
 // Which frame each session is sent, how far turned, and when it is sent again. `IOSAgent.test.ts` holds the same through
@@ -8,12 +9,14 @@ import type { DeviceOrientation } from '../PhysicalOrientation'
 
 const frameOf = (name: string) => ({ width: 1, height: 1, buttons: [], name }) as unknown as ChromeData
 const MODEL = frameOf('model'), COVER = frameOf('cover'), OPEN = frameOf('open')
-const panel = (deviceName: string) => ({ deviceName, width: 10, height: 20, chromeId: deviceName })
+const panel = (deviceName: string): IntegratedScreen => ({
+  screenId: 1, uuid: `uuid-${deviceName}`, deviceName, width: 10, height: 20, scale: 2, chromeId: deviceName,
+})
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 function setup({ multi = false } = {}) {
   const world = {
-    connected: true, held: 'portrait' as DeviceOrientation | null, lit: undefined as ReturnType<typeof panel> | undefined,
+    connected: true, held: 'portrait' as DeviceOrientation | null, lit: null as IntegratedScreen | null,
     frames: { model: MODEL, cover: COVER, open: OPEN } as Record<string, ChromeData | null>, scale: 7 as number | undefined,
     loading: () => {},
   }
@@ -27,13 +30,13 @@ function setup({ multi = false } = {}) {
   }
   const frames = new DeviceFrames({
     chromeLoader: { load: async (type, p) => {
-      asked.push(`${type}${p ? ` ${p.chromeId}` : ''}`)
+      asked.push(`${type}${p ? ` ${p.chromeId} ${p.width}x${p.height}` : ''}`)
       world.loading()
       return world.frames[p ? p.chromeId : 'model'] ?? null
     } },
     typePanels: { scaleBasis: async () => world.scale, nativeOrientation: (_type, name) => (name === 'open' ? 270 : 0) },
     devices: { isMultiPanel: () => multi, typeOf: () => 'type-1' },
-    foldables: { litPanel: () => world.lit as never },
+    foldables: { litPanel: () => world.lit },
     physical: { last: () => world.held },
     sessions: () => sessions,
     connected: () => world.connected,
@@ -119,6 +122,8 @@ describe('DeviceFrames', () => {
     await s.first(s.session('a'))
     await tick()
     expect(s.sent).toEqual([{ to: 's-a', frame: 'cover', turn: 0, scale: 7 }])
+    // The panel's size in points, not its pixels.
+    expect(s.asked).toEqual(['type-1', 'type-1 cover 5x10'])
   })
 
   it('gives a panel\'s frame only to the device\'s sessions that have had their first', async () => {

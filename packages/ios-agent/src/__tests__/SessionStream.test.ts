@@ -59,7 +59,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   captures.length = 0
   refuse.now = false
-  for (const name of ['TAPFLOW_IOS_CODEC', 'TAPFLOW_IOS_MAX_SIZE', 'TAPFLOW_MAX_SIZE']) vi.stubEnv(name, undefined)
+  for (const name of ['TAPFLOW_IOS_CODEC', 'TAPFLOW_IOS_MAX_SIZE', 'TAPFLOW_MAX_SIZE', 'TAPFLOW_MAX_SIZE_EXTERNAL', 'TAPFLOW_MAX_SIZE_LAN']) vi.stubEnv(name, undefined)
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 
