@@ -23,6 +23,8 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
+import type { SessionBackend } from '../SessionBackend'
+import { serve } from './servedBy'
 
 type Session = { deviceId: string; sessionId: string }
 type State = Record<string, unknown> & { boots: SessionBoots }
@@ -213,7 +215,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   it('an input on a device that is up asks adb nothing before its answer', async () => {
     const s = setup()
     setUp(s, true)
-    s.state.touchHelper = { pressButton: async () => 'delivered', stop: () => {} }
+    serve(s.state.backend, { touchHelper: { pressButton: async () => 'delivered', stop: () => {} } })
     call(s, 'handleRelayMessage', { type: 'input:button', sessionId: 's1', requestId: 'i1', payload: { name: 'home' } })
     await vi.waitFor(() => expect(s.sent).toMatchObject([{ type: 'input:done', requestId: 'i1' }]))
     expect(s.adb.listDevices).not.toHaveBeenCalled()
@@ -241,14 +243,14 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   // The boot sends its own chrome once the values have settled: one before it describes a screen still changing.
   const reads: Array<[string, (s: Setup) => unknown]> = [
     ['a fold', (s) => {
-      s.state.scrcpySession = {}
+      serve(s.state.backend, { scrcpySession: {} })
       s.internals.stableDisplayMetrics = async () => ({ rotation: 0 })
       return call(s, 'finishPosture', s.state, 'emulator-5554', 90)
     }],
     ['the screen watch', (s) => { call(s, 'watchScreen', s.state, 'emulator-5554', 'PORTRAIT'); return vi.advanceTimersByTimeAsync(2500) }],
     ['a frame of another size', async (s) => {
       void call(s, 'startGrpcVideoStreamOwned', s.state, s.streamWs, 'emulator-5554', () => true, { restart: true }, {})
-      await vi.waitFor(() => expect(s.state.emulatorVideo).not.toBeNull())
+      await vi.waitFor(() => expect((s.state.backend as SessionBackend).emulatorVideo).not.toBeNull())
       video.sizeChange!(1, 2, 'PORTRAIT')
     }],
     ['a run standing the body up', (s) => call(s, 'standUpHeld', s.state, 'emulator-5554', () => false)],
@@ -258,7 +260,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
     vi.useFakeTimers()
     const s = setup()
     setUp(s, up)
-    s.state.grpcClient = { close: () => {} }
+    serve(s.state.backend, { grpcClient: { close: () => {} } })
     const reconcile = vi.fn(async () => true)
     Object.assign(s.internals, { reconcileSerial: reconcile, turnBodyTo: async () => 0 })
     await read(s)

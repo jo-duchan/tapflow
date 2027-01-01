@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ACTION_KINDS, ActionClock } from '../ActionClock.js'
 import { AndroidAgent } from '../AndroidAgent.js'
 import type { AdbWrapper } from '../AdbWrapper.js'
+import { serve } from './servedBy'
 
 const kindsOf = (...wanted: string[]) => Object.entries(ACTION_KINDS).filter(([, kind]) => wanted.includes(kind)).map(([type]) => type)
 
@@ -94,7 +95,7 @@ describe('the agent and its clock', () => {
       setAirplaneMode: setOffline, getSerial: () => 'emulator-5554', setSerial: () => {}, clearSerial: () => {}, then: undefined }
     const device = new Proxy({}, { get: (_t, name) => (name in known ? known[name as string] : call) })
     const agent = new AndroidAgent({}, device as unknown as AdbWrapper) as unknown as {
-      deviceStates: Map<string, { boots: { booted: boolean } }>; actions: ActionClock; ws: object; handleRelayMessage(m: object): void
+      deviceStates: Map<string, { boots: { booted: boolean }; backend: object }>; actions: ActionClock; ws: object; handleRelayMessage(m: object): void
       initDeviceStates(sessions: object[]): void; settledProbe(): Promise<string>
     }
     agent.ws = { readyState: 1, send: () => {} }
@@ -106,7 +107,7 @@ describe('the agent and its clock', () => {
     const grpcClient = { getClipboard: call, setClipboard: call, close: () => {} }
     const state = agent.deviceStates.get('s1')!
     state.boots.booted = true
-    Object.assign(state, { touchHelper: { pressButton, stop: () => {} }, ...(clipboard ? { grpcClient } : {}) })
+    serve(state.backend, { touchHelper: { pressButton, stop: () => {} }, ...(clipboard ? { grpcClient } : {}) })
     return { agent, open, asked }
   }
 
