@@ -54,8 +54,8 @@ export interface StreamHandles {
  * takes a handle once and keeps it, so a stream that restarts meanwhile leaves it with one that is closed; comparing that
  * handle with the one here is how it finds out.
  *
- * Each handle is stopped by a call of its own, because a session's end, a stream's restart and the fallback from gRPC to
- * scrcpy stop different ones, with other work in between.
+ * Each handle is stopped by a call of its own, because what ends a stream does other work in between, and the fallback from
+ * gRPC to scrcpy has no scrcpy session to stop.
  */
 export class SessionBackend {
   private readonly now: { [K in keyof StreamHandles]-?: NonNullable<StreamHandles[K]> | null } =
@@ -66,8 +66,8 @@ export class SessionBackend {
   get emulatorVideo(): EmulatorVideo | null { return this.now.emulatorVideo }
   get grpcClient(): EmulatorGrpcClient | null { return this.now.grpcClient }
 
-  /** The active low-latency pointer backend (gRPC preferred), or null when only the adb helper is available. Coordinates
-   *  are the device's natural pixels, which is what the emulator's gRPC input takes. */
+  /** The active low-latency pointer backend (gRPC preferred), or null when only the adb helper is available. The
+   *  two take different pixels: scrcpy the frame's own, gRPC those of the emulator's display (`toDevicePx` in the agent). */
   get pointer(): PointerControl | null {
     return this.now.grpcClient ?? this.now.scrcpySession?.control ?? null
   }
@@ -89,7 +89,7 @@ export class SessionBackend {
     this.now.emulatorVideo = video
   }
 
-  /** Without a serial the session is only forgotten: adb has let go of the device, and the server went with it. */
+  /** Without a serial the session is only forgotten: the agent no longer knows the device on adb, so there is nowhere to send a stop. */
   stopScrcpy(serial: string | undefined): void {
     if (serial) this.now.scrcpySession?.stop(serial)
     this.now.scrcpySession = null
