@@ -161,6 +161,22 @@ describe.each(['ios', 'android'] as const)('DeepLinkDialog focus on %s', (platfo
 
     await waitFor(() => expect(opening === 'toolbar' ? toolbar : previous).toHaveFocus())
   })
+
+  it('falls back to the toolbar button when Cmd+K opens it with focus on body', async () => {
+    const user = userEvent.setup()
+    live(platform)
+    const toolbar = screen.getByRole('button', { name: 'Open a deeplink' })
+    // Clicking the device screen leaves focus on body, so there is no opener to return to. Each
+    // viewer wires its own fallback; the hook test supplies its own and cannot cover either.
+    expect(document.body).toHaveFocus()
+
+    await user.keyboard('{Meta>}k{/Meta}')
+    const input = screen.getByRole('textbox', { name: 'Deeplink URL' })
+    await waitFor(() => expect(input).toHaveFocus())
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(toolbar).toHaveFocus())
+  })
 })
 
 describe('DeepLinkDialog reopened during its exit animation', () => {
