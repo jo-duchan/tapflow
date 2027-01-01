@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { parseDiscoveryIni, consolePortFromSerial, discoverGrpcPort } from '../emulator/discovery'
+import { parseDiscoveryIni, consolePortFromSerial, grpcPortOf } from '../emulator/discovery'
 
 // A real emulator discovery .ini (trimmed).
 const SAMPLE = `emulator.build=15507667
@@ -44,7 +44,7 @@ describe('consolePortFromSerial', () => {
   })
 })
 
-describe('discoverGrpcPort', () => {
+describe('grpcPortOf', () => {
   const dirs: string[] = []
   afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }) })
 
@@ -60,17 +60,31 @@ describe('discoverGrpcPort', () => {
       'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n',
       'pid_200.ini': 'port.serial=5556\ngrpc.port=8556\n',
     })
-    expect(discoverGrpcPort('emulator-5554', dir)).toBe(8554)
-    expect(discoverGrpcPort('emulator-5556', dir)).toBe(8556)
+    expect(grpcPortOf('emulator-5554', null, dir)).toBe(8554)
+    expect(grpcPortOf('emulator-5556', null, dir)).toBe(8556)
   })
 
-  it('returns null when no running emulator matches the serial', () => {
-    const dir = makeRunningDir({ 'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n' })
-    expect(discoverGrpcPort('emulator-5600', dir)).toBeNull()
+  it('takes the newest file when a crashed emulator left one for the same console port', () => {
+    const dir = makeRunningDir({
+      'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n',
+      'pid_200.ini': 'port.serial=5554\ngrpc.port=8556\n',
+      'pid_300.ini': 'port.serial=5554\ngrpc.port=8558\n',
+    })
+    for (const [name, at] of [['pid_100.ini', 1_000], ['pid_200.ini', 3_000], ['pid_300.ini', 2_000]] as const) {
+      fs.utimesSync(path.join(dir, name), at, at)
+    }
+    expect(grpcPortOf('emulator-5554', null, dir)).toBe(8556)
   })
 
-  it('returns null for a missing directory or non-emulator serial', () => {
-    expect(discoverGrpcPort('emulator-5554', '/no/such/dir')).toBeNull()
-    expect(discoverGrpcPort('physical-device')).toBeNull()
+  it('chooses the advertised port, then the launch port, then 8554, and never one another emulator advertises', () => {
+    const dir = makeRunningDir({
+      'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n',
+      'pid_200.ini': 'port.serial=5556\ngrpc.port=8556\n',
+    })
+    expect(grpcPortOf('emulator-5556', 8554, dir)).toBe(8556)
+    expect(grpcPortOf('emulator-5558', 8558, dir)).toBe(8558)
+    expect(grpcPortOf('emulator-5558', 8556, dir)).toBeNull()
+    expect(grpcPortOf('emulator-5558', null, dir)).toBeNull()
+    expect(grpcPortOf('emulator-5558', null, '/no/such/dir')).toBe(8554)
   })
 })

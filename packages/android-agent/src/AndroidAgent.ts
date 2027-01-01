@@ -69,7 +69,7 @@ import { fieldResponseOf, keyboardStateOf } from './keyboard.js'
 import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
-import { discoverGrpcPort, isTcpPortFree } from './emulator/discovery.js'
+import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
 import type { SkinRotation } from './emulator/EmulatorGrpcClient.js'
 import type { DisplayMetrics } from './displayMetrics.js'
 import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
@@ -2043,9 +2043,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // **A restart is not a boot** — see `normaliseOnBoot`.
     if (!opts.restart) await this.normaliseOnBoot(state, serial, owns)
     if (!owns()) throw new StreamSuperseded()
-    // Connect to THIS emulator's port: the one we launched it with, else the port it advertises in
-    // its discovery .ini (covers externally-booted emulators), else the legacy default.
-    const port = state.grpcPort ?? discoverGrpcPort(serial) ?? 8554
+    // None is a failure, and the caller goes on with scrcpy: another emulator's port shows, and touches, that one.
+    const port = grpcPortOf(serial, state.grpcPort)
+    if (port === null) throw new Error(`no gRPC port is known for ${serial}`)
     // Downscale box (longest side), server-side resize. Per-session tier from the viewer context
     // (secure→native / LAN-HTTP→1280 / external→1000); TAPFLOW_ANDROID_MAX_SIZE | TAPFLOW_MAX_SIZE
     // is a hard override.
@@ -2553,11 +2553,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (target.status !== 'booted' || fullErase) {
         // One unique gRPC port per emulator (undefined when forced to scrcpy → no `-grpc`).
         const grpcPort = this.forceScrcpy() ? undefined : await this.pickFreeGrpcPort()
-        state.grpcPort = grpcPort ?? null
         // The port probe is an await, and the launch below is destructive now that it can carry
         // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
         // it would now bring the device back *erased* seconds after the tester asked for it to stop.
-        if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+        if (seq !== state.bootSeq) {
+          if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
+          this.abandonBoot(state, seq, sessionId, requestId)
+          return
+        }
+        state.grpcPort = grpcPort ?? null
         try {
           this.launcher.launch(avdName, grpcPort, { audio: this.audioEnabled(), wipeData: fullErase })
           const serial = await this.launcher.findSerial(avdName)
@@ -2963,6 +2967,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
     if (serial) this.adb.clearSerial(avdId)
     this.ownedDevices.delete(avdId)
+    // The next emulator launched can take the port. Unless a newer boot is under way: the port is that one's then.
+    if (seq === state.bootSeq) state.grpcPort = null
     this.sendMsg({
       type: 'device:shutdown-done',
       sessionId,
