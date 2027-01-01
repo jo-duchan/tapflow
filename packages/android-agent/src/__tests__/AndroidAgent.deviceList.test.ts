@@ -6,7 +6,7 @@ import { WebSocket } from 'ws'
 import type { AgentsListed, DeviceSummary } from '@tapflowio/protocol'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { waitForOpen, waitForType } from '@tapflowio/test-utils'
-import { AndroidAgent } from '../AndroidAgent'
+import { AndroidAgent, type AndroidAgentOptions } from '../AndroidAgent'
 import { AdbWrapper } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
 
@@ -62,11 +62,12 @@ describe('AndroidAgent device list re-read (#1085)', () => {
   }
   const states = () => [...(agent as unknown as { deviceStates: Map<string, { deviceId: string }> }).deviceStates.values()].map((s) => s.deviceId).sort()
 
-  async function connect(adb: AdbWrapper) {
+  async function connect(adb: AdbWrapper, options: AndroidAgentOptions = {}) {
     agent = new AndroidAgent({
       deviceRereadMs: 40,
       avdFormFactor: (name) => (name.includes('Tablet') ? 'tablet' : 'phone'),
       avdOsVersion: (name) => VERSIONS[name],
+      ...options,
     }, adb)
     await agent.connect(`ws://127.0.0.1:${port}`)
   }
@@ -92,6 +93,31 @@ describe('AndroidAgent device list re-read (#1085)', () => {
     set(['Pixel_8'])
     await vi.waitFor(async () => expect((await listed()).map((d) => d.id)).toEqual(['avd:Pixel_8']), { timeout: 2000 })
     await vi.waitFor(() => expect(states()).toEqual(['avd:Pixel_8']))
+  })
+
+  it('registers and re-reads only the AVD `--device` names', async () => {
+    const { adb, set } = adbListing(['Pixel_8', 'Pixel_Tablet'])
+    await connect(adb, { deviceFilter: 'Pixel_8' })
+    expect((await listed()).map((d) => d.id)).toEqual(['avd:Pixel_8'])
+    const reread = vi.spyOn(adb, 'peekDevices')
+    set(['Pixel_8', 'Pixel_Tablet', 'Pixel_Other'])
+    await vi.waitFor(() => expect(reread.mock.calls.length).toBeGreaterThan(2), { timeout: 2000 })
+    expect((await listed()).map((d) => d.id)).toEqual(['avd:Pixel_8'])
+  })
+
+  it('reads an AVD\'s config once per connection', async () => {
+    const { adb } = adbListing(['Pixel_8'])
+    let version = 'Android 14'
+    const avdOsVersion = vi.fn(() => version)
+    await connect(adb, { avdOsVersion })
+    const reread = vi.spyOn(adb, 'peekDevices')
+    await vi.waitFor(() => expect(reread.mock.calls.length).toBeGreaterThan(2), { timeout: 2000 })
+    expect(avdOsVersion).toHaveBeenCalledTimes(1)
+    agent!.disconnect()
+    version = 'Android 16'
+    await agent!.connect(`ws://127.0.0.1:${port}`)
+    expect(avdOsVersion).toHaveBeenCalledTimes(2)
+    await vi.waitFor(async () => expect((await listed()).map((d) => d.osVersion)).toEqual(['Android 16']), { timeout: 2000 })
   })
 
   // The serial map is how a boot finds the emulator it launched; a re-read every 30 s must not move it.

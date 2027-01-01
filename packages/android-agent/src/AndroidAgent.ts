@@ -7,7 +7,7 @@ import type {
 } from '@tapflowio/agent-core'
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, DeviceReport, ClipboardReplyBody, OpenUrlReplyBody,
+  AgentControlOutbound, AgentDevicesApplied, ClipboardReplyBody, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
@@ -83,6 +83,7 @@ import { LEAN_MARKER_PATH, reconcileLean, type LeanDevice } from './LeanPackages
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
+import { OfferedDevices } from './OfferedDevices.js'
 
 const logger = createLogger('android-agent')
 
@@ -535,7 +536,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private _reconnectAttempt = 0
 
-  private readonly deviceFilter?: string
+  private readonly offeredDevices: OfferedDevices
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -543,11 +544,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly dataClear: AppDataClear
   private readonly observation: AppObservation
   private readonly lean: boolean
-  private readonly avdFormFactor: (avdName: string) => FormFactor | undefined
-  private readonly avdOsVersion: (avdName: string) => string | undefined
-  /** What each AVD's config says, read once per AVD per connection. The re-read runs every 30 s and the config does
-   *  not change under a running agent; a new connection reads it again, which covers an AVD recreated in between. */
-  private avdInfo = new Map<string, { formFactor?: FormFactor; osVersion?: string }>()
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
   private readonly deviceWatcher: DeviceListWatcher
   private readonly rotationLock: RotationLockMemory
@@ -567,7 +563,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       canSend: () => this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < APP_LOG_SOCKET_BUFFER_LIMIT,
     }
     this.launcher = new EmulatorLauncher()
-    this.deviceFilter = options.deviceFilter
     this.token = options.token
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.runResetCmdTimeoutMs = options.runResetCmdTimeoutMs ?? RUN_RESET_CMD_TIMEOUT_MS
@@ -577,12 +572,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
     this.lean = options.lean ?? false
-    this.avdFormFactor = options.avdFormFactor ?? ((name) => formFactorOf(name))
-    // Never the developer's real AVDs under vitest: a suite's expectations would follow whatever images this Mac has.
-    this.avdOsVersion = options.avdOsVersion ?? (process.env.VITEST ? () => undefined : (name) => osVersionOf(name))
+    this.offeredDevices = new OfferedDevices({
+      filter: options.deviceFilter,
+      formFactorOf: options.avdFormFactor ?? ((name) => formFactorOf(name)),
+      // Never the developer's real AVDs under vitest: a suite's expectations would follow whatever images this Mac has.
+      osVersionOf: options.avdOsVersion ?? (process.env.VITEST ? () => undefined : (name) => osVersionOf(name)),
+    })
     // `peekDevices`, not `listDevices`: the re-read must not sync the serial map a boot is relying on.
     this.deviceWatcher = new DeviceListWatcher({
-      read: async () => this.offerDevices(await this.adb.peekDevices()),
+      read: async () => this.offeredDevices.offer(await this.adb.peekDevices(), false),
       send: (devices) => { if (this.ws) this.sendOn(this.ws, { type: 'agent:devices', devices }) },
       onReadError: (e) => logger.debug(`device list re-read failed, trying again later: ${e instanceof Error ? e.message : String(e)}`),
       intervalMs: options.deviceRereadMs,
@@ -615,8 +613,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this._stopping = false
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null }
     this.relayUrl = relayUrl
-    this.avdInfo.clear()
-    const offered = this.offerDevices(await this.adb.listDevices())
+    const offered = this.offeredDevices.offer(await this.adb.listDevices(), true)
 
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(relayUrl, this.wsClientOptions())
@@ -730,33 +727,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       })
 
       ws.once('error', (e) => { clearTimeout(timer); reject(e) })
-    })
-  }
-
-  /**
-   * What this agent offers the relay out of `allDevices`: the `--device` filter, and what each AVD's config says — its
-   * form factor, and its version when the emulator is not running to say it (#1085). Shared by the register and the
-   * periodic re-read, so the two cannot offer different lists.
-   */
-  private offerDevices(allDevices: Device[]): DeviceReport[] {
-    const devices = this.deviceFilter
-      ? allDevices.filter((d) => d.name === this.deviceFilter || d.id === this.deviceFilter)
-      : allDevices
-    return devices.map((d) => {
-      let info = this.avdInfo.get(d.name)
-      if (!info) {
-        info = { formFactor: this.avdFormFactor(d.name), osVersion: this.avdOsVersion(d.name) }
-        this.avdInfo.set(d.name, info)
-      }
-      return {
-        id: d.id,
-        name: d.name,
-        platform: d.platform,
-        status: d.status,
-        // A running emulator's own answer wins over what its image was built as.
-        osVersion: d.osVersion ?? info.osVersion,
-        formFactor: info.formFactor,
-      }
     })
   }
 
