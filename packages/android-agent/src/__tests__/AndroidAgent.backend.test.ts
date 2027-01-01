@@ -356,7 +356,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
   it.each([['scrcpy', 0], ['grpc', 1]] as const)('a boot with the backend set to %s looks for a gRPC port %i times', async (backend, times) => {
     on(backend)
     const s = setup(), port = vi.fn(async () => { throw new Error('far enough') }), launch = vi.fn(() => { throw new Error('far enough') })
-    Object.assign(s.internals, { pickFreeGrpcPort: port, launcher: { waitForExit: async () => {}, launch } })
+    Object.assign(s.internals, { grpcPorts: { reserve: port }, launcher: { waitForExit: async () => {}, launch } })
     ;(s.internals.adb as unknown as Record<string, unknown>).listDevices = async () => [{ id: 'avd:Pixel', name: 'Pixel', platform: 'android', status: 'shutdown' }]
     await s.internals.handleDeviceBoot!('s1', 'avd:Pixel', false, undefined, 'b1')
     expect(port).toHaveBeenCalledTimes(times)

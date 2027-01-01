@@ -5090,6 +5090,8 @@ describe('AndroidAgent', () => {
         try {
           const first = await launched()
           expect(first).toBeGreaterThanOrEqual(18600)
+          // The emulator holds it by then, and a port kept for good would run the agent out of them.
+          expect((agent as unknown as { grpcPorts: { pending: Set<number> } }).grpcPorts.pending.size).toBe(0)
           expect(await bootRunning()).toBe(first)
         } finally { delete process.env.TAPFLOW_ANDROID_GRPC_PORT }
       })
@@ -5124,20 +5126,20 @@ describe('AndroidAgent', () => {
       })
 
       it('is given back by a boot that a shutdown overtook while it looked for one', async () => {
-        const ports = agent as unknown as { pendingGrpcPorts: Set<number>; pickFreeGrpcPort(): Promise<number> }
+        const ports = (agent as unknown as { grpcPorts: { pending: Set<number>; reserve(): Promise<number> } }).grpcPorts
         let found = (): void => {}
-        vi.spyOn(ports, 'pickFreeGrpcPort').mockImplementation(async () => {
-          ports.pendingGrpcPorts.add(18600)
+        vi.spyOn(ports, 'reserve').mockImplementation(async () => {
+          ports.pending.add(18600)
           await new Promise<void>((resolve) => { found = resolve })
           return 18600
         })
         adb.clearSerial(AVD)
         listed('shutdown')
         void bootDevice().catch(() => {}) // never ready
-        await vi.waitFor(() => expect(ports.pickFreeGrpcPort).toHaveBeenCalled())
+        await vi.waitFor(() => expect(ports.reserve).toHaveBeenCalled())
         await shutDown()
         found()
-        await vi.waitFor(() => expect(ports.pendingGrpcPorts.size).toBe(0))
+        await vi.waitFor(() => expect(ports.pending.size).toBe(0))
         expect(getState().stream.grpcPort).toBeNull()
       })
 

@@ -51,7 +51,7 @@ import type { AppLogWatchDeps } from './AppLogWatch.js'
 import { getAdbPath } from './sdk.js'
 import { EmulatorLauncher, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
-import { isTcpPortFree } from './emulator/discovery.js'
+import { GrpcPorts } from './emulator/GrpcPorts.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
 import { AppObservation } from './AppObservation.js'
@@ -205,6 +205,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
   private readonly hostMute = new HostMute()
+  private readonly grpcPorts = new GrpcPorts()
   private readonly builds: BuildInstaller
   private readonly installer: AppInstaller
   private readonly appLauncher: AppLauncher
@@ -602,33 +603,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
   }
 
-  // Port to launch the emulator with (`-grpc <port>`, unsecured localhost). A plain `-grpc` endpoint
-  // is unsecured; without it the emulator opens its DEFAULT gRPC port with token auth, which our
-  // unauthenticated client can't use. Launches are always AVDs (emulators), so default to gRPC
-  // unless explicitly forced to scrcpy. undefined = don't open gRPC.
-  // Ports reserved between pick() and the emulator actually binding them — avoids two concurrent
-  // boots racing onto the same port before either emulator has claimed it.
-  private pendingGrpcPorts = new Set<number>()
-
-  // A FREE gRPC port for a new emulator. Each emulator must get its own port — a shared fixed 8554
-  // makes a second emulator collide and every session ends up streaming the first emulator (#stream-bleed).
-  private async pickFreeGrpcPort(): Promise<number> {
-    const base = Number(process.env.TAPFLOW_ANDROID_GRPC_PORT) || 8554
-    for (let p = base; p < base + 200; p += 2) { // emulators conventionally use even ports
-      if (this.pendingGrpcPorts.has(p)) continue
-      // Reserve before the async probe so two concurrent boots can't both claim the same port.
-      this.pendingGrpcPorts.add(p)
-      let free = false
-      try {
-        free = await isTcpPortFree(p)
-        if (free) return p
-      } finally {
-        if (!free) this.pendingGrpcPorts.delete(p)
-      }
-    }
-    throw new PlatformError('No free gRPC port available for the emulator')
-  }
-
   // 원격 릴레이는 PAT 인증을 요구한다 (#271) — control/stream WS 모두 같은 토큰을 쓴다.
   private wsClientOptions(): { headers?: Record<string, string>; rejectUnauthorized?: boolean } {
     const opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean } = {}
@@ -759,13 +733,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // Whether this call started the emulator. Lean mode is applied only then; see `reconcileLean`.
       let launched = false
       if (target.status !== 'booted' || fullErase) {
-        // One unique gRPC port per emulator (undefined when forced to scrcpy → no `-grpc`).
-        const grpcPort = scrcpyForced() ? undefined : await this.pickFreeGrpcPort()
+        // One unique gRPC port per emulator. What is launched is always an AVD, so none only when forced to scrcpy (no `-grpc`).
+        const grpcPort = scrcpyForced() ? undefined : await this.grpcPorts.reserve()
         // The port probe is an await, and the launch below is destructive now that it can carry
         // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
         // it would now bring the device back *erased* seconds after the tester asked for it to stop.
         if (boot.isStale()) {
-          if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
+          if (grpcPort !== undefined) this.grpcPorts.release(grpcPort)
           this.abandonBoot(state, boot, sessionId, requestId)
           return
         }
@@ -781,7 +755,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           launched = true
         } finally {
           // The emulator now holds the port (or boot failed) — drop the reservation either way.
-          if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
+          if (grpcPort !== undefined) this.grpcPorts.release(grpcPort)
         }
       }
 
