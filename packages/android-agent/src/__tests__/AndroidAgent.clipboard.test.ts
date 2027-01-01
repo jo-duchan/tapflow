@@ -26,7 +26,7 @@ interface AgentInternals {
   deviceStates: Map<string, TestDeviceState>
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
-  resetForRun(state: TestDeviceState, request: { uninstall: string[]; clear: string[] }, isStale: () => boolean): Promise<{ done: string[]; failed: string[] }>
+  runReset: { reset(state: TestDeviceState, request: { uninstall: string[]; clear: string[] }, isStale: () => boolean): Promise<{ done: string[]; failed: string[] }> }
 }
 
 function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean; runResetCmdTimeoutMs?: number } = {}) {
@@ -220,7 +220,7 @@ describe('AndroidAgent clipboard fallback in queue (#421)', () => {
     let stale = false
     h.dispatch({ type: 'clipboard:read', sessionId: 's1', requestId: 'op1', payload: { press: 'copy' } })
     await vi.waitFor(() => expect(h.sendKeyEvent).toHaveBeenCalledTimes(1))
-    const reset = h.internals.resetForRun(h.state, { uninstall: [], clear: [] }, () => stale)
+    const reset = h.internals.runReset.reset(h.state, { uninstall: [], clear: [] }, () => stale)
     await new Promise((r) => setTimeout(r, 0))
     if (how === 'overtaken') { stale = true; releaseKey() }
     expect(await reset).toEqual({ done: [], failed: ['pasteboard'] })

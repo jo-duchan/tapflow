@@ -154,7 +154,7 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
     const budget = valueOf({ file: 'packages/agent-core/src/utils/runReset.ts', pattern: /RUN_RESET_BUDGET_MS = ([\d_]+)/ })
     const steps = [
       valueOf({ file: 'packages/ios-agent/src/SimctlWrapper.ts', pattern: /RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
-      valueOf({ file: 'packages/android-agent/src/AndroidAgent.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
+      valueOf({ file: 'packages/android-agent/src/RunReset.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
     ]
     for (const v of [budget, ...steps]) expect(v).toBeGreaterThan(0)
     const ceiling = Math.max(...CEILINGS.map(valueOf)) + networkClear() + budget + 2 * Math.max(...steps)
@@ -175,7 +175,7 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
     const install = valueOf({ file: 'packages/ios-agent/src/SimctlWrapper.ts', pattern: /REINSTALL_TIMEOUT_MS = ([\d_]+)/ })
     const steps = [
       command,
-      valueOf({ file: 'packages/android-agent/src/AndroidAgent.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
+      valueOf({ file: 'packages/android-agent/src/RunReset.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
       valueOf({ file: 'packages/ios-agent/src/RunReset.ts', pattern: /RUN_RESET_PASTEBOARD_TIMEOUT_MS = ([\d_]+)/ }),
     ]
     for (const v of [budget, install, ...steps]) expect(v).toBeGreaterThan(0)

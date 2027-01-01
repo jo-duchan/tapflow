@@ -7,7 +7,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite,
-  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DevicePosture, FormFactor, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
@@ -34,10 +34,6 @@ import {
   CODEC_H264,
   CODEC_AUDIO,
   sendAudioYieldingToVideo,
-  resetApps,
-  runResetSteps,
-  RUN_RESET_BUDGET_MS,
-  type RunResetStep,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
 import { execFile } from 'child_process'
@@ -55,6 +51,7 @@ import { DevicePostures } from './DevicePostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { noSessionAnswer, SessionInput, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { SessionScreen } from './SessionScreen.js'
+import { RUN_RESET_CMD_TIMEOUT_MS, RunReset } from './RunReset.js'
 import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
@@ -222,9 +219,6 @@ export interface AndroidAgentOptions {
   rotationLockMemory?: RotationLockMemory
 }
 
-/** One `pm clear` or clipboard write of a run reset. */
-const RUN_RESET_CMD_TIMEOUT_MS = 10_000
-
 // `implements NetworkControlCapability` as well as `DeviceAgent`, and the clause is the whole
 // point: without it the two methods are just methods, and a change to the interface reaches this
 // class through nothing at all. `AgentRegistry.test.ts` once declared `implements DeviceAgent`
@@ -322,6 +316,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly builds: BuildInstaller
   private readonly installer: AppInstaller
   private readonly appLauncher: AppLauncher
+  private readonly runReset: RunReset
   private readonly observation: AppObservation
   private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
@@ -389,6 +384,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       adb: this.adb,
       lock: options.rotationLockMemory
         ?? (process.env.VITEST ? { freed: () => true, markFreed: () => {}, forget: () => {} } : avdRotationLockMemory),
+    })
+    this.runReset = new RunReset({
+      adb: this.adb, dataClear: this.dataClear, clipboard: this.clipboard, network: this.networkRequests, rotation: this.rotation,
+      session: (sessionId) => this.deviceStates.get(sessionId), cmdTimeoutMs: this.runResetCmdTimeoutMs,
     })
     this.postures = new DevicePostures({
       adb: this.adb,
@@ -1192,58 +1191,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   // `requestId` is a parameter, never a field on `state`: `SessionBoots` numbers boots because two overlap,
   // and a correlator hoisted onto shared state would answer the first request with the second's id.
   // Optional because the relay's idle timer boots nothing — but every *browser* boot carries one.
-  /**
-   * What `flow run` asks reset before a run. `pm clear` takes the app's files, its runtime permissions and its process
-   * together, and an install after it keeps the now-empty data — so both lists get it. The keychain, privacy and
-   * location items have no Android counterpart here and are never reported.
-   *
-   * `held`: the same reset on a device a session already holds (`device:run-reset`, #1139). It also takes the device off
-   * airplane mode and turns an emulator's body upright, which every boot and a run's boot do outside this.
-   */
-  private async resetForRun(
-    state: DeviceState, request: RunResetRequest, isStale: () => boolean, held?: { sessionId: string },
-  ): Promise<RunResetReport> {
-    const deadline = Date.now() + RUN_RESET_BUDGET_MS
-    const stop = () => isStale() || Date.now() >= deadline
-    const serial = this.adb.getSerial(state.deviceId)
-    const apps = [...new Set([...request.uninstall, ...request.clear])]
-    const steps: RunResetStep[] = []
-    const ms = this.runResetCmdTimeoutMs
-    if (apps.length > 0 && serial) {
-      const clear = (bundleId: string) => this.dataClear.clearForRun({ deviceId: state.deviceId, serial, bundleId })
-      steps.push({ item: 'app-data', run: () => resetApps(apps, clear, stop) })
-    }
-    const client = state.backend.grpcClient
-    if (client) steps.push({ item: 'pasteboard', run: () => this.clipboard.clearForRun(state.deviceId, client, ms, stop) })
-    if (held && serial) {
-      steps.push({ item: 'network', run: () => this.networkRequests.resetForRun(state.deviceId, held.sessionId) })
-      // An emulator's body, as a run's boot stands it up (`DeviceRotation`); a device with no body to turn has no item.
-      if (client) steps.push({ item: 'orientation', run: () => this.rotation.standUpHeld(state, serial, stop) })
-    }
-    return runResetSteps(steps, isStale, (item, e) => logger.warn(`run reset: ${item} failed: ${(e as Error).message}`), deadline)
-  }
-
-  /**
-   * `device:run-reset` (#1139): `resetForRun` on the device the session holds, its apps `pm clear`ed as a run's are. Stale
-   * is the boot's own test, and a stale reset is an error rather than a `-done` with what ran before it. A `pm clear`
-   * that outran its step is waited for before the answer, as a boot waits before its ready: the replay launches the app
-   * next, and a clear landing after the launch would wipe what the replay does.
-   */
-  private async runResetHeld(sessionId: string, apps: string[]): Promise<DeviceRunResetReplyBody> {
-    const state = this.deviceStates.get(sessionId)
-    if (!state || !this.adb.getSerial(state.deviceId)) return { type: 'device:run-reset-error', message: 'No booted device' }
-    const restarted = state.boots.staleAfterRestart()
-    const isStale = () => restarted() || this.deviceStates.get(sessionId) !== state
-    try {
-      const report = await this.resetForRun(state, { uninstall: [], clear: apps }, isStale, { sessionId })
-      await this.dataClear.lateClears(state.deviceId)
-      if (isStale()) return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
-      return { type: 'device:run-reset-done', report }
-    } catch (e) {
-      return { type: 'device:run-reset-error', message: (e as Error).message }
-    }
-  }
-
   private async handleDeviceBoot(sessionId: string, avdId: string, fullErase = false, tier?: { secureContext: boolean; external: boolean }, requestId?: string, runReset?: RunResetRequest, observeTouches = false): Promise<void> {
     const state = this.deviceStates.get(sessionId)
     // Split, because the two halves are not the same kind of nothing. No open control channel means the
@@ -1386,7 +1333,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // After the stream, which is what opens the gRPC client the clipboard goes through; before the ready, since the
       // run installs its app after it and the report rides on it.
-      const runResetReport = runReset ? await this.resetForRun(state, runReset, boot.isStale) : undefined
+      const runResetReport = runReset ? await this.runReset.reset(state, runReset, boot.isStale) : undefined
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       await this.dataClear.lateClears(state.deviceId)
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
@@ -1778,7 +1725,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         if (requestId === null) break
         const { sessionId } = msg
         const apps = (msg.payload as { apps?: unknown } | undefined)?.apps
-        void this.runResetHeld(sessionId, Array.isArray(apps) ? apps.filter((a): a is string => typeof a === 'string') : [])
+        void this.runReset.resetHeld(sessionId, Array.isArray(apps) ? apps.filter((a): a is string => typeof a === 'string') : [])
           .then((body) => this.sendMsg({ ...body, sessionId, requestId }))
         break
       }
