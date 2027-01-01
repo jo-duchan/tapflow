@@ -492,6 +492,10 @@ export function handleVideoData(req: http.IncomingMessage, res: http.ServerRespo
     return void res.end()
   }
   const stream = fs.createReadStream(path.join(videosDir, video.file), { start, end })
+  // `pipe` only unpipes its source when the response goes away, so a viewer who closes the player mid-download
+  // would leave this stream and its file descriptor open for the life of the process, the same leak the build
+  // download and upload handlers close the same way.
+  res.on('close', () => { stream.destroy() })
   stream.once('open', () => {
     res.writeHead(range ? 206 : 200, {
       ...headers,
