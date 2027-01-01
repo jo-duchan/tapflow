@@ -38,16 +38,16 @@ It also toggles **airplane mode** per device (#607) — the Android half of the 
   first turns this agent's own answer into a bare timeout (#549); the relationship is held across packages
   by `scripts/__tests__/bootDeadlineOutlivesAgent.test.mjs`.
 - **A boot this agent stops running is answered** (#526), with the same three rules as iOS — the reason is
-  keyed by the seq that lost it, the answer goes only to a request that carries a correlator, and a boot
+  kept in `SessionBoots` by the boot that lost, the answer goes only to a request that carries a correlator, and a boot
   abandoned with no open control channel stays silent because the answer has nowhere to go. The shared
   vocabulary and prose live in `agent-core` (`bootAbandonMessage`) precisely so the two platforms cannot
   drift apart on what a tester is told.
   **Losing the relay mid-boot invalidates the boot here too, which it did not before.** Both agents clear
   `deviceStates` on reconnect, but a running `handleDeviceBoot` holds its own reference to one — so this
   agent used to finish, stand up a video stream and announce `device:ready` for a session that no longer
-  exists. iOS has invalidated since its helper-leak fix; the bump lives in the reconnect path rather than
-  inside `cleanupDeviceState`, because this agent calls that cleanup from inside `handleDeviceBoot` and a
-  bump there would make every boot supersede itself.
+  exists. iOS has invalidated since its helper-leak fix; the reconnect path calls `SessionBoots.retire` itself rather than
+  leaving it to `cleanupDeviceState`, because this agent calls that cleanup from inside `handleDeviceBoot` and a
+  boot that retired there would supersede itself.
 - **Backend selection** (`pickAndroidBackend`): emulators (serial `emulator-*`) → **gRPC**; real devices → **scrcpy**. `TAPFLOW_ANDROID_BACKEND=grpc|scrcpy` overrides. On any gRPC failure (e.g. an emulator booted externally without `-grpc`), `startVideoStream` falls back to scrcpy so streaming still works.
 - **Which backend a new feature is designed for: gRPC.** It is the primary path — emulators stream through it by
   default since the 2026-06 host-encode work (scrcpy's guest software encoder topped out at 22–29 fps; gRPC + Mac

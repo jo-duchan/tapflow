@@ -2,7 +2,7 @@ import os from 'os'
 import { randomUUID } from 'crypto'
 import { WebSocket } from 'ws'
 import type {
-  AndroidButton, BootAbandonReason, ClipboardErrorPayload, Device, DeviceAgent,
+  AndroidButton, ClipboardErrorPayload, Device, DeviceAgent,
   NetworkControlCapability, NetworkStatePayload, UIElement,
 } from '@tapflowio/agent-core'
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
@@ -57,6 +57,7 @@ import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { toJpeg } from './screenshotJpeg.js'
+import { SessionBoots, type RunningBoot } from './SessionBoots.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
 import { AppLogWatch, type AppLogWatchDeps } from './AppLogWatch.js'
@@ -338,21 +339,10 @@ interface DeviceState {
   appLogWatchGeneration: number
   /** The run the last stream of this watch left unfinished, handed to the next so it says `exited` first. */
   appLogWatchRun: { watchId: string; pid: number } | null
-  /** Why each abandoned boot was abandoned, keyed by **the seq it lost**. A single slot would tell the
-   *  wrong story the moment two boots overlap: boot A, boot B, then a shutdown leaves one slot saying
-   *  `shut-down`, which is what B lost to — A lost to B.
-   *
-   *  **Written only while a boot is running to read it**, which is what keeps it from growing. Every
-   *  lifecycle event retires a seq, but the usual one retires a boot that has already answered — an entry
-   *  nothing would ever read or delete, one per boot and one per shutdown, for as long as the agent stays
-   *  connected. `bootsInFlight` is that guard, and each boot clears its own key on the way out. */
-  bootAbandon: Map<number, BootAbandonReason>
-  /** Seqs held by a `handleDeviceBoot` that has not returned yet. */
-  bootsInFlight: Set<number>
+  /** Whether the device is up, and which boot is the latest. */
+  boots: SessionBoots
   deviceId: string
   touchHelper: AndroidTouchHelper | null
-  // Device-booted flag for truthful input acks — set on device:ready, cleared on shutdown; false after a reconnect until the ack path re-verifies once via adb.
-  booted: boolean
   /** The last airplane-mode value actually read off this device, and **only** the fallback for a read
    *  that fails — never the answer. `readNetworkState` still asks the device every time, because a
    *  remembered value cannot see one changed outside tapflow.
@@ -422,7 +412,6 @@ interface DeviceState {
   lastTouchPx: { x: number; y: number }
   /** The gesture in progress and the backend that opened it (#487). See `gestureOwner`. */
   gesture: { kind: 'touch' | 'pinch' } & GestureBackend | null
-  bootSeq: number
   restarting: boolean
 }
 
@@ -516,7 +505,7 @@ const ADB_KEYEVENT_TIMEOUT_MS = 5_000
 type GestureBackend = { via: 'channel'; owner: PointerControl } | { via: 'helper'; owner: AndroidTouchHelper }
 
 /** Thrown by a stream start whose boot or restart was overtaken. A readable marker only — every
- *  catcher decides on the seq, because a start that lost can also fail with an ordinary error. */
+ *  catcher decides on `owns`, because a start that lost can also fail with an ordinary error. */
 class StreamSuperseded extends Error {
   constructor() { super('a newer boot took over this device while its stream was starting') }
 }
@@ -832,7 +821,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     for (const { sessionId } of removed) {
       const state = this.deviceStates.get(sessionId)
       if (!state) continue
-      this.bumpBootSeq(state, 'shut-down')
+      state.boots.retire('shut-down')
       this.cleanupDeviceState(state)
       this.deviceStates.delete(sessionId)
     }
@@ -846,6 +835,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       this.deviceStates.set(sessionId, {
         sessionId,
         deviceId,
+        boots: new SessionBoots(),
         appLogStream: null,
         appLogGeneration: 0,
         appLogWatch: null,
@@ -853,7 +843,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         appLogWatchGeneration: 0,
         appLogWatchRun: null,
         touchHelper: null,
-        booted: false,
         streamWs: null,
         scrcpySession: null,
         emulatorVideo: null,
@@ -880,9 +869,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         landscape: false,
         lastTouchPx: { x: 0, y: 0 },
         gesture: null,
-        bootSeq: 0,
-        bootAbandon: new Map(),
-        bootsInFlight: new Set(),
         restarting: false,
       })
     })
@@ -896,7 +882,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.deviceWatcher.stop()
     void this.adb.stopFocusedServers()
     for (const state of this.deviceStates.values()) {
-      this.bumpBootSeq(state, 'relay-lost')
+      state.boots.retire('relay-lost')
       this.cleanupDeviceState(state)
     }
     this.deviceStates.clear()
@@ -915,12 +901,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.deviceWatcher.stop()
     for (const state of this.deviceStates.values()) {
       // **Invalidate any boot still in flight, which this agent did not do until now.** The map is dropped
-      // just below, but a `handleDeviceBoot` awaiting the emulator holds its own reference and its seq
-      // would still match — so it ran to completion against a state nobody owns, standing up a video
+      // just below, but a `handleDeviceBoot` awaiting the emulator holds its own reference and
+      // would still be the latest — so it ran to completion against a state nobody owns, standing up a video
       // stream and sending `device:ready` for a session that no longer exists. iOS has invalidated here
       // since its helper-leak fix; the two agents disagreed about the same user action (losing the relay
       // mid-boot), which is the asymmetry the invariant table for #526 was written to surface.
-      this.bumpBootSeq(state, 'relay-lost')
+      state.boots.retire('relay-lost')
       this.cleanupDeviceState(state)
     }
     this.deviceStates.clear()
@@ -981,6 +967,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
+  /** Does not retire the session's boots: a boot calls this itself, and would make itself stale. */
   private cleanupDeviceState(state: DeviceState): void {
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
@@ -999,12 +986,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.clearGrpcState(state)
     state.touchHelper?.stop()
     state.touchHelper = null
-    state.booted = false
+    state.boots.booted = false
     state.streamWs?.close()
     state.streamWs = null
     state.gesture = null
-    // A restart still waiting to start belongs to the stream torn down above; it will see it lost its
-    // seq and return. Left set, the next stream's own death would not restart it until then.
+    // A restart still waiting to start belongs to the stream torn down above; it will see it was
+    // overtaken and return. Left set, the next stream's own death would not restart it until then.
     state.restarting = false
   }
 
@@ -1022,7 +1009,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private raiseAppLogWatch(state: DeviceState): void {
     const wanted = state.appLogWatch
     const serial = this.adb.getSerial(state.deviceId)
-    if (!wanted || !state.booted || !serial || state.appLogWatcher) return
+    if (!wanted || !state.boots.booted || !serial || state.appLogWatcher) return
     const generation = ++state.appLogWatchGeneration
     const sessionId = state.sessionId
     this.stopAppLogStream(state)
@@ -1283,7 +1270,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // `deviceStates` is keyed by session and this entry point takes a device, so the device's live state is looked
     // up: `finishPosture` needs it to tell a body-drawn (gRPC) emulator, which must never get a lock, from one on
     // scrcpy. The capability's callers hold no viewer, so nothing is re-described to them here.
-    const live = [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.booted) ?? null
+    const live = [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.boots.booted) ?? null
     await this.finishPosture(live, serial, before)
   }
 
@@ -1422,7 +1409,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const client = state.grpcClient
     const changed = await this.reconcileSerial(
       state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.grpcClient === client)
-    if (changed && state.booted) this.sendChrome(state)
+    if (changed && state.boots.booted) this.sendChrome(state)
   }
 
   /** Tell the viewer which postures exist and which one the device is in. Sent at boot and after a
@@ -1536,7 +1523,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // not a boot — the tester is mid-test — but a shared flag also read as a restart for a *new* boot
     // arriving while an old restart waited, which then inherited the last session's posture.
     //
-    // `owns` between steps: these are writes to the device, and a boot that lost its seq must not fold
+    // `owns` between steps: these are writes to the device, and a boot that was overtaken must not fold
     // or rotate the device the newer one is setting up.
     const postures = await this.listPostures(state.deviceId)
     if (!owns()) return
@@ -1584,7 +1571,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // `owns`: a tick that settles across a boot replacing this stream must not write into it.
         const changed = await this.reconcileSerial(
           state, serial, state.videoWidth, state.videoHeight, state.skin ?? skin, owns)
-        if (changed && state.booted) this.sendChrome(state)
+        if (changed && state.boots.booted) this.sendChrome(state)
       })()
         .catch((e: unknown) => logger.debug(`screen watch: ${(e as Error).message}`))
     }, SCREEN_WATCH_INTERVAL_MS)
@@ -1830,13 +1817,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /**
    * Start this device's stream, writing to the shared state **only while `owns()` holds** (#587).
    *
-   * `owns` is the caller's seq check — a boot's or a restart's. This runs across awaits, and a newer
+   * `owns` is the caller's staleness check — a boot's or a restart's. This runs across awaits, and a newer
    * boot's `cleanupDeviceState` stops only what the state points at when it runs. A handle this start
    * published after that, or never published, was stopped by nobody: a scrcpy server, or a gRPC
    * capture with its interval and host-mute tap, for the life of the agent. Worse, a late write could
    * land over the newer boot's own handle and orphan *that*. So a start that finds it no longer owns
    * the state stops what it created itself, clears a shared field only while it still points at its
-   * own handle, and throws `StreamSuperseded`. Every catcher decides on the seq, not on the error.
+   * own handle, and throws `StreamSuperseded`. Every catcher decides on `owns`, not on the error.
    */
   private async startVideoStream(
     state: DeviceState, streamWs: WebSocket,
@@ -1865,7 +1852,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         await this.startGrpcVideoStream(state, streamWs, serial, owns, opts)
         return
       } catch (e) {
-        // **On the seq, not on the error.** A newer boot's cleanup stops this capture mid-start, and
+        // **On `owns`, not on the error.** A newer boot's cleanup stops this capture mid-start, and
         // it rejects as an ordinary error — taken as a gRPC failure, the fallback below tore down
         // what was by then the newer boot's touch channel and started a scrcpy session for a boot
         // that had already lost. `startGrpcVideoStream` has released its own handles by now.
@@ -2083,7 +2070,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         if (!mine()) return
         state.latestFrame = { w, h, skin }
         void this.reconcileSerial(state, serial, w, h, skin, mine)
-          .then((changed) => { if (changed && state.booted) this.sendChrome(state) })
+          .then((changed) => { if (changed && state.boots.booted) this.sendChrome(state) })
           .catch((e: unknown) => logger.warn(`screen reconcile failed: ${(e as Error).message}`))
       },
     })
@@ -2105,7 +2092,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (!opts.restart) state.landscape = false
     // Orientation from the frame, magnitude from `wm size` — see `reconcileScreen` for why neither
     // alone is right. The first frame has already fired `onSizeChange`, but that ran before
-    // `state.booted`, so nothing was sent; this settles the values the boot `session:chrome` carries.
+    // `state.boots.booted`, so nothing was sent; this settles the values the boot `session:chrome` carries.
     await this.reconcileScreen(state, serial, info.width, info.height, info.rotation, false, owns)
     // The last await: everything below starts synchronously, so nothing it starts can outlive a
     // check that passed.
@@ -2150,11 +2137,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const avdName = state.deviceId.replace(/^avd:/, '')
     const qemuPid = findEmulatorPid(avdName)
     if (!qemuPid) { logger.debug(`host-mute: no qemu pid for ${avdName}`); return }
-    const seq = state.bootSeq
+    const isStale = state.boots.staleAfterRestart()
     await this.pendingMuteStops.get(qemuPid)
-    // A shutdown, relay loss or newer boot bumps the seq while this waits; its cleanup found nothing to stop,
+    // A shutdown, relay loss or newer boot can come while this waits; its cleanup found nothing to stop,
     // so muting now would leave the Mac silent for a device nobody holds.
-    if (state.bootSeq !== seq || state.audioMuteQemuPid != null) return
+    if (isStale() || state.audioMuteQemuPid != null) return
     try {
       launchMuteOnlyTap(ensureHelperApp(), [qemuPid])
       state.audioMuteQemuPid = qemuPid
@@ -2195,10 +2182,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   private async restartVideoStream(state: DeviceState): Promise<void> {
-    // **A restart is not a boot, and does not bump the seq** — it captures it. Anything that does bump
-    // it (a boot, a shutdown, losing the relay) means this restart's stream is no longer wanted.
-    const seq = state.bootSeq
-    const owns = () => state.bootSeq === seq && this.deviceStates.get(state.sessionId) === state
+    // **A restart is not a boot, and makes nothing stale.** What does (a boot, a shutdown, losing the relay) means this
+    // restart's stream is no longer wanted.
+    const replaced = state.boots.staleAfterRestart()
+    const owns = () => !replaced() && this.deviceStates.get(state.sessionId) === state
     const serial = this.adb.getSerial(state.deviceId)
     if (!serial) {
       state.restarting = false
@@ -2271,20 +2258,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     return streamWs
   }
 
-  /** Retire the boot that holds the current seq, recording what retired it, and return the new seq.
-   *
-   *  **Three callers, and the third is why this is a method.** A new boot supersedes the one in flight, a
-   *  shutdown abandons it, and losing the relay invalidates it — that last one lives in the reconnect path
-   *  and is easy to miss when reading `handleDeviceBoot` alone. Spreading the reason across three
-   *  `state.bootSeq++` lines makes forgetting one silent; here it is a parameter.
-   *
-   *  Deliberately **not** folded into `cleanupDeviceState` the way iOS's bump once was: this agent calls
-   *  that cleanup from inside `handleDeviceBoot`, so a bump there would make every boot supersede itself. */
-  private bumpBootSeq(state: DeviceState, reason: BootAbandonReason): number {
-    if (state.bootsInFlight.has(state.bootSeq)) state.bootAbandon.set(state.bootSeq, reason)
-    return ++state.bootSeq
-  }
-
   /** Answer a boot this agent has stopped running. Called at every point that abandons one.
    *
    *  **Only when a correlator exists**, which is the same rule the input path settled on (#489): a reply
@@ -2292,9 +2265,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    *  `device:boot-error` as a failure — deliberately, since this agent's own dead-stream report
    *  (`restartVideoStream`) has no id it could carry (#426). So sending one for a boot with no correlator
    *  would put an error toast on a tester's screen for a device that is booting normally. */
-  private abandonBoot(state: DeviceState, seq: number, sessionId: string, requestId?: string): void {
-    const reason = state.bootAbandon.get(seq) ?? 'superseded'
-    state.bootAbandon.delete(seq)
+  private abandonBoot(state: DeviceState, boot: RunningBoot, sessionId: string, requestId?: string): void {
+    const reason = boot.takeAbandonReason()
     // **A state the agent has stopped holding cannot be answered, and trying is worse than silence.**
     // `relay-lost` retires a boot by dropping the whole map, so by the time the parked `await` resumes this
     // `state` is an object nobody is registered against — and whether the socket is back yet decides
@@ -2311,7 +2283,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: bootAbandonMessage(reason) })
   }
 
-  // `requestId` is a parameter, never a field on `state`: `bootSeq` exists because two boots overlap,
+  // `requestId` is a parameter, never a field on `state`: `SessionBoots` numbers boots because two overlap,
   // and a correlator hoisted onto shared state would answer the first request with the second's id.
   // Optional because the relay's idle timer boots nothing — but every *browser* boot carries one.
   /**
@@ -2392,8 +2364,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private async runResetHeld(sessionId: string, apps: string[]): Promise<DeviceRunResetReplyBody> {
     const state = this.deviceStates.get(sessionId)
     if (!state || !this.adb.getSerial(state.deviceId)) return { type: 'device:run-reset-error', message: 'No booted device' }
-    const seq = state.bootSeq
-    const isStale = () => seq !== state.bootSeq || this.deviceStates.get(sessionId) !== state
+    const restarted = state.boots.staleAfterRestart()
+    const isStale = () => restarted() || this.deviceStates.get(sessionId) !== state
     try {
       const report = await this.resetForRun(state, { uninstall: [], clear: apps }, isStale, { sessionId })
       await this.awaitPendingClears(state.deviceId)
@@ -2479,22 +2451,21 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       return
     }
 
-    const seq = this.bumpBootSeq(state, 'superseded')
-    state.bootsInFlight.add(seq)
+    const boot = state.boots.begin()
 
     // **The teardown runs inside the try, and that is a fix rather than tidying.** It ran before it, and here it is the
     // heaviest thing in the handler — stopping a scrcpy session, closing a gRPC client, `pkill`ing the
     // host-mute tap. A throw there rejected this handler into the bare `.catch(logger.error)` at its dispatch site: no
-    // `device:booting`, no ready, no error — and the seq was already bumped, so the boot this one
+    // `device:booting`, no ready, no error — and the boot was already begun, so the one it
     // superseded was gone as well. The caller then waited out the very deadline this change exists to
-    // end. `finally` is what stops `bootAbandon` outliving the boot that would have read it.
+    // end. `finally` is what ends the boot however it goes.
     try {
       this.cleanupDeviceState(state)
       if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
       this.sendOn(ws, { type: 'device:booting', sessionId })
       const avdName = avdId.replace(/^avd:/, '')
       const devices = await this.adb.listDevices()
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
 
       const target = devices.find((d) => d.id === avdId)
       if (!target) throw new PlatformError(`Device not found: ${avdId}`)
@@ -2543,7 +2514,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // this the superseded boot goes on to wipe a device the tester has since re-picked with the
         // toggle off — the erase-with-no-click #439 exists to prevent, on the platform where it
         // would be silent.
-        if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+        if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       }
 
       // `|| fullErase`: the branch above left the device down on purpose, and the reading in
@@ -2556,18 +2527,18 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // The port probe is an await, and the launch below is destructive now that it can carry
         // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
         // it would now bring the device back *erased* seconds after the tester asked for it to stop.
-        if (seq !== state.bootSeq) {
+        if (boot.isStale()) {
           if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
-          this.abandonBoot(state, seq, sessionId, requestId)
+          this.abandonBoot(state, boot, sessionId, requestId)
           return
         }
         state.grpcPort = grpcPort ?? null
         try {
           this.launcher.launch(avdName, grpcPort, { audio: this.audioEnabled(), wipeData: fullErase })
           const serial = await this.launcher.findSerial(avdName)
-          if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
           await this.launcher.waitForBoot(serial)
-          if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
           this.adb.setSerial(avdId, serial)
           this.ownedDevices.add(avdId)
           launched = true
@@ -2578,7 +2549,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
 
       const refreshed = await this.adb.listDevices()
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // **Before the device is described or declared ready** (#611) — `device:booting` has gone out already. `target` was read before this boot waited on anything,
       // and a Full reset another boot began can have stopped the emulator since — adb still listed it
       // as up, so this boot skipped the launch. Without a serial there is no stream to start, and the
@@ -2589,33 +2560,33 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       this.sendDeviceInfo(state, { ...refreshedDevice, status: 'booted' } as Device)
 
       const streamWs = await this.openStreamWs(state)
-      if (seq !== state.bootSeq) {
+      if (boot.isStale()) {
         streamWs.close()
-        this.abandonBoot(state, seq, sessionId, requestId)
+        this.abandonBoot(state, boot, sessionId, requestId)
         return
       }
 
       // A boot that brought the emulator up, or a run (which replays from the same orientation every time), stands
       // its body up; any other joins it where it is held.
-      await this.startVideoStream(state, streamWs, () => seq === state.bootSeq, { restart: false, upright: launched || runReset !== undefined })
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      await this.startVideoStream(state, streamWs, () => !boot.isStale(), { restart: false, upright: launched || runReset !== undefined })
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // After the stream, which is what opens the gRPC client the clipboard goes through; before the ready, since the
       // run installs its app after it and the report rides on it.
-      const runResetReport = runReset ? await this.resetForRun(state, runReset, () => seq !== state.bootSeq) : undefined
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      const runResetReport = runReset ? await this.resetForRun(state, runReset, boot.isStale) : undefined
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       await this.awaitPendingClears(state.deviceId)
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       // Clear a network condition the last session left behind (#607), **before the ready**: whoever booted the device
       // launches its app on that ready, and airplane mode going off a moment later started the app offline (#1552).
       //
       // At boot rather than at teardown, because airplane mode lives in the AVD's userdata and outlives `emu kill` — and
       // a session that ended in a crash, a closed terminal or `dev:down` never reaches a teardown path at all. Clearing
       // on the way up survives however the last one died; clearing on the way out only works when someone was there.
-      await this.clearNetworkAtBoot(state, seq)
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      await this.clearNetworkAtBoot(state, boot.isStale)
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       this.sendChrome(state)
       void this.sendPostures(state)
-      state.booted = true
+      state.boots.booted = true
       // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
       // person, as iOS: turning capturing on mid-session is observed from the next boot. An MCP client arms a running
       // device with `capture:observe`. The stream's teardown (`cleanupDeviceState`) ends it.
@@ -2626,21 +2597,18 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // idea whether this device is on the network. Queued behind any `network:set` already running, so a read taken
       // before that one lands cannot be sent after its answer.
       void this.networkQueue(avdId, async () => {
-        if (seq === state.bootSeq) await this.reportNetworkState(sessionId, 'device-ready')
+        if (!boot.isStale()) await this.reportNetworkState(sessionId, 'device-ready')
       }).catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
       // At boot for the same reason, and after `device:ready` because it is never the boot's job:
       // a device that cannot be reconciled is logged and tried again next boot.
-      void this.reconcileLeanForSession(sessionId, state, seq, launched)
+      void this.reconcileLeanForSession(sessionId, boot.isStale, launched)
     } catch (e) {
-      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       const message = e instanceof Error ? e.message : String(e)
       logger.error('boot failed:', message)
       this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message })
     } finally {
-      state.bootsInFlight.delete(seq)
-      // Its own key, in the one case nothing reads it: a newer boot arriving after this boot's last
-      // checkpoint but before it returns.
-      state.bootAbandon.delete(seq)
+      boot.end()
     }
   }
 
@@ -2720,13 +2688,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
-  private async reconcileLeanForSession(sessionId: string, state: DeviceState, seq: number, launched: boolean): Promise<void> {
+  private async reconcileLeanForSession(sessionId: string, isStale: () => boolean, launched: boolean): Promise<void> {
     const serial = this.serialFor(sessionId)
     if (!serial) return
     const adb = this.adb
     // Every write rechecks the boot: a shutdown or a newer boot arriving mid-way stops it here, and
     // the next boot finishes the job from the marker.
-    const live = () => { if (seq !== state.bootSeq) throw new Error('the boot was superseded') }
+    const live = () => { if (isStale()) throw new Error('the boot was superseded') }
     const device: LeanDevice = {
       packages: () => adb.packageStates(serial),
       setEnabled: async (pkg, enabled) => { live(); await adb.setPackageEnabled(serial, pkg, enabled) },
@@ -2735,7 +2703,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       deleteMarker: async () => { live(); await adb.removeDeviceFile(serial, LEAN_MARKER_PATH) },
     }
     try {
-      if (seq !== state.bootSeq) return
+      if (isStale()) return
       logger.info(await reconcileLean(device, { lean: this.lean, launched }))
     } catch (e) {
       logger.warn('Lean mode: not reconciled this boot, will try again at the next:', (e as Error).message)
@@ -2757,19 +2725,19 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    * turn, rather than back to the boot: the report after the ready falls back to it, and a `network:set` that ran in
    * between has written something newer there.
    *
-   * **Guarded by `bootSeq` like every other await in the boot path**: this writes to the device, and a boot that has
+   * **Guarded by the boot like every other await in the boot path**: this writes to the device, and a boot that has
    * been superseded must not — the read is an adb round trip, and the newer boot may have a person on it by then.
    *
    * Never fails the boot. A device that cannot be cleared is reported as it is.
    */
-  private async clearNetworkAtBoot(state: DeviceState, seq: number): Promise<void> {
+  private async clearNetworkAtBoot(state: DeviceState, isStale: () => boolean): Promise<void> {
     try {
       await this.networkQueue(state.deviceId, async () => {
         const serial = this.adb.getSerial(state.deviceId)
-        if (seq !== state.bootSeq || !serial) return
+        if (isStale() || !serial) return
         // Conditional: an already-online device is left alone, so an ordinary boot writes no setting nobody asked about.
         state.lastNetworkOffline = await this.adb.airplaneMode(serial)
-        if (seq !== state.bootSeq || !state.lastNetworkOffline) return
+        if (isStale() || !state.lastNetworkOffline) return
         const cleared = await this.adb.setAirplaneMode(serial, false)
         if (cleared.confirmed) state.lastNetworkOffline = cleared.offline
       })
@@ -2924,7 +2892,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       return
     }
 
-    const seq = this.bumpBootSeq(state, 'shut-down')
+    state.boots.retire('shut-down')
+    const overtaken = state.boots.staleAfterRestart()
     this.cleanupDeviceState(state)
 
     // **A failed kill is judged by the process table, not assumed benign** (#455). It used to be logged as
@@ -2944,7 +2913,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // **A boot may have started during the probe** — a tester pressing Back mid-boot and re-picking the
       // device inside the window. Its emulator is not ours to report on, and a late done would tell the
       // relay the device is down in the middle of that boot. The asker still gets an answer; nothing else.
-      if (state.bootSeq !== seq || this.deviceStates.get(sessionId) !== state) {
+      if (overtaken() || this.deviceStates.get(sessionId) !== state) {
         if (requestId) {
           this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: 'A boot started before the shutdown could be confirmed, so it was not completed.' })
         }
@@ -2968,7 +2937,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (serial) this.adb.clearSerial(avdId)
     this.ownedDevices.delete(avdId)
     // The next emulator launched can take the port. Unless a newer boot is under way: the port is that one's then.
-    if (seq === state.bootSeq) state.grpcPort = null
+    if (!overtaken()) state.grpcPort = null
     this.sendMsg({
       type: 'device:shutdown-done',
       sessionId,
@@ -2995,8 +2964,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   // landing guarantee — `adb shell input` and HID are both fire-and-forget once accepted).
   // Everything else is `input:error` with the reason, because collapsing the reasons would report a
   // dead channel for an input we simply do not implement. See inputOutcome.ts.
-  // `seq` is the boot generation observed when the message arrived — captured by the caller, before
-  // it awaited the dispatch. Reading it here would be too late: a reboot that started under that
+  // `isStale` is taken by the caller when the message arrives, before
+  // it awaits the dispatch. Taking it here would be too late: a reboot that started under that
   // await would already have been counted, and caching `booted` across it poisons every later input
   // on the session, since they all skip the verify.
   /** The correlator on an input an ack answers, or `null` if the frame cannot be attributed.
@@ -3011,16 +2980,16 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     return null
   }
 
-  // `requestId` joins `seq` as a caller-captured parameter, for the same reason stated above it: state
+  // `requestId` joins `isStale` as a caller-captured parameter, for the same reason stated above it: state
   // moves under the awaited dispatch, and a correlator read from shared state would answer one input with
   // another's id — #499 rebuilt inside the agent.
-  private async ackInput(state: DeviceState, outcome: InputOutcome, seq: number, requestId: string): Promise<void> {
+  private async ackInput(state: DeviceState, outcome: InputOutcome, isStale: () => boolean, requestId: string): Promise<void> {
     // Only worth verifying the device when we believe we dispatched: every other outcome already
     // knows why it failed, and asking adb would add a round trip to say the same thing.
     const resolved: InputOutcome = outcome !== 'delivered'
       ? outcome
-      : (state.booted || (await this.isBooted(state.deviceId))) ? 'delivered' : 'not-booted'
-    if (resolved === 'delivered' && seq === state.bootSeq) state.booted = true // cache the verify
+      : (state.boots.booted || (await this.isBooted(state.deviceId))) ? 'delivered' : 'not-booted'
+    if (resolved === 'delivered' && !isStale()) state.boots.booted = true // cache the verify
     this.sendMsg(
       resolved === 'delivered'
         ? { type: 'input:done', sessionId: state.sessionId, requestId }
@@ -3178,7 +3147,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const client = state.grpcClient
       if (!client) return
       void this.reconcileSerial(state, serial, state.videoWidth, state.videoHeight, state.skin, () => state.grpcClient === client)
-        .then((changed) => { if (changed && state.booted) this.sendChrome(state) })
+        .then((changed) => { if (changed && state.boots.booted) this.sendChrome(state) })
         .catch((e: unknown) => { logger.warn(`run reset: could not re-read the screen: ${(e as Error).message}`) })
     })
     if (failure !== undefined) throw failure
@@ -3466,7 +3435,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const held = owner?.holdUntil && (msg as { machine?: unknown }).machine === true ? watch?.heldUp() : undefined
         if (closed.via === 'none') watch?.cancel()
         else watch?.up(msg.sessionId, requestId, held)
-        const seq = state.bootSeq
+        const isStale = state.boots.staleAfterRestart()
         const { x: upX, y: upY } = state.lastTouchPx
         // terminal of a tap/swipe → ack the gesture, on what the dispatch actually reported
         void (async () => {
@@ -3482,7 +3451,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // the old channel did deliver makes this a second, unmatched up, which is harmless (as in `closeGesture`).
           const now = held && owner ? this.pointerControl(state) : null
           if (now && now !== owner) this.fire(now.touchUp(0, upX, upY))
-          await this.ackInput(state, outcome, seq, requestId)
+          await this.ackInput(state, outcome, isStale, requestId)
         })().catch((e) => logger.error('input:touch:end ack failed:', e))
         break
       }
@@ -3540,12 +3509,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
         const closed = this.closeGesture(state, 'pinch')
-        const seq = state.bootSeq
+        const isStale = state.boots.staleAfterRestart()
         void (async () => this.ackInput(state,
           closed.via === 'none' ? closed.outcome
             : closed.via === 'helper' ? closed.owner.pinchEnd()   // 'unsupported' — the adb path has no pinch at all
             : await this.dispatchTo(closed.owner, () => closed.owner.pinchEnd()),
-          seq, requestId,
+          isStale, requestId,
         ))().catch((e) => logger.error('input:pinch:end ack failed:', e))
         break
       }
@@ -3615,7 +3584,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // wait on that. `reconcileSerial` coalesces per device, so a later pass still runs.
           void this.reconcileSerial(
             live, serial, live.videoWidth, live.videoHeight, live.skin, () => live.grpcClient === client)
-            .then((changed) => { if (changed && live.booted) this.sendChrome(live) })
+            .then((changed) => { if (changed && live.boots.booted) this.sendChrome(live) })
             .catch((e: unknown) => { logger.warn(`rotate: could not re-read the screen: ${(e as Error).message}`) })
         })
         this.actions.track(state.deviceId, turned)
@@ -3668,13 +3637,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         // a command in production, so its outcome is the one that matters most here.
         // Destructuring inside the async body: doing it out here would throw synchronously on a
         // malformed payload, and the ws dispatch swallows that, leaving the caller with no ack.
-        const seq = state.bootSeq
+        const isStale = state.boots.staleAfterRestart()
         void (async () => {
           const { name } = (msg.payload ?? {}) as { name?: string }
           const helper = state.touchHelper
-          if (name === undefined) return this.ackInput(state, 'malformed', seq, requestId)
-          if (!helper) return this.ackInput(state, 'channel-down', seq, requestId)
-          return this.ackInput(state, await helper.pressButton(name), seq, requestId)
+          if (name === undefined) return this.ackInput(state, 'malformed', isStale, requestId)
+          if (!helper) return this.ackInput(state, 'channel-down', isStale, requestId)
+          return this.ackInput(state, await helper.pressButton(name), isStale, requestId)
         })().catch((e) => logger.error('input:button ack failed:', e))
         break
       }
@@ -3754,15 +3723,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        const seq = state.bootSeq
+        const isStale = state.boots.staleAfterRestart()
         void (async () => {
           const serial = this.adb.getSerial(state.deviceId)
-          if (!serial) return this.ackInput(state, 'channel-down', seq, requestId)
+          if (!serial) return this.ackInput(state, 'channel-down', isStale, requestId)
           // `modifiers` is optional in the contract and iOS already defaults it; match that here so
           // both agents read the same message the same way.
           const { code, modifiers } = (msg.payload ?? {}) as { code?: string; modifiers?: number }
-          if (code === undefined) return this.ackInput(state, 'malformed', seq, requestId)
-          return this.ackInput(state, await this.handleKeyInput(serial, code, modifiers ?? 0), seq, requestId)
+          if (code === undefined) return this.ackInput(state, 'malformed', isStale, requestId)
+          return this.ackInput(state, await this.handleKeyInput(serial, code, modifiers ?? 0), isStale, requestId)
         })().catch((e) => logger.error('input:key ack failed:', e))
         break
       }
@@ -4450,7 +4419,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    */
   private async installReclaimingStorage(state: DeviceState, serial: string, apkPath: string): Promise<void> {
     const adb = this.adb
-    const seq = state.bootSeq
+    const isStale = state.boots.staleAfterRestart()
     const device: ReclaimDevice = {
       installedPackages: async () => {
         const { enabled, disabled } = await adb.packageStates(serial)
@@ -4458,7 +4427,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       },
       hasUpdates: (pkg) => adb.hasSystemUpdates(serial, pkg),
       uninstallUpdates: async (pkg) => {
-        if (seq !== state.bootSeq) throw new BootSupersededError()
+        if (isStale()) throw new BootSupersededError()
         await adb.uninstallSystemUpdates(serial, pkg)
       },
     }
