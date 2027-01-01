@@ -20,6 +20,7 @@ const FULL = node('[0,0][1000,2000]')
 /** A dialog's window as the root: it starts away from the screen's corner. */
 const FLOATING = node('[100,500][900,1500]')
 const TARGET = { x: 0.5, y: 0.5 }
+const REACHED = { state: 'reachable', point: [0.5, 0.5], atCentre: true, frame: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } }
 
 function setup() {
   const sent: Array<Record<string, unknown>> = []
@@ -31,7 +32,7 @@ function setup() {
     getDisplayMetrics: vi.fn(async (_serial: string): Promise<unknown> => ({ natural: { width: SCREEN.height, height: SCREEN.width }, current: SCREEN, rotation: 90 })),
     homePackage: vi.fn(async (_serial: string): Promise<string | null> => 'home'),
     imeWindow: vi.fn(async (_serial: string): Promise<unknown> => ({ shown: true, rect: KEYBOARD, target: 'home' })),
-    reach: vi.fn(async (_serial: string, _targets: unknown[]): Promise<unknown> => [{ state: 'reaches' }]),
+    reach: vi.fn(async (_serial: string, _targets: unknown[]): Promise<unknown> => [REACHED]),
     readFocused: vi.fn(async (_serial: string): Promise<unknown> => ({ reason: 'no-focus', keyboard: KEYBOARD, language: 'en' })),
     screenshot: vi.fn(async (_serial: string) => PNG),
   }
@@ -126,10 +127,10 @@ describe('ScreenReads', () => {
       s.reads.answerReach(s.device, { ...IDS, targets: [TARGET] })
       await settle()
       expect(s.adb.reach).toHaveBeenCalledWith(SERIAL, [TARGET])
-      expect(s.sent).toEqual([{ type: 'ui:reach:response', ...IDS, results: [{ state: 'reaches' }] }])
+      expect(s.sent).toEqual([{ type: 'ui:reach:response', ...IDS, results: [REACHED] }])
     })
 
-    it.each([[null], [[]], [[{ state: 'reaches' }, { state: 'reaches' }]]])('knows nothing when the device answers %j for one target', async (answer) => {
+    it.each([[null], [[]], [[REACHED, REACHED]]])('knows nothing when the device answers %j for one target', async (answer) => {
       const s = setup()
       s.adb.reach.mockResolvedValue(answer)
       s.reads.answerReach(s.device, { ...IDS, targets: [TARGET] })
