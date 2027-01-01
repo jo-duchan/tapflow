@@ -31,7 +31,7 @@ const BUTTON_KEY_MAP: Record<AndroidButtonName, string> = {
  *
  * Deliberately **unbounded**: a wedged guest means the ack never arrives and the caller falls back
  * to its own timeout, which is what happens today. Racing a timer instead would not help — the adb
- * child cannot be killed (see `bounded()` in AndroidAgent: killing `input` mid-write can leave the
+ * child cannot be killed (see `bounded.ts`: killing `input` mid-write can leave the
  * guest worse off), so a timeout would answer failure while the input was still on its way, invite
  * a retry, and land the input twice. One child per input the user actually made is the honest
  * ceiling.

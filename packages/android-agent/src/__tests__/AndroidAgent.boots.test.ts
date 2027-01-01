@@ -58,7 +58,7 @@ function setup(at?: Step) {
   const real = { clearNetworkAtBoot: internals.clearNetworkAtBoot!.bind(agent) as (...args: never[]) => unknown }
   const stubs = {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
-    resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), awaitPendingClears: vi.fn(() => step('late clears', undefined)),
+    resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     clearNetworkAtBoot: vi.fn(() => step('network', undefined)), reportNetworkState: vi.fn(async () => {}), sendPostures: vi.fn(async () => {}),
     reconcileLeanForSession: vi.fn(async () => {}), applyObservation: vi.fn(), sendChrome: vi.fn(),
   }
