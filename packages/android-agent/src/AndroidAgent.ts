@@ -79,7 +79,7 @@ import type { SkinRotation } from './emulator/EmulatorGrpcClient.js'
 import type { DisplayMetrics } from './displayMetrics.js'
 import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
-import { LEAN_MARKER_PATH, reconcileLean, type LeanDevice } from './LeanPackages.js'
+import { DeviceLean } from './DeviceLean.js'
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
@@ -530,7 +530,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
   private readonly observation: AppObservation
-  private readonly lean: boolean
+  private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
   private readonly deviceWatcher: DeviceListWatcher
   private readonly rotationLock: RotationLockMemory
@@ -558,7 +558,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       adb: this.adb, app: this.appUnderTest, send: (m) => this.sendMsg(m),
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
-    this.lean = options.lean ?? false
+    this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
     this.networkRequests = new NetworkRequests({
       adb: this.adb, session: (sessionId) => this.deviceStates.get(sessionId), send: (m) => this.sendMsg(m),
     })
@@ -2233,7 +2233,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       this.networkRequests.reportReady(avdId, sessionId, boot.isStale)
       // At boot for the same reason, and after `device:ready` because it is never the boot's job:
       // a device that cannot be reconciled is logged and tried again next boot.
-      void this.reconcileLeanForSession(sessionId, boot.isStale, launched)
+      void this.deviceLean.reconcile(state.deviceId, boot.isStale, launched)
     } catch (e) {
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       const message = e instanceof Error ? e.message : String(e)
@@ -2244,7 +2244,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
-  /** The serial for a session's device, or undefined when nothing is booted. */
   /**
    * The AVDs **this agent launched**, which is not the same as the ones `adb` can see.
    *
@@ -2256,33 +2255,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    * the callers above refuse with '2 booted devices' on the common two-simulator desk".
    */
   private readonly ownedDevices = new Set<string>()
-
-  private serialFor(sessionId: string): string | undefined {
-    const state = this.deviceStates.get(sessionId)
-    return state ? this.adb.getSerial(state.deviceId) : undefined
-  }
-
-  private async reconcileLeanForSession(sessionId: string, isStale: () => boolean, launched: boolean): Promise<void> {
-    const serial = this.serialFor(sessionId)
-    if (!serial) return
-    const adb = this.adb
-    // Every write rechecks the boot: a shutdown or a newer boot arriving mid-way stops it here, and
-    // the next boot finishes the job from the marker.
-    const live = () => { if (isStale()) throw new Error('the boot was superseded') }
-    const device: LeanDevice = {
-      packages: () => adb.packageStates(serial),
-      setEnabled: async (pkg, enabled) => { live(); await adb.setPackageEnabled(serial, pkg, enabled) },
-      readMarker: () => adb.readDeviceFile(serial, LEAN_MARKER_PATH),
-      writeMarker: async (content) => { live(); await adb.writeDeviceFile(serial, LEAN_MARKER_PATH, content) },
-      deleteMarker: async () => { live(); await adb.removeDeviceFile(serial, LEAN_MARKER_PATH) },
-    }
-    try {
-      if (isStale()) return
-      logger.info(await reconcileLean(device, { lean: this.lean, launched }))
-    } catch (e) {
-      logger.warn('Lean mode: not reconciled this boot, will try again at the next:', (e as Error).message)
-    }
-  }
 
   /**
    * **Answers rather than throwing when the device cannot do it**, which is what
