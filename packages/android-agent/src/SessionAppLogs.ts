@@ -186,33 +186,35 @@ export class SessionAppLogs {
             const hasProcess = await adb.hasAppProcessForUid(serial, uid, bound())
             if (!isCurrent()) return
             if (Date.now() >= deadline) break
-            if (!hasProcess) continue
-            this.stream = new AppLogStream(
-              serial,
-              uid,
-              (text) => {
-                if (!isCurrent()) return true
-                if (!this.deps.canSend()) return false
-                this.deps.send({ type: 'app:log', sessionId, launchId, text })
-                return true
-              },
-              (error) => logger.warn('app log stream failed:', error.message),
-              {
-                startTime,
-                isTargetAlive: async () => {
-                  if (!isCurrent()) return false
-                  const currentPackages = await adb.getPackagesForUid(serial, uid, ADB_COMMAND_TIMEOUT_MS)
-                  if (!isCurrent() || currentPackages.length !== 1 || currentPackages[0] !== bundleId) return false
-                  return adb.hasAppProcessForUid(serial, uid, ADB_COMMAND_TIMEOUT_MS)
+            if (hasProcess) {
+              this.stream = new AppLogStream(
+                serial,
+                uid,
+                (text) => {
+                  if (!isCurrent()) return true
+                  if (!this.deps.canSend()) return false
+                  this.deps.send({ type: 'app:log', sessionId, launchId, text })
+                  return true
                 },
-              }
-            )
-            return
+                (error) => logger.warn('app log stream failed:', error.message),
+                {
+                  startTime,
+                  isTargetAlive: async () => {
+                    if (!isCurrent()) return false
+                    const currentPackages = await adb.getPackagesForUid(serial, uid, ADB_COMMAND_TIMEOUT_MS)
+                    if (!isCurrent() || currentPackages.length !== 1 || currentPackages[0] !== bundleId) return false
+                    return adb.hasAppProcessForUid(serial, uid, ADB_COMMAND_TIMEOUT_MS)
+                  },
+                }
+              )
+              return
+            }
           }
         }
       } catch (error) {
         if (!isCurrent()) return
-        lastError = error
+        // Past the end, it is most likely the end that killed the command.
+        if (Date.now() < deadline) lastError = error
       }
 
       const remaining = deadline - Date.now()

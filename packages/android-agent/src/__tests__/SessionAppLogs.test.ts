@@ -174,6 +174,7 @@ describe('SessionAppLogs: a launched app', () => {
   it.each([
     ['not installed yet', (s: ReturnType<typeof setup>) => s.adb.getAppUid.mockResolvedValueOnce(null)],
     ['not among the packages of its uid yet', (s: ReturnType<typeof setup>) => s.adb.getPackagesForUid.mockResolvedValueOnce(['com.example.other'])],
+    ['with no process yet', (s: ReturnType<typeof setup>) => s.adb.hasAppProcessForUid.mockResolvedValueOnce(false)],
     ['whose uid is so far listed for others alone', (s: ReturnType<typeof setup>) => s.adb.getPackagesForUid.mockResolvedValueOnce(['com.example.other', 'com.example.third'])],
     ['behind a failed adb call', (s: ReturnType<typeof setup>) => s.adb.getAppUid.mockRejectedValueOnce(new Error('offline'))],
   ])('asks again a quarter second later for an app %s', async (_what, first) => {
@@ -185,15 +186,6 @@ describe('SessionAppLogs: a launched app', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(of('launch')).toHaveLength(1)
     expect(warn).not.toHaveBeenCalled()
-  })
-
-  it('asks again for an app with no process yet', async () => {
-    const s = setup()
-    s.adb.hasAppProcessForUid.mockResolvedValueOnce(false)
-    s.launch()
-    await vi.advanceTimersByTimeAsync(300)
-    expect(s.adb.hasAppProcessForUid).toHaveBeenCalledTimes(2)
-    expect(of('launch')).toHaveLength(1)
   })
 
   it('does not stream an app that shares its uid, and asks no more', async () => {
@@ -219,6 +211,20 @@ describe('SessionAppLogs: a launched app', () => {
     expect(asked).toBe(20)
     await vi.advanceTimersByTimeAsync(6_000)
     expect(s.adb.getAppUid).toHaveBeenCalledTimes(asked)
+  })
+
+  it('gives up quietly when only its own end cut the last command short', async () => {
+    const s = setup()
+    s.adb.hasAppProcessForUid.mockResolvedValue(false)
+    s.adb.getAppUid.mockImplementation(async (_serial, _app, bound) => {
+      if (Date.now() < 14_700) return UID
+      await new Promise((r) => setTimeout(r, bound as number))
+      throw new Error('Command failed: killed')
+    })
+    s.launch()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(s.adb.getAppUid.mock.calls.length).toBeGreaterThan(10)
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('gives up quietly when nothing failed', async () => {
