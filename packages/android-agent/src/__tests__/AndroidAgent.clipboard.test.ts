@@ -29,7 +29,7 @@ interface AgentInternals {
   resetForRun(state: TestDeviceState, request: { uninstall: string[]; clear: string[] }, isStale: () => boolean): Promise<{ done: string[]; failed: string[] }>
 }
 
-function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean } = {}) {
+function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean; runResetCmdTimeoutMs?: number } = {}) {
   let clipboard = opts.initialClipboard ?? ''
   const sendKeyEvent = vi.fn<(serial: string, keyCode: string) => Promise<void>>(async () => {})
   const getSerial = vi.fn<(deviceId: string) => string | undefined>(() => 'emulator-5554')
@@ -40,7 +40,7 @@ function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean } = {})
     setClipboard: vi.fn(async (text: string) => { clipboard = text }),
   }
 
-  const agent = new AndroidAgent({}, adb)
+  const agent = new AndroidAgent({ runResetCmdTimeoutMs: opts.runResetCmdTimeoutMs }, adb)
   const internals = agent as unknown as AgentInternals
   const sent: AgentControlOutbound[] = []
   internals.sendMsg = (msg) => { sent.push(msg) }
@@ -212,18 +212,20 @@ describe('AndroidAgent clipboard fallback in queue (#421)', () => {
     })
   })
 
-  it('a run reset whose boot is overtaken while it waits behind a copy leaves the clipboard alone', async () => {
+  it.each(['overtaken', 'out of time'])('a run reset %s while it waits behind a copy leaves the clipboard alone', async (how) => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const h = makeHarness({ initialClipboard: 'ORIGINAL' })
+    const h = makeHarness({ initialClipboard: 'ORIGINAL', runResetCmdTimeoutMs: how === 'out of time' ? 20 : 10_000 })
     let releaseKey!: () => void
     h.sendKeyEvent.mockImplementation(() => new Promise<void>((r) => { releaseKey = () => { h.writeClipboard('COPIED'); r() } }))
     let stale = false
     h.dispatch({ type: 'clipboard:read', sessionId: 's1', requestId: 'op1', payload: { press: 'copy' } })
     await vi.waitFor(() => expect(h.sendKeyEvent).toHaveBeenCalledTimes(1))
     const reset = h.internals.resetForRun(h.state, { uninstall: [], clear: [] }, () => stale)
-    stale = true
-    releaseKey()
+    await new Promise((r) => setTimeout(r, 0))
+    if (how === 'overtaken') { stale = true; releaseKey() }
     expect(await reset).toEqual({ done: [], failed: ['pasteboard'] })
+    releaseKey()
+    await vi.waitFor(() => expect(h.sent).toMatchObject([{ type: 'clipboard:data', payload: { text: 'COPIED' } }]))
     expect(h.readClipboard()).toBe('COPIED')
   })
 
