@@ -8,7 +8,7 @@ import { servedBy } from './servedBy'
 
 // Socket-free unit tests for AndroidAgent's clipboard bridge and #421 fallback-in-queue semantics.
 // Driving `handleRelayMessage` directly avoids binding a RelayServer port while still exercising
-// the real per-device clipboardQueue, gRPC sentinel handshake, scrcpy unsupported path, and
+// the real per-device queue (`DeviceClipboard`), gRPC sentinel handshake, scrcpy unsupported path, and
 // queued fallback keyevent dispatch.
 
 interface MockGrpcClient {
@@ -26,6 +26,7 @@ interface AgentInternals {
   deviceStates: Map<string, TestDeviceState>
   handleRelayMessage(msg: Record<string, unknown>): void
   sendMsg(msg: AgentControlOutbound): void
+  resetForRun(state: TestDeviceState, request: { uninstall: string[]; clear: string[] }, isStale: () => boolean): Promise<{ done: string[]; failed: string[] }>
 }
 
 function makeHarness(opts: { initialClipboard?: string; scrcpy?: boolean } = {}) {
@@ -209,6 +210,21 @@ describe('AndroidAgent clipboard fallback in queue (#421)', () => {
       // (headless callers like flow-runner expect a refused paste to paste nothing).
       expect(h.sendKeyEvent).not.toHaveBeenCalled()
     })
+  })
+
+  it('a run reset whose boot is overtaken while it waits behind a copy leaves the clipboard alone', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const h = makeHarness({ initialClipboard: 'ORIGINAL' })
+    let releaseKey!: () => void
+    h.sendKeyEvent.mockImplementation(() => new Promise<void>((r) => { releaseKey = () => { h.writeClipboard('COPIED'); r() } }))
+    let stale = false
+    h.dispatch({ type: 'clipboard:read', sessionId: 's1', requestId: 'op1', payload: { press: 'copy' } })
+    await vi.waitFor(() => expect(h.sendKeyEvent).toHaveBeenCalledTimes(1))
+    const reset = h.internals.resetForRun(h.state, { uninstall: [], clear: [] }, () => stale)
+    stale = true
+    releaseKey()
+    expect(await reset).toEqual({ done: [], failed: ['pasteboard'] })
+    expect(h.readClipboard()).toBe('COPIED')
   })
 
   // Regression for #421 (direction A): a queued fallback press waits for an in-flight operation's

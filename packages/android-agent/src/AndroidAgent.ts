@@ -1,13 +1,12 @@
 import os from 'os'
-import { randomUUID } from 'crypto'
 import { WebSocket } from 'ws'
 import type {
-  AndroidButton, ClipboardErrorPayload, Device, DeviceAgent,
+  AndroidButton, Device, DeviceAgent,
   NetworkControlCapability, NetworkStatePayload, UIElement,
 } from '@tapflowio/agent-core'
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
-  AgentControlOutbound, AgentDevicesApplied, ClipboardReplyBody, OpenUrlReplyBody,
+  AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
@@ -18,13 +17,7 @@ import path from 'path'
 import { tmpdir } from 'os'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import { outcomeMessage, wireReason, type InputOutcome } from './inputOutcome.js'
-import {
-  MAX_CLIPBOARD_BYTES, clipboardByteLength,
-  CLIPBOARD_SENTINEL_PREFIX as SENTINEL_PREFIX, isClipboardSentinel as isSentinel,
-  CLIPBOARD_COPY_DEADLINE_MS, CLIPBOARD_WRITE_DEADLINE_MS, CLIPBOARD_RESTORE_DEADLINE_MS, CLIPBOARD_POLL_MS,
-  createKeyedSerialQueue,
-  type AgentCapability,
-} from '@tapflowio/agent-core'
+import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
   RESOURCE_REPORT_INTERVAL_MS,
@@ -57,7 +50,6 @@ import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
-import { bounded } from './bounded.js'
 import { toJpeg } from './screenshotJpeg.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
@@ -79,6 +71,7 @@ import type { SkinRotation } from './emulator/EmulatorGrpcClient.js'
 import type { DisplayMetrics } from './displayMetrics.js'
 import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
+import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
@@ -428,9 +421,6 @@ const RUN_RESET_CMD_TIMEOUT_MS = 10_000
 /** A launch slower than this is logged with where it waited (Flow Capture waits 30 s for one). */
 const LAUNCH_SLOW_MS = 10_000
 
-/** A key press inside the per-device clipboard queue, where one stuck call would hold every later copy and paste. */
-const ADB_KEYEVENT_TIMEOUT_MS = 5_000
-
 // `implements NetworkControlCapability` as well as `DeviceAgent`, and the clause is the whole
 // point: without it the two methods are just methods, and a change to the interface reaches this
 // class through nothing at all. `AgentRegistry.test.ts` once declared `implements DeviceAgent`
@@ -524,6 +514,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   private readonly offeredDevices: OfferedDevices
   private readonly networkRequests: NetworkRequests
+  private readonly clipboard: DeviceClipboard
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -559,6 +550,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
     this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
+    this.clipboard = new DeviceClipboard({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.networkRequests = new NetworkRequests({
       adb: this.adb, session: (sessionId) => this.deviceStates.get(sessionId), send: (m) => this.sendMsg(m),
     })
@@ -1505,11 +1497,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
   }
 
-  // Clipboard work parks a sentinel on the device while it waits, so two operations on the same
-  // device must not interleave — each would read the other's marker instead of the real
-  // clipboard. Keyed by device, not session: several sessions (and MCP) can address one device.
-  private readonly clipboardQueue = createKeyedSerialQueue()
-
   // Fire-and-forget a pointer call: gRPC methods are async (swallow rejection), scrcpy sync (no-op).
   private fire(r: void | Promise<void>): void {
     if (r) r.catch(() => {})
@@ -2018,26 +2005,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       steps.push({ item: 'app-data', run: () => resetApps(apps, clear, stop) })
     }
     const client = state.backend.grpcClient
-    if (client) {
-      // Through the clipboard queue: a clipboard read in flight parks a sentinel on this clipboard. Read back, because
-      // `setClipboard` resolves when the change is scheduled, not when it is applied — the write path does the same.
-      const clearClipboard = async () => {
-        await client.setClipboard('')
-        const applied = Date.now() + CLIPBOARD_WRITE_DEADLINE_MS
-        while ((await client.getClipboard().catch(() => null)) !== '') {
-          if (Date.now() >= applied) throw new PlatformError('the device clipboard did not take the clear')
-          await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-        }
-      }
-      // The bound covers the wait for the queue too. A clear that reaches the front after the step gave up does nothing:
-      // by then the run may have put something of its own on the clipboard.
-      let abandoned = false
-      const queued = () => this.clipboardQueue(state.deviceId, async () => {
-        if (abandoned || stop()) throw new PlatformError('the clipboard was busy for the whole reset')
-        await clearClipboard()
-      })
-      steps.push({ item: 'pasteboard', run: () => bounded(queued(), ms, 'clipboard clear').catch((e: unknown) => { abandoned = true; throw e }) })
-    }
+    if (client) steps.push({ item: 'pasteboard', run: () => this.clipboard.clearForRun(state.deviceId, client, ms, stop) })
     if (held && serial) {
       steps.push({ item: 'network', run: () => this.networkRequests.resetForRun(state.deviceId, held.sessionId) })
       // An emulator's body, as a run's boot stands it up (`prepareBody`); a device with no body to turn has no item.
@@ -3184,177 +3152,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         this.networkRequests.report(msg.sessionId)
         break
       }
-      // Clipboard bridge. Emulator-only: it rides the gRPC EmulatorController, since the
-      // AVD images have no `adb shell cmd clipboard`. The chord is pressed HERE, not by the
-      // viewer — the browser cannot know when the key lands, and reading too early returns
-      // the PREVIOUS clipboard, a stale value the user would never notice.
-      case 'clipboard:read':
+      // `requestId` is asserted by the wire type rather than checked, as for the screenshot and ui:tree requests below: a
+      // third-party client could omit it, and then the reply would be uncorrelatable. That is inbound validation (#444).
+      case 'clipboard:read': {
+        this.clipboard.read(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardRead)
+        break
+      }
       case 'clipboard:write': {
-        // `requestId: string`, matching the screenshot and ui:tree casts a few cases below — clipboard was
-        // the only one reading it as optional, for the same wire guarantee. `ClipboardRequest.requestId` is
-        // required and the only requester goes through a typed `send()`, so nothing in-repo omits it.
-        //
-        // It is still an assertion about unvalidated JSON, as those other two are: a third-party client
-        // could omit it, and then the reply would carry `undefined` and be uncorrelatable. That is inbound
-        // validation (#444), not producer typing, and making it optional here instead would just move the
-        // same hole into every reply this case sends.
-        const { requestId } = msg as unknown as { requestId: string }
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        const fail = (message: string, unsupported = false) =>
-          this.sendMsg({
-            type: 'clipboard:error', sessionId, requestId, message,
-            payload: { unsupported } satisfies ClipboardErrorPayload,
-          })
-        // Distinguish the three ways this can be unavailable — they need different fixes.
-        if (!state || !serial) { fail('No booted device'); break }
-        const pressKey = (kind: 'copy' | 'cut') =>
-          bounded(
-            this.adb.sendKeyEvent(serial, kind === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
-            ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent',
-          )
-        if (!state.backend.grpcClient) {
-          // `unsupported` means this backend has no clipboard channel at all. For a read that
-          // asked to press copy/cut, press it right here inside the per-device queue so the
-          // shortcut still works on-device without the viewer sending an unqueued `input:key`
-          // (#421). Writes stay on the viewer's `unsupported` paste fallback so headless callers
-          // (e.g. flow-runner) never paste stale device clipboard contents on error.
-          const unsupportedMsg = 'Clipboard needs the emulator gRPC backend — this device pastes on-device only'
-          const press = msg.type === 'clipboard:read'
-            ? ((msg.payload ?? {}) as { press?: 'copy' | 'cut' }).press
-            : undefined
-          if (press) {
-            void this.clipboardQueue(state.deviceId, async () => {
-              await pressKey(press).catch(() => {})
-              fail(unsupportedMsg, true)
-            })
-            break
-          }
-          fail(unsupportedMsg, true)
-          break
-        }
-        const client = state.backend.grpcClient
-        const onError = (e: unknown) => fail(e instanceof Error ? e.message : String(e))
-
-        if (msg.type === 'clipboard:read') {
-          const { press } = (msg.payload ?? {}) as { press?: 'copy' | 'cut' }
-          // Answering is separate from cleaning up: the restore is a `finally`, which runs after
-          // the `catch` that replies, so the viewer hears back as soon as the outcome is known.
-          // The queue is still held until the restore lands — that is what stops the next
-          // operation seeing a sentinel. Mirrors the iOS read path.
-          const respond = (body: ClipboardReplyBody) =>
-            this.sendMsg({ sessionId, requestId, ...body })
-          // The ceiling applies to whatever leaves the device, not just the sentinel path —
-          // iOS gets this from getPasteboard's maxBuffer, so Android is the only side that
-          // could put a multi-MB guest clipboard on the socket the video shares.
-          const capped = (text: string): string => {
-            if (clipboardByteLength(text) > MAX_CLIPBOARD_BYTES) {
-              throw new PlatformError(`The device clipboard is too large to send (max ${Math.floor(MAX_CLIPBOARD_BYTES / 1024)} KB)`)
-            }
-            return text
-          }
-          const read = async (): Promise<void> => {
-            if (!press) {
-              respond({ type: 'clipboard:data', payload: { text: capped(await client.getClipboard()) } })
-              return
-            }
-            // Overwrite with a value only we could have written, press the chord, then wait for
-            // it to change. A fixed delay can only guess whether the app has copied yet, and
-            // guessing wrong hands back the PREVIOUS clipboard with no error. The sentinel also
-            // covers re-copying identical text, where a plain value-change watch never fires.
-            // Read the original first. If we cannot, do NOT continue: parking a sentinel we are
-            // unable to undo would destroy whatever the user had on the device clipboard. Press
-            // the plain chord right here — inside the per-device queue, so no concurrent
-            // operation can park a sentinel or restore over the copy (#421) — and report the
-            // read failure.
-            let raw: string
-            try {
-              raw = await client.getClipboard()
-            } catch (e) {
-              await pressKey(press).catch(() => {})
-              throw e
-            }
-            const before = isSentinel(raw) ? '' : raw
-            const sentinel = `${SENTINEL_PREFIX}${randomUUID()}`
-            let copied: string | null = null
-            try {
-              // Inside the try: setClipboard only schedules the change, so a rejection can
-              // still leave it applied — the restore below has to run either way.
-              await client.setClipboard(sentinel)
-              // ...and a resolved setClipboard means *scheduled*, not applied (see the proto).
-              // Pressing before it lands would let the first poll read the pre-sentinel value
-              // and return it as "what the app copied" — the exact staleness this guards.
-              const applied = Date.now() + CLIPBOARD_WRITE_DEADLINE_MS
-              while ((await client.getClipboard()) !== sentinel) {
-                if (Date.now() >= applied) throw new PlatformError('The device clipboard did not respond')
-                await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-              }
-              await pressKey(press)
-              const deadline = Date.now() + CLIPBOARD_COPY_DEADLINE_MS
-              do {
-                const now = await client.getClipboard()
-                // A sentinel is never a copy result: ours means "not yet", another one means a
-                // concurrent operation slipped in and must not be handed to the user.
-                if (!isSentinel(now)) {
-                  copied = now
-                  respond({ type: 'clipboard:data', payload: { text: capped(now) } })
-                  return
-                }
-                await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-              } while (Date.now() < deadline)
-              throw new PlatformError('The device did not copy anything — is something selected?')
-            } catch (e) {
-              // Reply here rather than letting this propagate: a rejection would surface only
-              // after `finally` had restored, putting that window inside the round trip.
-              respond({
-                type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-                payload: { unsupported: false } satisfies ClipboardErrorPayload,
-              })
-            } finally {
-              // Restore only if nothing was copied; otherwise this would clobber the capture.
-              // And wait for it to APPLY, not just schedule: releasing the queue early lets the
-              // next operation read the sentinel as the original — which then becomes '' and
-              // wipes the user's device clipboard.
-              if (copied === null) {
-                await client.setClipboard(before).catch(() => {})
-                const restored = Date.now() + CLIPBOARD_RESTORE_DEADLINE_MS
-                while ((await client.getClipboard().catch(() => before)) !== before) {
-                  if (Date.now() >= restored) break   // best effort; the error is already going out
-                  await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-                }
-              }
-            }
-          }
-          // `read` answers for itself once the sentinel is in play; this catches what can throw
-          // before that (press-less read, or the failed read of the original after its fallback press).
-          this.clipboardQueue(state.deviceId, read).catch(onError)
-        } else {
-          const { text, pasteAfter } = (msg.payload ?? {}) as { text?: string; pasteAfter?: boolean }
-          if (clipboardByteLength(text ?? '') > MAX_CLIPBOARD_BYTES) {
-            fail(`Clipboard is too large (max ${Math.floor(MAX_CLIPBOARD_BYTES / 1024)} KB)`)
-            break
-          }
-          const write = async (): Promise<void> => {
-            const wanted = text ?? ''
-            await client.setClipboard(wanted)
-            if (!pasteAfter) return
-            // setClipboard is explicitly asynchronous in the proto ("executed on the emulator's
-            // main looper ... returns OK upon successful asynchronous scheduling"), so a resolved
-            // promise means scheduled, not applied. Pasting now would paste the old clipboard.
-            const deadline = Date.now() + CLIPBOARD_WRITE_DEADLINE_MS
-            while ((await client.getClipboard().catch(() => null)) !== wanted) {
-              if (Date.now() >= deadline) throw new PlatformError('The device clipboard did not accept the text')
-              await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
-            }
-            await bounded(this.adb.sendKeyEvent(serial, 'KEYCODE_PASTE'),
-              ADB_KEYEVENT_TIMEOUT_MS, 'paste keyevent')
-          }
-          // Ack only once the write (and the paste, when asked for) actually landed.
-          this.clipboardQueue(state.deviceId, write)
-            .then(() => this.sendMsg({ type: 'clipboard:write-done', sessionId, requestId }))
-            .catch(onError)
-        }
+        this.clipboard.write(this.deviceStates.get(msg.sessionId), msg as unknown as ClipboardWrite)
         break
       }
       case 'ui:field:request': {
