@@ -274,6 +274,11 @@ function AppUploadDialog({ onSuccess, appId }: UploadProps) {
         const canRetry = triggerRef.current?.isConnected
         if (canRetry) retries.current.set(toastId, actionMarker)
         const forget = () => retries.current.delete(toastId)
+        // Sonner's unmount cleanup won't restore focus while another upload keeps the toaster mounted.
+        const closeRetry = () => {
+          moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
+          forget()
+        }
         toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
           id: toastId,
           description: fileName,
@@ -291,8 +296,8 @@ function AppUploadDialog({ onSuccess, appId }: UploadProps) {
               openDialog(details)
             },
           } : undefined,
-          onAutoClose: forget,
-          onDismiss: forget,
+          onAutoClose: closeRetry,
+          onDismiss: closeRetry,
           dismissible: true,
         })
       },

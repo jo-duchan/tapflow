@@ -400,6 +400,42 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled()
   })
 
+  it.each(['onAutoClose', 'onDismiss'] as const)('returns focus only for the Retry removed by %s', async close => {
+    const { unmount } = render(<><UploadBuildDialog onSuccess={vi.fn()} canWrite /><ol data-sonner-toaster /></>)
+    const trigger = screen.getByRole('button', { name: 'Upload build' })
+    for (const id of ['pending', 'first', 'second']) {
+      vi.mocked(toast.loading).mockReturnValueOnce(id)
+      await openAndAttachFile(makeFile(id + '.apk'))
+      await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    }
+
+    // A remaining upload keeps the toaster mounted, so its own unmount focus restoration won't run.
+    FakeXMLHttpRequest.instances[1]!.emit('error')
+    FakeXMLHttpRequest.instances[2]!.emit('error')
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2))
+    const toaster = screen.getByRole('list')
+    const marker = (i: number) => vi.mocked(toast.loading).mock.calls[i]![1]!.classNames?.actionButton
+    appendToastDom(toaster, 'Uploading build…', 'Cancel', marker(0))
+    const [first, second] = vi.mocked(toast.error).mock.calls.map(([, opts], i) => {
+      const { id, action, [close]: onClose } = opts ?? {}
+      if (!onClose || id === undefined) throw new Error(`Missing toast ID or ${close}`)
+      expect(action).toMatchObject({ label: 'Retry' })
+      const { toastEl, actionBtn } = appendToastDom(toaster, 'Upload failed', 'Retry', marker(i + 1))
+      return { actionBtn, remove: () => { onClose({ id }); toastEl.remove() } }
+    })
+    second.actionBtn.focus()
+    first.remove()
+    expect(second.actionBtn).toHaveFocus()
+    second.remove()
+    expect(trigger).toHaveFocus()
+
+    // Only the third failure still offers Retry when the user leaves App Center.
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(3))
+    unmount()
+    expect(vi.mocked(toast.dismiss).mock.calls).toEqual([['pending']])
+  })
+
   it('hands focus to the next page before dismissing a focused Retry', async () => {
     const { rerender } = render(<><main><UploadBuildDialog onSuccess={vi.fn()} canWrite /></main><ol data-sonner-toaster /></>)
     await openAndAttachFile(makeFile())
