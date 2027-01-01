@@ -61,12 +61,12 @@ export class HeldLift {
  * Two implementations: `TouchHelper` (Indigo, from the host — every single-panel iPhone and iPad) and
  * `FoldableInput` (the in-simulator `guest-helper` — a device with more than one integrated panel, where the
  * Indigo path has no receiver for the cover and drops keys, buttons and rotation). **Which one a device
- * gets is decided in one place** (`IOSAgent.createInputChannel`), so a handler that forgets the
+ * gets is decided in one place** (`openInputChannel`, SessionInput.ts), so a handler that forgets the
  * distinction still reaches the right path, and a multi-panel device never holds an Indigo channel whose
  * writes would answer success and land nowhere — `input:type`'s ⌘V did exactly that before this seam.
  *
  * The contract is TouchHelper's, documented there: writes return whether they reached a ready channel
- * (synchronously — `IOSAgent.refusalReason` relies on it), `inputState` separates starting from gone,
+ * (synchronously — `refusalReason`, SessionInput.ts, relies on it), `inputState` separates starting from gone,
  * and a gesture is owned by whatever took its opening frame.
  */
 export interface InputChannel {

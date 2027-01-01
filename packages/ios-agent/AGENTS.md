@@ -403,7 +403,7 @@ Five things about it are easy to undo by accident:
   This window is not only reached after a death. `presentDevice` starts a fresh helper on every
   boot, so **a client that acted on `device:ready` at once landed inside it** — an MCP caller tapping
   as soon as `boot_device` returned, and a flow whose first step was an input (#1114). So a boot now
-  holds `device:ready` until the helper is ready (`awaitTouchReady`, ~185ms measured, overlapping the
+  holds `device:ready` until the helper is ready (`SessionInput.awaitReady`, ~185ms measured, overlapping the
   stream connect), up to `TOUCH_READY_WAIT_MS` (5s, the helper's own start-up deadline); past that it
   announces the device anyway, and the input is refused as `channel-starting` as before. It does not
   fail the boot, unlike a multi-panel device's helper: here the stream works without input, and a
@@ -450,8 +450,8 @@ Five things about it are easy to undo by accident:
   self-reviving one would respawn for the life of the agent with nothing left to stop it.
 
 Every write reports whether it reached a helper that is ready to inject — not whether the device
-acted on it, which HID is fire-and-forget about — and `IOSAgent.ackInput` answers on that rather
-than on `state.touchHelper !== null`. The wrapper object outlives its process, which is what made
+acted on it, which HID is fire-and-forget about — and `SessionInput.ackInput` answers on that rather
+than on `touchHelper !== null`. The wrapper object outlives its process, which is what made
 the original failure silent.
 
 Verified on a real simulator (iPhone 17 Pro, iOS 26.5), with an idle screenshot pair byte-identical
