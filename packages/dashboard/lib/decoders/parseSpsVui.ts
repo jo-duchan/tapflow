@@ -22,6 +22,13 @@ export interface SpsVuiInfo {
   maxDecFrameBuffering: number | null
 }
 
+// Far larger than any real SPS. Past it, the parse and the rewrite's bit copy would cost time
+// and memory in proportion to whatever the stream sent.
+const MAX_SPS_BYTES = 4096
+// Reads past the end come back as zeros, as FFmpeg's bit reader does over the 64 bytes of zero padding
+// it gives every input: a NAL split can drop a trailing zero byte. Beyond that the parse stops.
+const OVERREAD_BITS = 64 * 8
+
 class BitReader {
   private bitPos = 0
   constructor(private readonly bytes: Uint8Array) {}
@@ -32,7 +39,12 @@ class BitReader {
     const byteIdx = this.bitPos >> 3
     const bitIdx = 7 - (this.bitPos & 7)
     this.bitPos++
-    if (byteIdx >= this.bytes.length) return 0
+    if (byteIdx >= this.bytes.length) {
+      // Zeros without end would let a count such as num_ref_frames_in_pic_order_cnt_cycle
+      // (up to 2^32 - 1) run that many times, so a malformed SPS ends the parse instead.
+      if (this.bitPos > this.bytes.length * 8 + OVERREAD_BITS) throw new RangeError('SPS ended before its fields did')
+      return 0
+    }
     return (this.bytes[byteIdx] >> bitIdx) & 1
   }
 
@@ -123,7 +135,13 @@ interface SpsWalk {
   restrictionFlagPos: number
 }
 
-function walkSps(r: BitReader): SpsWalk {
+function walkSps(spsNal: Uint8Array): { walk: SpsWalk, rbsp: Uint8Array } {
+  if (spsNal.length > MAX_SPS_BYTES) throw new RangeError(`SPS is ${spsNal.length} bytes`)
+  const rbsp = toRbsp(spsNal)
+  return { walk: walkSpsFields(new BitReader(rbsp)), rbsp }
+}
+
+function walkSpsFields(r: BitReader): SpsWalk {
   const profileIdc = r.bits(8)
   r.bits(8) // constraint flags + reserved
   const levelIdc = r.bits(8)
@@ -204,8 +222,9 @@ function walkSps(r: BitReader): SpsWalk {
   }
 }
 
+/** Throws a RangeError on a malformed SPS. */
 export function parseSpsVui(spsNal: Uint8Array): SpsVuiInfo {
-  const w = walkSps(new BitReader(toRbsp(spsNal)))
+  const { walk: w } = walkSps(spsNal)
   return {
     profileIdc: w.profileIdc,
     levelIdc: w.levelIdc,
@@ -219,12 +238,17 @@ export function parseSpsVui(spsNal: Uint8Array): SpsVuiInfo {
 /**
  * Rewrites the SPS to declare bitstream_restriction with max_num_reorder_frames=0
  * (and max_dec_frame_buffering = max_num_ref_frames) so the decoder emits frames
- * immediately. Returns null when it can't safely rewrite (no VUI, or restriction
- * already declared) — caller falls back to the original SPS.
+ * immediately. Returns null when it can't safely rewrite (no VUI, restriction
+ * already declared, or a malformed SPS) — caller falls back to the original SPS.
  */
 export function rewriteSpsLowLatency(spsNal: Uint8Array): Uint8Array | null {
-  const rbsp = toRbsp(spsNal)
-  const walk = walkSps(new BitReader(rbsp))
+  let parsed: { walk: SpsWalk, rbsp: Uint8Array }
+  try {
+    parsed = walkSps(spsNal)
+  } catch {
+    return null // malformed: the caller keeps the SPS it has
+  }
+  const { walk, rbsp } = parsed
   if (!walk.vuiPresent || walk.restrictionFlagPos < 0) return null
   if (walk.bitstreamRestriction) return null // already declared — leave as-is
 

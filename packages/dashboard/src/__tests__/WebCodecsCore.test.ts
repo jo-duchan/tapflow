@@ -191,3 +191,30 @@ describe('WebCodecsCore — onFrame / close', () => {
     expect(dec.closed).toBe(true)
   })
 })
+
+describe('WebCodecsCore — a parameter set the decoder refuses', () => {
+  it('survives an SPS too short for a codec string and recovers on the next valid one', () => {
+    const d = new WebCodecsCore(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    d.decode(nal(0x67, 0x42)); d.decode(PPS())
+    expect(() => d.decode(IDR())).not.toThrow()
+    expect(MockVideoDecoder.instances).toHaveLength(0)
+    feedReady(d)
+    expect(MockVideoDecoder.instances).toHaveLength(1)
+    expect(MockVideoDecoder.instances[0].configureCalls).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('drops a decoder whose configure threw, so the next IDR builds a new one', () => {
+    const d = new WebCodecsCore(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const configure = vi.spyOn(MockVideoDecoder.prototype, 'configure')
+      .mockImplementationOnce(() => { throw new TypeError('unsupported') })
+    feedReady(d)
+    expect(MockVideoDecoder.instances[0].closed).toBe(true)
+    d.decode(IDR())
+    expect(MockVideoDecoder.instances).toHaveLength(2)
+    expect(MockVideoDecoder.instances[1].configureCalls).toHaveLength(1)
+    configure.mockRestore(); warn.mockRestore()
+  })
+})

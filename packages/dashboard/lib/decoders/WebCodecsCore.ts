@@ -75,7 +75,14 @@ export class WebCodecsCore {
     }
 
     if (hasIDR && this.sps && this.pps && !this.decoder) {
-      this.initDecoder(this.sps, this.pps)
+      try {
+        this.initDecoder(this.sps, this.pps)
+      } catch (e) {
+        // A parameter set the decoder refuses (too short for a codec string, or rejected by
+        // configure) leaves no decoder behind: the next IDR tries again, and a corrected SPS
+        // recovers the stream.
+        console.warn('[WebCodecsCore] could not configure the decoder', e)
+      }
     }
     if (!this.decoder || vcl.length === 0) return
 
@@ -151,12 +158,17 @@ export class WebCodecsCore {
     const codec = `avc1.${spsData[1].toString(16).padStart(2, '0')}${spsData[2].toString(16).padStart(2, '0')}${spsData[3].toString(16).padStart(2, '0')}`
     const description = this.buildAVCC(sps, pps)
 
-    this.decoder = new VideoDecoder({
+    const decoder = new VideoDecoder({
       output: (frame) => { this.sampleDecode(frame); this.onFrame(frame) },
       error: (e) => console.error('[WebCodecsCore]', e),
     })
-
-    this.decoder.configure({ codec, description, optimizeForLatency: true })
+    try {
+      decoder.configure({ codec, description, optimizeForLatency: true })
+    } catch (e) {
+      decoder.close()
+      throw e
+    }
+    this.decoder = decoder
   }
 
   // Build AVCDecoderConfigurationRecord from raw SPS/PPS NAL units
