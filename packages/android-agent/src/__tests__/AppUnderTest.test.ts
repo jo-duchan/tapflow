@@ -14,7 +14,7 @@ describe('AppUnderTest', () => {
     expect(app.current('d2')).toBeUndefined()
   })
 
-  it('stays the app before until the launch is up, and for good when it never is', () => {
+  it('stays the app before until the launch is up', () => {
     const app = new AppUnderTest()
     app.markInstalled('d1', 'com.a')
     const launch = app.startLaunch('d1', 'com.b')

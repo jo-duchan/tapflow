@@ -5,8 +5,8 @@ export interface LaunchAttempt {
 }
 
 /**
- * The app under test on each device: the one last installed or launched here, and the only one whose touches are
- * reported (`TouchWatch`).
+ * The app under test on each device: the one last installed or launched here, and the only one of which `TouchWatch`
+ * reports what a touch hit.
  *
  * **It outlives a relay reconnect and a shutdown**: a person may open the app from its icon, with no launch here to name
  * it again.

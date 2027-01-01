@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WebSocket } from 'ws'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { WebSocket, WebSocketServer } from 'ws'
 
 // What turns a device's touch watch on and off, which touches it is told of, and which app they are of. Messages in; the
 // watch is made up and says what it was told.
@@ -46,7 +48,7 @@ function setup() {
   const ask = async (type: string, rest: object = {}) => { internals.handleRelayMessage!({ type, sessionId: 's1', requestId: 'r1', ...rest }); await settle() }
   const point = (x: number, y: number) => ({ payload: { x, y } })
   return {
-    known, internals, sent, register, ask, state: () => internals.deviceStates.get('s1')!,
+    agent, known, internals, sent, register, ask, state: () => internals.deviceStates.get('s1')!,
     arm: (on: unknown = true) => ask('capture:observe', { payload: { on } }),
     down: (x: number, y: number) => ask('input:touch:start', point(x, y)), move: (x: number, y: number) => ask('input:touch:move', point(x, y)),
     boot: (payload: object) => ask('device:boot', { payload: { deviceId: ID, ...payload } }),
@@ -125,15 +127,27 @@ describe('AndroidAgent: observing touches', () => {
     expect(made[0]!.log).toEqual([['down', 0.25, 0.6, portrait, undefined]])
   })
 
-  it.each([['relayTakesLandings', 'landings'], ['relayTakesMissed', 'missed']] as const)('%s, as registered, decides `%s`', async (flag, dep) => {
+  it.each([[['touch-landings'], ['landings']], [['touch-missed'], ['missed']], [[], []], [undefined, []]])('a relay that registers it with %j is told %j besides the touches', async (features, told) => {
+    const s = setup()
+    const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    relay.on('connection', (ws) => ws.once('message', () => {
+      ws.send(JSON.stringify({ type: 'agent:registered', registeredSessions: [{ deviceId: ID, sessionId: 's1' }], ...(features ? { features } : {}) }))
+    }))
+    await once(relay, 'listening')
+    try {
+      await s.agent.connect(`ws://127.0.0.1:${(relay.address() as AddressInfo).port}`)
+      await s.arm()
+      expect(['landings', 'missed'].filter((d) => d in made[0]!.deps)).toEqual(told)
+    } finally {
+      s.agent.disconnect()
+      relay.close()
+    }
+  })
+
+  it('what the watch reports goes to the relay', async () => {
     const s = setup()
     await s.arm()
-    expect(dep in made[0]!.deps).toBe(false)
-    Object.assign(s.internals, { [flag]: true })
-    await s.arm(false)
-    await s.arm()
-    expect(['landings', 'missed'].filter((d) => d in made[1]!.deps)).toEqual([dep])
-    made[1]!.deps.send({ type: 'capture:touched' } as never)
+    made[0]!.deps.send({ type: 'capture:touched' } as never)
     expect(s.sent).toEqual([{ type: 'capture:touched' }])
   })
 

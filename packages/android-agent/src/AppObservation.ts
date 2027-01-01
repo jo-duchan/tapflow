@@ -13,7 +13,8 @@ export interface AppObservationDeps {
 
 /**
  * Turning record-time observation (Flow Capture P4) on and off for a device: one `TouchWatch` while it is on. Only
- * touches on the control channel are observed, and only for the app under test.
+ * touches on the control channel are observed. What one hit is reported for the app under test alone; where one landed
+ * (`capture:landed`) is said for any app.
  *
  * **One per agent.** The stream's teardown stops a device's watch, so none outlives its session.
  */
