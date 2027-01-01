@@ -376,6 +376,50 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     expect(screen.getByRole('button', { name: 'Upload build' })).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it.each(['switch apps', 'lose write access'])('discards an open retry when you %s', async change => {
+    const onSuccess = vi.fn()
+    const dialog = (appId: number, canWrite = true) => <UploadBuildDialog {...{ appId, canWrite, onSuccess }} />
+    const { rerender } = render(dialog(7))
+    await openAndAttachFile(makeFile('wrong.apk'))
+    await userEvent.type(screen.getByLabelText(/^Label/), 'only for app 7')
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    const opts = vi.mocked(toast.error).mock.calls[0]![1] as LoadingOptions
+    act(() => opts.action!.onClick({ preventDefault: vi.fn() }))
+    await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement, makeFile('fixed.apk'))
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
+
+    if (change === 'switch apps') rerender(dialog(8))
+    else {
+      rerender(dialog(7, false))
+      rerender(dialog(7))
+    }
+    const trigger = screen.getByRole('button', { name: 'Upload build' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(trigger)
+    expect(screen.getByLabelText(/^Label/)).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled()
+  })
+
+  it('hands focus to the next page before dismissing a focused Retry', async () => {
+    const { rerender } = render(<><main><UploadBuildDialog onSuccess={vi.fn()} canWrite /></main><ol data-sonner-toaster /></>)
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    const opts = vi.mocked(toast.loading).mock.calls[0]![1] as LoadingOptions
+    const { actionBtn } = appendToastDom(screen.getByRole('list'), 'Upload failed', 'Retry', opts.classNames?.actionButton)
+    actionBtn.focus()
+    vi.mocked(toast.dismiss).mockImplementationOnce(() => {
+      actionBtn.remove()
+      return 'upload-toast-1'
+    })
+    rerender(<><main><button>Refresh</button></main><ol data-sonner-toaster /></>)
+    expect(toast.dismiss).toHaveBeenCalledWith('upload-toast-1')
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus()
+  })
+
   it('returns focus to the Upload build button when Cancel has focus and processing removes it', async () => {
     render(
       <>

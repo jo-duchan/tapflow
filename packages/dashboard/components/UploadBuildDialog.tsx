@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -84,7 +84,7 @@ function focusFirstLiveControl(root: ParentNode | null, removedAction: HTMLEleme
 
 /**
  * Return keyboard focus to the "Upload build" trigger button before removing this upload
- * toast's `Cancel` action button so unmounting the focused button does not drop focus onto
+ * toast's `Cancel` or `Retry` action so unmounting the focused button does not drop focus onto
  * `document.body` (and does not leave focus on an auto-dismissing toast). When the trigger
  * is no longer connected (e.g. the user navigated away from App Center while the upload ran),
  * fall back to a live focusable control in the current page (`main`, then `document.body`
@@ -107,11 +107,24 @@ function moveFocusOffRemovedToastAction(
   focusFirstLiveControl(document.body, active)
 }
 
-type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
+type UploadProps = { onSuccess: () => void; appId?: number | null }
 type UploadDetails = { statusLabel: string; label: string; version: string; buildNumber: string; overrideOpen: boolean }
-type ToastId = string | number
 
-export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
+export function UploadBuildDialog({ canWrite, ...props }: UploadProps & { canWrite: boolean }) {
+  // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
+  if (!canWrite) {
+    return (
+      <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
+        <Upload className="mr-2 h-4 w-4" />Upload build
+      </Button>
+    )
+  }
+
+  // Browser history can change the selected app even with a modal open. Never submit its draft to another app.
+  return <AppUploadDialog key={props.appId} {...props} />
+}
+
+function AppUploadDialog({ onSuccess, appId }: UploadProps) {
   const [open, setOpen] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [statusLabel, setStatusLabel] = useState('none')
@@ -122,22 +135,22 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [buildNumber, setBuildNumber] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const retries = useRef<Set<ToastId> | null>(null)
+  const retries = useRef(new Map<string | number, string>())
   const fileId = useId()
   const statusId = useId()
   const fileNameCharacters = Array.from(file?.name ?? '')
 
-  // Toasts outlive App Center. A late failure must not offer to retry against a different app or as a Viewer.
-  useLayoutEffect(() => {
-    if (!canWrite) return
-    const ids = new Set<ToastId>()
-    retries.current = ids
+  // The toaster outlives the dialog. Wait until the next page is mounted to hand off focus.
+  useEffect(() => {
+    const actions = retries.current
     return () => {
-      retries.current = null
-      for (const id of ids) toast.dismiss(id)
-      ids.clear()
+      for (const [id, marker] of actions) {
+        moveFocusOffRemovedToastAction(marker, null)
+        toast.dismiss(id)
+      }
+      actions.clear()
     }
-  }, [appId, canWrite])
+  }, [])
 
   function openDialog(details?: UploadDetails) {
     // Reset on entry: clearing on close would flash an empty form during the exit animation.
@@ -154,7 +167,6 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     e.preventDefault()
     if (!file) return
 
-    const ids = retries.current
     const details = { statusLabel, label, version, buildNumber, overrideOpen }
     const fileName = file.name
     const form = new FormData()
@@ -177,7 +189,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     let lastDescription = '0%'
     let lastCanCancel = true
     let abortUpload = () => {}
-    const actionMarker = `upload-build-cancel-${++nextUploadToastId}`
+    const actionMarker = `upload-build-action-${++nextUploadToastId}`
     const cancelAction = {
       label: 'Cancel',
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
@@ -258,9 +270,9 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
           })
           return
         }
-        const canRetry = ids && ids === retries.current
-        if (canRetry) ids.add(toastId)
-        const forget = () => ids?.delete(toastId)
+        const canRetry = triggerRef.current?.isConnected
+        if (canRetry) retries.current.set(toastId, actionMarker)
+        const forget = () => retries.current.delete(toastId)
         toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
           id: toastId,
           description: fileName,
@@ -286,15 +298,6 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     )
 
     setOpen(false)
-  }
-
-  // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
-  if (!canWrite) {
-    return (
-      <Button ref={triggerRef} size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
-        <Upload className="mr-2 h-4 w-4" />Upload build
-      </Button>
-    )
   }
 
   return (
