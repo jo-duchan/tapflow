@@ -88,12 +88,15 @@ describe('DeviceLean', () => {
       ['before the record is written', 'list', ['list', 'read']],
       ['before anything is disabled', 'write', ['list', 'read', 'write', 'read']],
       ['between two packages', `disable ${FIRST}`, ['list', 'read', 'write', 'read', `disable ${FIRST}`]],
-    ])('%s writes nothing more, and the next boot tries again', async (_when, after, asked) => {
+    ])('%s writes nothing more, and the next boot finishes it', async (_when, after, asked) => {
       const s = setup(true)
       s.boot.overtakenAfter = after
       await s.reconcile()
       expect(s.asked).toEqual(asked)
       expect(warned()).toContain('not reconciled this boot, will try again at the next: the boot was superseded')
+      Object.assign(s.boot, { stale: false, overtakenAfter: undefined })
+      await s.reconcile()
+      expect([...s.world.disabled].sort()).toEqual([...LEAN_PACKAGES].sort())
     })
 
     it('before the record is dropped keeps it', async () => {
