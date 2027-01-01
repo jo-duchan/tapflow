@@ -1,4 +1,7 @@
-import { execFile, spawn, spawnSync } from 'child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'child_process'
+import { closeSync, openSync, readFileSync, unlinkSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { promisify } from 'util'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
 import { getAdbPath, getEmulatorPath } from './sdk.js'
@@ -24,6 +27,24 @@ export interface EmulatorLaunchOpts {
 export type EmulatorProbe = { state: 'running'; pid: number } | { state: 'gone' } | { state: 'unknown' }
 
 /**
+ * Build the `pgrep -f` extended regex matching the qemu process for `avdName`.
+ *
+ * The pattern matches the **whole** `-avd` argument. Without the boundaries, `Pixel` matches a
+ * running `-avd Pixel_8` (verified with `pgrep -f`), which for the audio tap meant muting the
+ * wrong emulator and in `stopEmulatorProcess` would mean sending SIGTERM to it. POSIX character
+ * classes rather than `\b`, because `pgrep -f` matches with an extended regex and word boundaries
+ * are not portable there. Metacharacters in the name are escaped so an AVD like "Pixel.7" cannot
+ * alter the pattern.
+ *
+ * `emulator @Name` reaches qemu as `@Name`, with no `-avd` (measured 2026-12-11): without that form
+ * a running emulator started so read as gone, and a Full reset would wipe under it.
+ */
+function emulatorProcessPattern(avdName: string): string {
+  const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`
+}
+
+/**
  * Ask whether a qemu process is holding this AVD, keeping "no" and "cannot tell" apart.
  *
  * The qemu process embeds `-avd <name>` in its command line. `pgrep` reports "no match" by exiting
@@ -34,22 +55,13 @@ export function probeEmulator(avdName: string): EmulatorProbe {
   // `spawnSync` rather than `execFileSync`, which is the same call plus a throw: the two outcomes
   // this has to separate arrive as `status` and `error`, and turning both into one exception only
   // to reconstruct the difference from its properties loses information on the way.
-  //
-  // The pattern matches the **whole** `-avd` argument. Without the boundaries, `Pixel` matches a
-  // running `-avd Pixel_8` (verified with `pgrep -f`), which for the audio tap meant muting the
-  // wrong emulator and here would mean sending SIGTERM to it. POSIX character classes rather than
-  // `\b`, because `pgrep -f` matches with an extended regex and word boundaries are not portable
-  // there. Metacharacters in the name are escaped so an AVD like "Pixel.7" cannot alter the pattern.
   // A NUL cannot travel in an argv, so `spawnSync` **throws** on it instead of reporting through `error`,
   // and every caller reads the result rather than catching. The name comes from a device id a browser
   // sent (`device:shutdown` validates it only as a string), and a throw there answered nothing at all.
   if (avdName.includes('\0')) return { state: 'unknown' }
-  const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const r = spawnSync(
     'pgrep',
-    // `emulator @Name` reaches qemu as `@Name`, with no `-avd` (measured 2026-12-11): without that form a running
-    // emulator started so read as gone, and a Full reset would wipe under it.
-    ['-f', `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`],
+    ['-f', emulatorProcessPattern(avdName)],
     { encoding: 'utf8' },
   )
 
@@ -119,46 +131,160 @@ export function buildEmulatorArgs(avdName: string, grpcPort?: number, opts?: Emu
   return args
 }
 
+interface LaunchState {
+  logPath: string
+  exit: { code: number | null } | null
+  error: Error | null
+  wake?: () => void
+}
+
 export class EmulatorLauncher {
+  /** Per-AVD launch state, kept so an early exit reports its own log output without crossing devices. */
+  private launches = new Map<string, LaunchState>()
+  private launchSeq = 0
+
   /** `grpcPort`, when set, opens the emulator's unprotected localhost gRPC endpoint
    *  (`-grpc <port>`) for host-side screen capture + input — the same trust boundary as
    *  scrcpy's localhost ADB. Verified to work under `-no-window` headless. */
   launch(avdName: string, grpcPort?: number, opts?: EmulatorLaunchOpts): void {
     const args = buildEmulatorArgs(avdName, grpcPort, opts)
-    const proc = spawn(getEmulatorPath(), args, {
-      detached: true,
-      stdio: 'ignore',
+    const safeName = avdName.replace(/[^a-zA-Z0-9._-]/g, '_')
+    const logPath = join(tmpdir(), `tapflow-emulator-${safeName}-${process.pid}-${++this.launchSeq}.log`)
+    const logFd = openSync(logPath, 'w')
+    let proc: ChildProcess
+    try {
+      proc = spawn(getEmulatorPath(), args, {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+      })
+    } catch (err) {
+      try { unlinkSync(logPath) } catch { /* ignore */ }
+      throw err
+    } finally {
+      closeSync(logFd)
+    }
+
+    const state: LaunchState = { logPath, exit: null, error: null }
+    this.launches.set(avdName, state)
+    proc.on('error', (err) => {
+      state.error = err
+      state.wake?.()
+      logger.error(`emulator launch failed: ${err.message}`)
     })
-    proc.on('error', (err) => logger.error(`emulator launch failed: ${err.message}`))
+    proc.on('exit', (code) => {
+      state.exit = { code }
+      state.wake?.()
+    })
     proc.unref()
+  }
+
+  private async lookupSerial(adb: string, avdName: string): Promise<string | null> {
+    const { stdout } = await execFileAsync(adb, ['devices'])
+    const serials = stdout
+      .split('\n')
+      .slice(1)
+      .map((l) => l.split('\t'))
+      .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
+      .map(([s]) => s.trim())
+
+    for (const serial of serials) {
+      const { stdout: name } = await execFileAsync(adb, [
+        '-s', serial, 'emu', 'avd', 'name',
+      ])
+      if (name.split('\n')[0].trim() === avdName) return serial
+    }
+    return null
+  }
+
+  private async isEmulatorRunning(avdName: string): Promise<boolean> {
+    if (avdName.includes('\0')) return false
+    try {
+      const { stdout } = await execFileAsync(
+        'pgrep',
+        ['-f', emulatorProcessPattern(avdName)],
+        { timeout: 2_000 },
+      )
+      const pid = parseInt(stdout.trim().split('\n')[0] ?? '', 10)
+      return Number.isInteger(pid) && pid > 0
+    } catch {
+      // Exit 1 (no match), timeout, or pgrep unavailable.
+      return false
+    }
+  }
+
+  private readLastLogLines(logPath: string): string[] {
+    try {
+      return readFileSync(logPath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-5)
+    } catch {
+      return []
+    }
   }
 
   async findSerial(avdName: string, timeoutMs = 30_000): Promise<string> {
     const adb = getAdbPath()
     const deadline = Date.now() + timeoutMs
+    const launch = this.launches.get(avdName)
 
-    while (Date.now() < deadline) {
-      try {
-        const { stdout } = await execFileAsync(adb, ['devices'])
-        const serials = stdout
-          .split('\n')
-          .slice(1)
-          .map((l) => l.split('\t'))
-          .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
-          .map(([s]) => s.trim())
+    try {
+      while (Date.now() < deadline) {
+        try {
+          const serial = await this.lookupSerial(adb, avdName)
+          if (serial) return serial
+        } catch { /* not ready yet */ }
 
-        for (const serial of serials) {
-          const { stdout: name } = await execFileAsync(adb, [
-            '-s', serial, 'emu', 'avd', 'name',
-          ])
-          if (name.split('\n')[0].trim() === avdName) return serial
+        if (launch?.error) break
+        // A second launch losing the AVD lock exits while the surviving emulator may still
+        // be offline in adb; keep polling within the deadline as long as a qemu process holds it.
+        if (launch?.exit && !(await this.isEmulatorRunning(avdName))) break
+
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (launch?.wake === wake) launch.wake = undefined
+            resolve()
+          }, 2_000)
+          const wake = () => {
+            clearTimeout(timer)
+            if (launch) launch.wake = undefined
+            resolve()
+          }
+          if (launch) launch.wake = wake
+        })
+      }
+
+      if (launch?.exit || launch?.error) {
+        // A second launch on an AVD that is still starting loses the lock and exits;
+        // check adb devices before treating that exit as a failure.
+        try {
+          const serial = await this.lookupSerial(adb, avdName)
+          if (serial) return serial
+        } catch { /* ignore lookup failure when reporting launch error */ }
+
+        if (launch.exit) {
+          const recent = this.readLastLogLines(launch.logPath)
+          const detail = recent.length > 0 ? `: ${recent.join(' | ')}` : ''
+          throw new PlatformError(
+            `Emulator for AVD "${avdName}" exited (${launch.exit.code ?? 'no code'})${detail}`,
+          )
         }
-      } catch { /* not ready yet */ }
 
-      await new Promise((r) => setTimeout(r, 2_000))
+        throw new PlatformError(
+          `Emulator for AVD "${avdName}" failed to launch: ${launch.error!.message}`,
+        )
+      }
+
+      throw new PlatformError(`Could not find emulator serial for AVD "${avdName}" within ${timeoutMs / 1000}s`)
+    } finally {
+      if (launch && this.launches.get(avdName) === launch) {
+        this.launches.delete(avdName)
+      }
+      if (launch) {
+        try { unlinkSync(launch.logPath) } catch { /* ignore */ }
+      }
     }
-
-    throw new PlatformError(`Could not find emulator serial for AVD "${avdName}" within ${timeoutMs / 1000}s`)
   }
 
   /** How long a `sys.boot_completed` poll may run. Named rather than inline **so a check can read it**:
@@ -179,9 +305,11 @@ export class EmulatorLauncher {
    *
    * **Throws on timeout, and that is the whole point.** Proceeding to launch looks like the
    * forgiving choice and is the dangerous one: the second emulator loses the lock and exits, and
-   * nothing here notices — `launch` spawns `detached` with `stdio: 'ignore'` and reads no exit
-   * code, while `findSerial` scans `adb devices` for **any** emulator answering to this AVD name,
-   * so it returns the survivor. `waitForBoot` then passes instantly against a device that is
+   * `findSerial` still checks `adb devices` for **any** emulator answering to this AVD name before
+   * reporting that exit, so it returns the survivor. `launch` now spawns `detached` with stdout
+   * and stderr redirected to a log file and records the exit code so a standalone launch failure
+   * is reported promptly, but that does not protect Full reset when the old emulator is still alive.
+   * `waitForBoot` then passes instantly against a device that is
    * already up, and the session reports Full reset complete on a device that was never wiped.
    * A failed boot the tester can see beats a silent lie about erasing their data.
    *
