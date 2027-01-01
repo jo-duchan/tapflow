@@ -51,6 +51,7 @@ import { ActionClock } from './ActionClock.js'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
 import { toJpeg } from './screenshotJpeg.js'
+import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -515,6 +516,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly offeredDevices: OfferedDevices
   private readonly networkRequests: NetworkRequests
   private readonly clipboard: DeviceClipboard
+  private readonly typer: TextTyper
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -550,6 +552,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
     this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
+    this.typer = new TextTyper({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.clipboard = new DeviceClipboard({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.networkRequests = new NetworkRequests({
       adb: this.adb, session: (sessionId) => this.deviceStates.get(sessionId), send: (m) => this.sendMsg(m),
@@ -3059,27 +3062,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'input:type': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        const { text } = (msg.payload ?? {}) as { text?: string }
-        if (!serial) {
-          this.sendMsg({ type: 'input:type-error', sessionId, requestId, message: 'No booted device' })
-          break
-        }
-        // Empty text is a successful no-op, not a failure: the caller asked for nothing and nothing
-        // was needed, so there is no claim to be false about. iOS answers the same way, and both the
-        // flow schema and the MCP `type_text` tool accept `""`. (The lie this change removes is
-        // "dispatched nothing while claiming otherwise" — not "dispatched nothing".)
-        // Ack on completion so a following input step (e.g. pressKey Enter) is
-        // only sent after the text has actually landed.
-        Promise.resolve(text ? this.typeText(serial, text) : undefined)
-          .then(() => this.sendMsg({ type: 'input:type-done', sessionId, requestId }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            logger.error('input:type failed:', e)
-            this.sendMsg({ type: 'input:type-error', sessionId, requestId, message })
-          })
+        this.typer.type(this.deviceStates.get(msg.sessionId)?.deviceId, { sessionId: msg.sessionId, requestId, payload: msg.payload })
         break
       }
       case 'input:key': {
@@ -3390,34 +3373,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       logger.error('input keycombination failed:', e)
       return null
     }
-  }
-
-  /**
-   * `input:type`: the text set at the focused field's caret (#1135), so it lands as written whatever the keyboard's
-   * language — `input text` went through Gboard, which composed `dkssud` into `안녕` on a Korean keyboard. A field that
-   * changed the text as it took it (a mask, maxLength) passed: a person's typing would have met it too. One that kept
-   * what it had refused it. Only where the jar cannot set anything — no field it can see has focus (an input that
-   * exposes no accessibility node), or the jar cannot run — ASCII still goes through `input text`, which the keyboard
-   * composes in its language. Never for a password the jar declined to append to: `input text` would put it in argv.
-   * Never names the text: it can be a secret.
-   */
-  private async typeText(serial: string, text: string): Promise<void> {
-    const result = await this.adb.setFocusedText(serial, text)
-    if (result === 'ok') return
-    if (result === 'transformed') {
-      logger.info('input:type: the field changed the text as it took it (a mask, a filter or a length limit)')
-      return
-    }
-    if (result === 'refused' || result === 'rejected') throw new PlatformError('The focused text field did not take the text')
-    if (result === 'cannot-append-secure') throw new PlatformError('Text cannot be added to a password field that already holds some: clear it, or replace what it holds')
-    if (result === 'failed') throw new PlatformError('The focused text field could not be read or set')
-    if (/^[\x20-\x7e]*$/.test(text)) {
-      logger.info(`input:type: typed with adb input text (${result})`)
-      return this.adb.inputText(serial, text)
-    }
-    throw new PlatformError(result === 'no-focus'
-      ? 'No text field has focus, and text other than ASCII cannot be typed without one'
-      : 'Text other than ASCII could not be set on this device')
   }
 
   /** A dump as elements, normalised by the screen when a dialog's window is its root (`dumpRootFloats`): the screen's
