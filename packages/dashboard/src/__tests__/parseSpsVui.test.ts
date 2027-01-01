@@ -42,7 +42,7 @@ function baselinePreamble(w: BitWriter) {
   w.bit(0)         // frame_cropping_flag
 }
 
-// GHSA-8rf7-7hjv-5fqf's shape: pic_order_cnt_type 1 with a cycle count of 10^8 and no data after it.
+// The reported shape: pic_order_cnt_type 1 with a cycle count of 10^8 and no data after it.
 // Reading past the end as zeros ran the loop to completion, about 12 s per parse.
 function endlessCycleSps(): Uint8Array {
   const w = new BitWriter()
@@ -185,5 +185,11 @@ describe('rewriteSpsLowLatency', () => {
   it('returns null for an SPS larger than any real one', () => {
     // The same SPS is rewritten when it isn't padded (first test in this block).
     expect(rewriteSpsLowLatency(padded(vuiNoRestrictionSps(1), 5000))).toBeNull()
+  })
+
+  it('still rewrites an SPS whose trailing zero byte a NAL split dropped', () => {
+    const sps = vuiNoRestrictionSps(1)
+    expect(sps[sps.length - 1]).toBe(0) // the fixture carries no rbsp_stop_one_bit
+    expect(rewriteSpsLowLatency(sps.subarray(0, -1))).not.toBeNull()
   })
 })

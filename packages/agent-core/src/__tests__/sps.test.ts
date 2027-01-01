@@ -46,7 +46,7 @@ function vuiNoRestrictionSps(numRef: number): Uint8Array {
   return w.toNal()
 }
 
-// GHSA-8rf7-7hjv-5fqf's shape: pic_order_cnt_type 1 with a cycle count of 10^8 and no data after it.
+// The reported shape: pic_order_cnt_type 1 with a cycle count of 10^8 and no data after it.
 // Reading past the end as zeros ran the loop to completion, about 12 s per parse.
 function endlessCycleSps(): Uint8Array {
   const w = new BitWriter()
