@@ -59,6 +59,7 @@ vi.mock('../emulator/discovery', async (original) => ({ ...await original<typeof
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { TestScreen } from './screenOf'
+import { HostMute } from '../HostMute'
 import { serve } from './servedBy'
 
 const HANDLES = ['touchHelper', 'scrcpySession', 'emulatorVideo', 'grpcClient'] as const
@@ -83,17 +84,19 @@ function setup(serial: string | undefined = SERIAL) {
   const internals = agent as unknown as Internals
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   const stubs = {
-    rotation: { beforeFirstFrame: vi.fn(async () => {}), standUp: vi.fn(async () => {}) }, postures: { unfoldForBoot: vi.fn(async () => {}) }, audioEnabled: () => false,
+    rotation: { beforeFirstFrame: vi.fn(async () => {}), standUp: vi.fn(async () => {}) }, postures: { unfoldForBoot: vi.fn(async () => {}) },
   }
   Object.assign(internals, stubs)
   const screen = { reconcileScreen: vi.fn(async () => false), reconcileSerial: vi.fn(async () => false), watch: vi.fn(), sendChrome: vi.fn() }
   internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!
   Object.assign(state.screen, screen)
+  const audio = { start: vi.fn(), cancel: vi.fn(), unmuteHost: vi.fn() }
+  Object.assign(state.audio as object, audio)
   const streamWs = { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn(), bufferedAmount: 0 }
   const owner = { owns: true }
   const start = (restart = false) => internals.startVideoStream!(state, streamWs, () => owner.owns, { restart }) as Promise<void>
-  return { agent, internals, state, stubs, screen, streamWs, owner, start, device, sent }
+  return { agent, internals, state, stubs, screen, audio, streamWs, owner, start, device, sent }
 }
 type Setup = ReturnType<typeof setup>
 
@@ -138,9 +141,12 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     expect(log).toEqual(['helper1.start', 'grpc1.size', 'video1.start'])
     expect(s.state.backend).toMatchObject({ touchHelper: made('helper1'), emulatorVideo: made('video1'), grpcClient: made('grpc1') })
     expect(s.state.screen.touchRange).toEqual({ width: 1080, height: 2400 })
+    expect(s.audio.start).not.toHaveBeenCalled()
     video.open()
     await started
     expect(serving(s)).toEqual(['touchHelper', 'emulatorVideo', 'grpcClient'])
+    // The sound shares the video's client and socket.
+    expect(s.audio.start.mock.calls).toEqual([[made('grpc1'), s.streamWs]])
   })
 
   it('a gRPC stream serves nothing but the helper until the touch grid is known', async () => {
@@ -215,6 +221,18 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     s.internals.cleanupDeviceState!(s.state)
     expect(log).toEqual([`old.scrcpy.stop ${SERIAL}`, 'old.video.stop', 'old.grpc.close', 'old.helper.stop'])
     expect(serving(s)).toEqual([])
+    expect([s.audio.cancel, s.audio.unmuteHost].map((f) => f.mock.calls.length)).toEqual([1, 1])
+  })
+
+  // A session that replaces another's must wait for that one's stop of the same emulator's helper (`HostMute`).
+  it("the sessions of an agent, a later connection's too, silence the Mac through one HostMute", () => {
+    const s = setup()
+    const muteOf = (sessionId: string) => (s.internals.deviceStates.get(sessionId)!.audio as { hostMute: unknown }).hostMute
+    const first = muteOf('s1')
+    s.internals.deviceStates.clear()
+    s.internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's2' }, { deviceId: 'avd:Other', sessionId: 's3' }])
+    expect(first).toBeInstanceOf(HostMute)
+    expect([muteOf('s2'), muteOf('s3')].map((m) => m === first)).toEqual([true, true])
   })
 
   it('a gRPC stream that fails leaves scrcpy none of its coordinates', async () => {
@@ -247,6 +265,8 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     Object.assign(s.state, { streamWs: s.streamWs, restarting: true })
     const restarted = s.internals.restartVideoStream!(s.state)
     expect(log).toEqual([`old.scrcpy.stop ${SERIAL}`, 'old.video.stop', 'old.grpc.close', 'old.helper.stop'])
+    // The sound ends with it, and the Mac stays silent for the stream that follows.
+    expect([s.audio.cancel, s.audio.unmuteHost].map((f) => f.mock.calls.length)).toEqual([1, 0])
     await vi.advanceTimersByTimeAsync(1000)
     expect(serving(s)).toEqual([])
     await vi.advanceTimersByTimeAsync(1000)

@@ -26,7 +26,7 @@ Capture is platform-specific; everything downstream is shared and lives on `main
 
 ## Android — emulator gRPC `streamAudio`
 
-The Android emulator is a **single process** that emulates the whole device, including audio. It exposes a gRPC `streamAudio` endpoint that hands us the emulator's mixed system audio (S16/44100/Stereo). Per-emulator, system-level (any app — Chrome/YouTube included), already isolated by the emulator-process boundary. `AndroidAgent.pumpAudio` wraps it in `CODEC_AUDIO`. Straightforward — the emulator does the hard part.
+The Android emulator is a **single process** that emulates the whole device, including audio. It exposes a gRPC `streamAudio` endpoint that hands us the emulator's mixed system audio (S16/44100/Stereo). Per-emulator, system-level (any app — Chrome/YouTube included), already isolated by the emulator-process boundary. `android-agent/src/SessionAudio.ts` wraps it in `CODEC_AUDIO`. Straightforward — the emulator does the hard part.
 
 ## iOS — macOS Core Audio process taps (`AudioHardwareCreateProcessTap`, macOS 14.2+)
 

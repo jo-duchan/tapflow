@@ -32,11 +32,8 @@ import {
   writeEnvelopeHeader,
   rewriteLowLatencySpsInFrame,
   CODEC_H264,
-  CODEC_AUDIO,
-  sendAudioYieldingToVideo,
   DeviceListWatcher,
 } from '@tapflowio/agent-core/utils'
-import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
@@ -45,6 +42,7 @@ import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
+import { audioEnabled, SessionAudio } from './SessionAudio.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type StreamHandles } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
 import { DevicePostures } from './DevicePostures.js'
@@ -58,18 +56,18 @@ import { APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
 import type { AppLogWatchDeps } from './AppLogWatch.js'
 import { getAdbPath } from './sdk.js'
-import { EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
-import { ensureHelperApp, launchMuteOnlyTap, isAudioSupported } from '@tapflowio/audiotap-helper'
+import { EmulatorLauncher, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
 import { AndroidTouchHelper } from './AndroidTouchHelper.js'
 import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
-import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
+import { EmulatorGrpcClient } from './emulator/EmulatorGrpcClient.js'
 import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
+import { HostMute } from './HostMute.js'
 import { GboardLanguage } from './GboardLanguage.js'
 import { KeyPresses } from './KeyPresses.js'
 import { NetworkRequests, type ObservedNetwork } from './NetworkRequests.js'
@@ -183,8 +181,8 @@ interface DeviceState {
   /** Its device's network, as last observed. */
   network: ObservedNetwork
   streamWs: WebSocket | null
-  emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
-  audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
+  /** Its device's sound, sent to the viewer and silenced on the Mac. */
+  audio: SessionAudio
   grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
   secureContext: boolean // viewer context → downscale tier (native / 1280 / 1000)
   external: boolean
@@ -285,9 +283,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   // Holds a macOS power assertion while connected so the host doesn't idle-throttle the
   // emulator (its software H.264 encoder starves badly when the Mac idles). No-op off macOS.
   private readonly sleepBlocker: SleepBlocker
-  /** Host-mute helpers being stopped, by qemu pid. A re-boot of the same emulator keeps its qemu pid, and
-   *  `pkill` matches by it, so a new mute must wait for the old stop or the stop would kill it. */
-  private readonly pendingMuteStops = new Map<number, Promise<void>>()
   /** What the next "relay disconnected" line reports: when the relay last pinged, and the socket's last error. */
   private lastPingAt: number | null = null
   private lastSocketError: string | undefined
@@ -313,6 +308,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly handshakeTimeoutMs: number
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
+  private readonly hostMute = new HostMute()
   private readonly builds: BuildInstaller
   private readonly installer: AppInstaller
   private readonly appLauncher: AppLauncher
@@ -573,8 +569,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         input: new SessionInput({ sessionId, deviceId, boots, backend, screen }, this.inputDeps),
         network: {},
         streamWs: null,
-        emulatorAudio: null,
-        audioMuteQemuPid: null,
+        audio: new SessionAudio({ deviceId, boots }, this.hostMute),
         grpcPort: null,
         secureContext: false,
         external: false,
@@ -685,9 +680,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const serial = this.adb.getSerial(state.deviceId)
     state.backend.stopScrcpy(serial)
     state.backend.stopVideo()
-    state.emulatorAudio?.cancel()
-    state.emulatorAudio = null
-    this.stopHostMute(state)
+    state.audio.cancel()
+    state.audio.unmuteHost()
     state.screen.forgetGrpc()
     state.backend.closeGrpc()
     state.backend.stopHelper()
@@ -756,14 +750,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
     }
     throw new PlatformError('No free gRPC port available for the emulator')
-  }
-
-  // Audio output is ON by default; opt out with TAPFLOW_AUDIO=off. Gates both emulator launch
-  // (`-no-audio` removal) and the gRPC streamAudio pump — both must read the same flag so the audio
-  // backend matches the stream. Unlike iOS, the emulator also plays to the host (agent Mac) — it has
-  // no host-output-only mute, so use the Mac's own volume; see contributing/simulator-audio.md (#341).
-  private audioEnabled(): boolean {
-    return process.env.TAPFLOW_AUDIO !== 'off'
   }
 
   /**
@@ -1024,68 +1010,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
     })
 
-    // Opt-in audio output, on the SAME gRPC client + stream socket as video. Best-effort: if it
-    // ends or errors it does NOT trigger a video restart — video owns the session lifecycle.
-    if (this.audioEnabled()) {
-      const audio = client.streamAudio()
-      state.emulatorAudio = audio
-      void this.pumpAudio(state, streamWs, audio)
-      void this.startHostMute(state) // #341: silence the emulator's host (agent Mac) output — iOS parity
-    }
-  }
-
-  // #341: the emulator also plays to the agent Mac's speakers (its `-audio` backend has no
-  // host-output-only mute). On macOS 14.2+ we hold a mute-only Core Audio process tap on the
-  // emulator's qemu pid so its host output is silenced while gRPC keeps capturing for the browser —
-  // matching iOS's muteBehavior=.muted. Below 14.2 / non-macOS: no-op (fall back to the Mac's volume).
-  private async startHostMute(state: DeviceState): Promise<void> {
-    if (!isAudioSupported()) return
-    if (state.audioMuteQemuPid != null) return // already muting this session (e.g. a stream restart)
-    const avdName = state.deviceId.replace(/^avd:/, '')
-    const qemuPid = findEmulatorPid(avdName)
-    if (!qemuPid) { logger.debug(`host-mute: no qemu pid for ${avdName}`); return }
-    const isStale = state.boots.staleAfterRestart()
-    await this.pendingMuteStops.get(qemuPid)
-    // A shutdown, relay loss or newer boot can come while this waits; its cleanup found nothing to stop,
-    // so muting now would leave the Mac silent for a device nobody holds.
-    if (isStale() || state.audioMuteQemuPid != null) return
-    try {
-      launchMuteOnlyTap(ensureHelperApp(), [qemuPid])
-      state.audioMuteQemuPid = qemuPid
-      logger.info(`host-mute: silencing emulator host output on the agent Mac (qemu ${qemuPid})`)
-    } catch (e) {
-      logger.warn(`host-mute: failed to launch mute tap: ${e instanceof Error ? e.message : String(e)}`)
-    }
-  }
-
-  // Stop muting on teardown so the emulator is audible again if the operator uses it directly. The
-  // mute helper also self-exits when qemu dies, so this only matters when the emulator outlives us.
-  // Async: this runs on device cleanup and on every relay loss, and a synchronous `pkill` held the event
-  // loop each time. A start for the same qemu pid waits for it (`pendingMuteStops`).
-  private stopHostMute(state: DeviceState): void {
-    const pid = state.audioMuteQemuPid
-    if (pid == null) return
-    state.audioMuteQemuPid = null
-    const stop = new Promise<void>((resolve) => {
-      execFile('pkill', ['-f', `audiotap-helper.*--mute-only ${pid}$`], () => resolve()) // non-zero: already gone
-    }).finally(() => { if (this.pendingMuteStops.get(pid) === stop) this.pendingMuteStops.delete(pid) })
-    this.pendingMuteStops.set(pid, stop)
-  }
-
-  // Forward raw-PCM audio frames to the relay on the shared stream socket. Uses the yielding sender,
-  // never the keyframe-aware video sender: audio must never inflate the socket buffer enough to make
-  // video's backpressure misfire. A dropped audio frame is a brief glitch; a stalled video isn't.
-  private async pumpAudio(state: DeviceState, streamWs: WebSocket, audio: AudioStream): Promise<void> {
-    const warnDrop = createRateLimitedDropWarn(logger, `${state.deviceId} audio`)
-    try {
-      for await (const f of audio.frames) {
-        if (streamWs.readyState !== WebSocket.OPEN) break
-        const frame = writeEnvelopeHeader(f.audio, Date.now(), { codec: CODEC_AUDIO })
-        sendAudioYieldingToVideo(streamWs, frame, warnDrop)
-      }
-    } catch {
-      // stream cancelled or ws closed — expected on teardown/restart
-    }
+    state.audio.start(client, streamWs)
   }
 
   private async restartVideoStream(state: DeviceState): Promise<void> {
@@ -1103,8 +1028,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
     state.backend.stopScrcpy(serial)
     state.backend.stopVideo()
-    state.emulatorAudio?.cancel()
-    state.emulatorAudio = null
+    // The sound's stream alone: the Mac stays silent for the stream that follows.
+    state.audio.cancel()
     state.screen.forgetGrpc()
     state.backend.closeGrpc()
     state.backend.stopHelper()
@@ -1295,7 +1220,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         }
         state.grpcPort = grpcPort ?? null
         try {
-          this.launcher.launch(avdName, grpcPort, { audio: this.audioEnabled(), wipeData: fullErase })
+          this.launcher.launch(avdName, grpcPort, { audio: audioEnabled(), wipeData: fullErase })
           const serial = await this.launcher.findSerial(avdName)
           if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
           await this.launcher.waitForBoot(serial)
