@@ -33,8 +33,8 @@ function setup() {
   const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State> } & Record<string, unknown>
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
-    openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, clearNetworkAtBoot: async () => {},
-    reportNetworkState: async () => {}, sendPostures: async () => {}, reconcileLeanForSession: async () => {}, sendChrome: () => {},
+    openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
+    sendPostures: async () => {}, reconcileLeanForSession: async () => {}, sendChrome: () => {},
   })
   const register = () => {
     internals.initDeviceStates!([{ deviceId: ID, sessionId: 's1' }])

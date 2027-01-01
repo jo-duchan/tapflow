@@ -83,6 +83,7 @@ import { LEAN_MARKER_PATH, reconcileLean, type LeanDevice } from './LeanPackages
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
+import { NetworkRequests, type ObservedNetwork } from './NetworkRequests.js'
 import { OfferedDevices } from './OfferedDevices.js'
 
 const logger = createLogger('android-agent')
@@ -340,23 +341,8 @@ interface DeviceState {
   deviceId: string
   /** What serves the session's video and input now. */
   backend: SessionBackend
-  /** The last airplane-mode value actually read off this device, and **only** the fallback for a read
-   *  that fails — never the answer. `readNetworkState` still asks the device every time, because a
-   *  remembered value cannot see one changed outside tapflow.
-   *
-   *  It exists because `NetworkNotSteerable.offline` is declared "still the device's real state", and
-   *  the re-join report (#614) is the first producer with nothing to pass: the boot path hands over
-   *  what it just read and `network:set` hands over what it measured, but a viewer coming back has no
-   *  such moment behind it.
-   *
-   *  **`undefined` until something is observed, rather than `false`.** The two are not the same claim:
-   *  `false` says "on the network" and the absent value says "not known", and a boolean spells the
-   *  second as the first. Reachable — a boot whose own read failed writes nothing here, and a tester
-   *  who then flips airplane mode in the emulator's own UI leaves a device that is offline, unreadable
-   *  and never observed. Answering `offline: false` for it is the one direction that hides the
-   *  problem this feature exists to show, so every producer answers `NetworkUnobserved` there
-   *  instead, and the re-join report stays silent (#667). */
-  lastNetworkOffline?: boolean
+  /** Its device's network, as last observed. */
+  network: ObservedNetwork
   streamWs: WebSocket | null
   emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
   audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
@@ -537,6 +523,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private _reconnectAttempt = 0
 
   private readonly offeredDevices: OfferedDevices
+  private readonly networkRequests: NetworkRequests
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -572,6 +559,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
     })
     this.lean = options.lean ?? false
+    this.networkRequests = new NetworkRequests({
+      adb: this.adb, session: (sessionId) => this.deviceStates.get(sessionId), send: (m) => this.sendMsg(m),
+    })
     this.offeredDevices = new OfferedDevices({
       filter: options.deviceFilter,
       formFactorOf: options.avdFormFactor ?? ((name) => formFactorOf(name)),
@@ -756,6 +746,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
         }, this.appLogsDeps),
         backend: new SessionBackend(),
+        network: {},
         streamWs: null,
         emulatorAudio: null,
         audioMuteQemuPid: null,
@@ -2048,22 +2039,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       steps.push({ item: 'pasteboard', run: () => bounded(queued(), ms, 'clipboard clear').catch((e: unknown) => { abandoned = true; throw e }) })
     }
     if (held && serial) {
-      steps.push({
-        item: 'network',
-        run: async () => {
-          // Read first, as a boot does: an online device is left alone and no setting is written.
-          const offline = await this.networkQueue(state.deviceId, async () => {
-            // Read again in the turn, as `switchNetwork` does.
-            const at = this.adb.getSerial(state.deviceId)
-            if (!at) throw new PlatformError('the device is not running')
-            let now = await this.adb.airplaneMode(at)
-            if (now) now = (await this.adb.setAirplaneMode(at, false)).offline
-            await this.reportNetworkState(held.sessionId, 'device-ready', now)
-            return now
-          })
-          if (offline) throw new PlatformError('the device stayed in airplane mode')
-        },
-      })
+      steps.push({ item: 'network', run: () => this.networkRequests.resetForRun(state.deviceId, held.sessionId) })
       // An emulator's body, as a run's boot stands it up (`prepareBody`); a device with no body to turn has no item.
       if (client) steps.push({ item: 'orientation', run: () => this.standUpHeld(state, serial, stop) })
     }
@@ -2243,7 +2219,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // At boot rather than at teardown, because airplane mode lives in the AVD's userdata and outlives `emu kill` — and
       // a session that ended in a crash, a closed terminal or `dev:down` never reaches a teardown path at all. Clearing
       // on the way up survives however the last one died; clearing on the way out only works when someone was there.
-      await this.clearNetworkAtBoot(state, boot.isStale)
+      await this.networkRequests.clearAtBoot(state, boot.isStale)
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       this.sendChrome(state)
       void this.sendPostures(state)
@@ -2254,12 +2230,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       this.observation.boot(avdId, observeTouches)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
       state.appLogs.resumeWatch()
-      // The first of the three unsolicited producers the protocol names. Without it a viewer opening a session has no
-      // idea whether this device is on the network. Queued behind any `network:set` already running, so a read taken
-      // before that one lands cannot be sent after its answer.
-      void this.networkQueue(avdId, async () => {
-        if (!boot.isStale()) await this.reportNetworkState(sessionId, 'device-ready')
-      }).catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
+      this.networkRequests.reportReady(avdId, sessionId, boot.isStale)
       // At boot for the same reason, and after `device:ready` because it is never the boot's job:
       // a device that cannot be reconciled is logged and tried again next boot.
       void this.reconcileLeanForSession(sessionId, boot.isStale, launched)
@@ -2272,13 +2243,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       boot.end()
     }
   }
-
-  // ── network on/off (#607) ──────────────────────────────────────────────────────────────────
-  //
-  // Airplane mode, so the **OS** goes offline rather than the app being lied to. That is what makes
-  // the app's own `ConnectivityManager` callbacks fire and the status bar follow, with nothing
-  // faked — measured on API 34: `dumpsys connectivity` reports "Active default network: none" and
-  // a ping from the guest fails. iOS has to hook three layers to reach the same place.
 
   /** The serial for a session's device, or undefined when nothing is booted. */
   /**
@@ -2296,57 +2260,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private serialFor(sessionId: string): string | undefined {
     const state = this.deviceStates.get(sessionId)
     return state ? this.adb.getSerial(state.deviceId) : undefined
-  }
-
-  /**
-   * Turn a `setAirplaneMode` result into what the viewer is told.
-   *
-   * **Both unconfirmed shapes are `{ confirmed: false, offline: boolean }` and only the value tells
-   * them apart** — the discriminator that used to live nowhere (#618). `AdbWrapper` returns the
-   * value it *read* when the read-back succeeded, and the value that was *requested* when the
-   * read-back failed, so:
-   *
-   * - `offline !== requested` — the read-back succeeded and the device had not moved. The write was
-   *   accepted and did nothing: `unsupported-device`. **Not "an image that does not support this"** —
-   *   that image throws from the write and lands in the branch below, which `AdbWrapper` now records
-   *   at the return it describes. What reaches this branch is unmeasured, so the member names the
-   *   observation and a consumer keeps offering the retry.
-   * - `offline === requested` — nothing was observed, or the device still had a network 5 s after going offline (not
-   *   seen on any image measured). `state-unconfirmed`, which a retry may fix. A later report reads only the setting,
-   *   so it does not repeat that doubt.
-   *
-   * Shared by the WS path and the capability path on purpose: they answer the same question, and the
-   * doc on `setNetworkOffline` records that they had already disagreed once.
-   */
-  private classifyWrite(result: { confirmed: boolean; offline: boolean }, requested: boolean): NetworkStatePayload {
-    if (result.confirmed) return { offline: result.offline, available: true }
-    return {
-      offline: result.offline,
-      available: false,
-      reason: result.offline === requested ? 'state-unconfirmed' : 'unsupported-device',
-    }
-  }
-
-  /**
-   * Read the device's current network state.
-   *
-   * **Reads the device, never a flag this agent kept.** A remembered value cannot see a device left
-   * offline by a previous session, one changed outside tapflow, or one that survived an agent
-   * restart — and every one of those ends with the viewer showing the opposite of what is true.
-   *
-   * `lastKnownOffline` is the fallback for a read that fails, **not** `false`: a device that is
-   * offline and can no longer be read is still offline, and reporting it as online renders the
-   * control in the position that hides the problem. **With no fallback there is no position at all**
-   * — the device has never been read — and the answer says so rather than defaulting one (#667).
-   */
-  private async readNetworkState(serial: string, lastKnownOffline: boolean | undefined): Promise<NetworkStatePayload> {
-    try {
-      return { offline: await this.adb.airplaneMode(serial), available: true }
-    } catch (e) {
-      logger.warn('airplane mode read failed:', (e as Error).message)
-      if (lastKnownOffline === undefined) return { available: false, reason: 'state-unconfirmed' }
-      return { offline: lastKnownOffline, available: false, reason: 'state-unconfirmed' }
-    }
   }
 
   private async reconcileLeanForSession(sessionId: string, isStale: () => boolean, launched: boolean): Promise<void> {
@@ -2372,142 +2285,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   /**
-   * One network change or report at a time per device, in the order they were asked for. Each is a read, a write and a
-   * wait, so two at once could land in either order: a boot's clear over a flow's `offline`, or a cancelled run's
-   * `online` under the `offline` it was undoing (#1552). iOS serialises for the same reason (`SimulatorNetwork`).
-   *
-   * A turn needs no bound of its own: `AdbWrapper` kills each of its commands at 5 s, so none holds the queue for good
-   * and none resumes after a later turn has started.
-   */
-  private readonly networkQueue = createKeyedSerialQueue()
-
-  /**
-   * Put a device back on the network if the last session left it off. What it saw goes into `lastNetworkOffline`, in the
-   * turn, rather than back to the boot: the report after the ready falls back to it, and a `network:set` that ran in
-   * between has written something newer there.
-   *
-   * **Guarded by the boot like every other await in the boot path**: this writes to the device, and a boot that has
-   * been superseded must not — the read is an adb round trip, and the newer boot may have a person on it by then.
-   *
-   * Never fails the boot. A device that cannot be cleared is reported as it is.
-   */
-  private async clearNetworkAtBoot(state: DeviceState, isStale: () => boolean): Promise<void> {
-    try {
-      await this.networkQueue(state.deviceId, async () => {
-        const serial = this.adb.getSerial(state.deviceId)
-        if (isStale() || !serial) return
-        // Conditional: an already-online device is left alone, so an ordinary boot writes no setting nobody asked about.
-        state.lastNetworkOffline = await this.adb.airplaneMode(serial)
-        if (isStale() || !state.lastNetworkOffline) return
-        const cleared = await this.adb.setAirplaneMode(serial, false)
-        if (cleared.confirmed) state.lastNetworkOffline = cleared.offline
-      })
-    } catch (e) {
-      // An image that cannot do this has nothing to clear. The report after the ready says so.
-      logger.warn('could not clear airplane mode on boot:', (e as Error).message)
-    }
-  }
-
-  /**
-   * Send the current state with no correlator — this is a report, not an answer.
-   *
-   * `lastKnownOffline` defaults to what this device was last *observed* doing rather than to `false`,
-   * because the re-join report (#614) has no freshly measured value to pass: the boot path and
-   * `network:set` both hand over something they just read, and a viewer coming back has nothing
-   * behind it. `false` there would answer "online" for a device that is offline and momentarily
-   * unreadable, which `NetworkNotSteerable.offline` forbids.
-   *
-   * Silent with no device, deliberately: nobody asked, so there is no requester to answer and
-   * `network:error` would be addressed to no one.
-   *
-   * **`trigger` decides what a device never read gets, and the two differ on purpose.** `device:ready`
-   * is a report the protocol promises, so it goes — as `NetworkUnobserved`. A re-join stays silent:
-   * the viewer reaches `unknown` through its own deadline, and on a released dashboard, which reads a
-   * missing `offline` as online, that silence is the honest path (see `NetworkUnobserved`).
-   */
-  private async reportNetworkState(sessionId: string, trigger: 'device-ready' | 're-join', lastKnownOffline?: boolean): Promise<void> {
-    const serial = this.serialFor(sessionId)
-    if (!serial) return
-    const state = this.deviceStates.get(sessionId)
-    const known = lastKnownOffline ?? state?.lastNetworkOffline
-    const payload = await this.readNetworkState(serial, known)
-    if (trigger === 're-join' && payload.offline === undefined) return
-    // Only an observed value enters the memory — a failed read has nothing to record, since what it
-    // returns *is* the memory (or a value the caller just read off the device).
-    //
-    // **No test distinguishes this from storing unconditionally, and that is stated rather than
-    // implied:** for every caller today the two are the same write. It guards a future caller that
-    // passes a `lastKnownOffline` it did not measure, which would otherwise become the remembered
-    // truth for every later read failure.
-    if (state && payload.available) state.lastNetworkOffline = payload.offline
-    this.sendMsg({ type: 'network:state', sessionId, payload })
-  }
-
-  private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
-    const state = this.deviceStates.get(sessionId)
-    const payload = state ? await this.networkQueue(state.deviceId, () => this.switchNetwork(state, offline)) : null
-    if (payload === null) {
-      this.sendMsg({
-        type: 'network:error', sessionId, requestId,
-        message: 'No booted device — boot one before changing its network.',
-      })
-      return
-    }
-    this.sendMsg({ type: 'network:state', sessionId, requestId, payload })
-  }
-
-  /**
-   * The switch itself, for the WS path and the capability: they answer the same question, and had drifted apart. Null
-   * when no device is up. The serial is read here, in the turn: an emulator can stop while the turn waits, and its
-   * serial goes to the next one started.
-   */
-  private async switchNetwork(state: DeviceState, offline: boolean): Promise<NetworkStatePayload | null> {
-    const serial = this.adb.getSerial(state.deviceId)
-    if (!serial) return null
-    // What the device says now. Only used when the **write** fails, where the device is unchanged
-    // and this is still true — every other path reports what the wrapper observed after writing.
-    //
-    // **The last confirmed value is the fallback, not `false`.** Two failures in a row — this read and
-    // then the write — used to answer `offline: false` for a device the agent had already confirmed
-    // offline, which draws an online control over a device whose app can reach nothing.
-    const before = await this.readNetworkState(serial, state.lastNetworkOffline)
-    // A read that succeeded is an observation. Someone flipping airplane mode in the emulator's own UI
-    // between the boot read and this toggle is seen here and nowhere else, so without this a later
-    // unreadable device falls back past it to the older value.
-    if (before.available) state.lastNetworkOffline = before.offline
-
-    let result: { confirmed: boolean; offline: boolean }
-    try {
-      result = await this.adb.setAirplaneMode(serial, offline)
-    } catch (e) {
-      // The write itself failed: nothing reached the device. An image whose `cmd connectivity`
-      // predates the subcommand lands here — **and so does a device mid-reboot and a dropped adb
-      // connection**, which is why this is `state-unconfirmed` rather than a verdict about the
-      // device. Nothing in the failure separates them, and calling it permanent tells a tester to
-      // give up on a device that is twenty seconds from working. `unsupported-device` is reserved for
-      // the one shape that does say so on its own — see `classifyWrite`.
-      //
-      // **An answer, not a failure.** The viewer needs to say this and stay usable; `network:error`
-      // is for a request that could not be dispatched at all, which is a different fix for the tester.
-      logger.warn('airplane mode write failed:', (e as Error).message)
-      return writeFailed(before)
-    }
-
-    // `result.offline` is what the wrapper saw where it could see anything, and the requested value
-    // where the read-back failed — never the value this agent held before the write. The write
-    // happens before the confirmation, so a state it could not confirm is still more likely to be the
-    // requested one than the old one. Reporting the old value here is how an offline device gets
-    // rendered as online, which is the failure this whole feature exists to avoid. **Which of those
-    // two an unconfirmed result is, is the whole discriminator** — see `classifyWrite`.
-    //
-    // Remembered so a later re-join whose own read fails has something to fall back to. Only a
-    // **confirmed** result counts — an unconfirmed one is already a guess, and standing one guess on
-    // another is how a stale value outlives the thing it described.
-    if (result.confirmed) state.lastNetworkOffline = result.offline
-    return this.classifyWrite(result, offline)
-  }
-
-  /**
    * **Answers rather than throwing when the device cannot do it**, which is what
    * `NetworkControlCapability` declares — the return type can express `available: false`, and a
    * device that does not support this is not a caller error.
@@ -2518,7 +2295,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // **The write #617 was filed about.** This took the first-registered session, so on an agent
     // holding several it took *someone else's* device off the network while they were testing on it.
     const { state } = this.soleLive()
-    const payload = await this.networkQueue(state.deviceId, () => this.switchNetwork(state, offline))
+    const payload = await this.networkRequests.switch(state, offline)
     if (payload === null) throw new PlatformError('No booted device — boot one before changing its network.')
     return payload
   }
@@ -2528,11 +2305,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // A device never observed whose read now fails answers `NetworkUnobserved`, where this used to
     // throw because the payload had no way to say "not known" (#667). The capability promises an
     // answer for a device that is there; an absent device still throws, from `soleLive`.
-    const state = await this.readNetworkState(live.serial, live.state.lastNetworkOffline)
-    // An observation, so it is remembered like the other paths' reads — otherwise a position this
-    // read had just seen would come back as "nobody knows" on the next failure.
-    if (state.available) live.state.lastNetworkOffline = state.offline
-    return state
+    return this.networkRequests.read(live.state, live.serial)
   }
 
   private async handleDeviceShutdown(sessionId: string, avdId: string, requestId?: string): Promise<void> {
@@ -3432,32 +3205,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'network:set': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        // `?? {}` and a re-check of a field the relay's schema already requires: this case owes a
-        // reply, and the ws dispatch swallows a synchronous throw (see `input:button`), so a cast
-        // that dereferences a missing payload answers nothing at all — the one failure the
-        // requester cannot tell from a hung device. A malformed frame gets a `network:error`
-        // because it could not be dispatched, which is the same reason the no-device case does.
-        const { offline } = (msg.payload ?? {}) as { offline?: boolean }
-        if (typeof offline !== 'boolean') {
-          this.sendMsg({
-            type: 'network:error', sessionId: msg.sessionId, requestId,
-            message: 'network:set payload must carry a boolean `offline`.',
-          })
-          break
-        }
-        void this.handleNetworkSet(msg.sessionId, offline, requestId)
+        this.networkRequests.set({ sessionId: msg.sessionId, requestId, payload: msg.payload })
         break
       }
-      // The relay asks on a viewer's re-join (#614). Uncorrelated both ways: the reply is a report,
-      // and nothing here is waiting on it — a session with no booted device answers nothing at all,
-      // because `network:error` would be addressed to a requester that does not exist.
       case 'network:request-state': {
-        // Behind a change already running, so what it read before that change cannot arrive after its answer.
-        const joined = this.deviceStates.get(msg.sessionId)
-        if (joined) {
-          void this.networkQueue(joined.deviceId, () => this.reportNetworkState(msg.sessionId, 're-join'))
-            .catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
-        }
+        this.networkRequests.report(msg.sessionId)
         break
       }
       // Clipboard bridge. Emulator-only: it rides the gRPC EmulatorController, since the
@@ -4120,14 +3872,4 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   async openUrl(url: string): Promise<void> {
     await this.adb.openUrl(this.soleLive().serial, url)
   }
-}
-
-/**
- * The answer to a write that threw: nothing reached the device, so it is where `before` found it —
- * which is now unconfirmed. `before` passes through when it is already a failed read, so a device
- * never observed keeps **no** `offline` key rather than gaining one set to `undefined`, which would
- * disagree with the same frame after serialisation under `'offline' in p`.
- */
-function writeFailed(before: NetworkStatePayload): NetworkStatePayload {
-  return before.available ? { offline: before.offline, available: false, reason: 'state-unconfirmed' } : before
 }
