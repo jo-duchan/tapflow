@@ -32,7 +32,7 @@ function setup() {
   const known: Record<string, unknown> = { getSerial: () => 'emulator-5554', then: undefined, listDevices: async () => [{ id: ID, name: 'Pixel', platform: 'android', status: 'booted' }] }
   const adb = new Proxy(known, { get: (k, name: string) => (name in k ? k[name] : (k[name] = async () => undefined)) })
   const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
-  const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State> } & Record<string, unknown>
+  const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State>; teardown: { endSession(state: unknown): void } } & Record<string, unknown>
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
     networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
@@ -103,7 +103,7 @@ describe('AndroidAgent: observing touches', () => {
       ['down', 0.25, 0.75, { x: 0.25, y: 0.75 }, undefined], ['move', 0.3, 0.7], ['up', 's1', 'r1', undefined],
       ['down', 0.5, 0.5, { x: 0.5, y: 0.5 }, undefined], ['cancel'],
     ])
-    s.internals.cleanupDeviceState!(s.state())
+    s.internals.teardown.endSession(s.state())
     expect(told().at(-1)).toBe('stop')
     s.register()
     await s.down(0.5, 0.5)
@@ -168,7 +168,7 @@ describe('AndroidAgent: observing touches', () => {
     expect(app()).toBe('com.a')
     await s.ask('app:launch', { payload: { bundleId: 'com.c' } })
     expect(app()).toBe('com.c')
-    s.internals.cleanupDeviceState!(s.state())
+    s.internals.teardown.endSession(s.state())
     s.register()
     expect(app()).toBe('com.c')
   })

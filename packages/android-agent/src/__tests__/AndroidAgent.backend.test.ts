@@ -66,7 +66,7 @@ const HANDLES = ['touchHelper', 'scrcpySession', 'emulatorVideo', 'grpcClient'] 
 type Handle = (typeof HANDLES)[number]
 type Source = { source: { stream: ReadableStream; end(): void; send(payload: Buffer): void }; onSizeChange(w: number, h: number, skin: string): void }
 type State = Record<string, unknown> & { backend: Record<Handle, unknown>; screen: TestScreen }
-type Internals = Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown }
+type Internals = Record<string, (...args: unknown[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; teardown: { endSession(state: unknown): void } }
 
 const SERIAL = 'emulator-5554'
 /** An H.264 sequence header that says 320 by 240. */
@@ -221,7 +221,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
   it("a session's end stops everything that serves", () => {
     const s = setup()
     serveAll(s)
-    s.internals.cleanupDeviceState!(s.state)
+    s.internals.teardown.endSession(s.state)
     expect(log).toEqual([`old.scrcpy.stop ${SERIAL}`, 'old.video.stop', 'old.grpc.close', 'old.helper.stop'])
     expect(serving(s)).toEqual([])
     expect([s.audio.cancel, s.audio.unmuteHost].map((f) => f.mock.calls.length)).toEqual([1, 1])
@@ -255,7 +255,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     const s = setup()
     s.device.serial = undefined
     serveAll(s)
-    s.internals.cleanupDeviceState!(s.state)
+    s.internals.teardown.endSession(s.state)
     expect(log).toEqual(['old.video.stop', 'old.grpc.close', 'old.helper.stop'])
     expect(serving(s)).toEqual([])
   })

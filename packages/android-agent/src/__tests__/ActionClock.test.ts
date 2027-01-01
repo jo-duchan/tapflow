@@ -98,12 +98,12 @@ describe('the agent and its clock', () => {
     const device = new Proxy({}, { get: (_t, name) => (name in known ? known[name as string] : call) })
     const agent = new AndroidAgent({}, device as unknown as AdbWrapper) as unknown as {
       deviceStates: Map<string, { boots: { booted: boolean }; backend: object }>; actions: ActionClock; ws: object; handleRelayMessage(m: object): void
-      initDeviceStates(sessions: object[]): void; settledProbe(): Promise<string>
+      initDeviceStates(sessions: object[]): void; teardown: { settledProbe(): Promise<string> }
     }
     agent.ws = { readyState: 1, send: () => {} }
     agent.initDeviceStates([{ sessionId: 's1', deviceId: 'avd:Pixel' }])
     // The process table is the host's: a shutdown that failed is not this test's to look up.
-    agent.settledProbe = async () => 'gone'
+    agent.teardown.settledProbe = async () => 'gone'
     // A press says how it went and never throws (`AndroidTouchHelper.pressButton`).
     const pressButton = async () => call().then(() => 'delivered', () => 'failed')
     const grpcClient = { getClipboard: call, setClipboard: call, close: () => {} }

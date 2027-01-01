@@ -212,7 +212,7 @@ interface AndroidAgentInternals {
   _scheduleReconnect(): void
   lastPingAt: number | null
   lastSocketError: string | undefined
-  cleanupDeviceState(state: TestState): void
+  teardown: { endSession(state: TestState): void }
   handleRelayMessage(msg: unknown): void
   postures: {
     carryRotation(state: TestState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void>
@@ -2629,7 +2629,7 @@ describe('AndroidAgent', () => {
         await waitForType(browser, 'device:ready')
 
         const state = getState()
-        internals(agent).cleanupDeviceState(state) // sets scrcpySession = null
+        internals(agent).teardown.endSession(state) // sets scrcpySession = null
         scrcpyStreamController?.close()
 
         await vi.waitFor(() => expect(restartSpy).not.toHaveBeenCalled(), { timeout: 200 })
@@ -4524,12 +4524,15 @@ describe('AndroidAgent', () => {
     describe('misc — device:shutdown', () => {
       it('tears down the device and acks with device:shutdown-done', async () => {
         const shutdownSpy = vi.spyOn(adb, 'shutdown')
+        const { ownedDevices } = agent as unknown as { ownedDevices: Set<string> }
+        ownedDevices.add('avd:Pixel_8_API_34')
         const done = waitForType(browser, 'device:shutdown-done')
         inject({ type: 'device:shutdown', payload: { deviceId: 'avd:Pixel_8_API_34' } })
         const msg = await done
         expect(msg['payload']).toMatchObject({ deviceId: 'avd:Pixel_8_API_34' })
         expect(shutdownSpy).toHaveBeenCalledWith('emulator-5554')
         expect(adb.getSerial('avd:Pixel_8_API_34')).toBeUndefined() // serial cleared
+        expect(ownedDevices.has('avd:Pixel_8_API_34')).toBe(false)
       })
 
       // #455. A failed `emu kill` used to be logged as "already gone?" and answered done, so a caller was
@@ -4538,7 +4541,7 @@ describe('AndroidAgent', () => {
       describe('a kill that fails is judged by whether the emulator is still there', () => {
         const owned = () => (agent as unknown as { ownedDevices: Set<string> }).ownedDevices
         beforeEach(() => {
-          ;(agent as unknown as { shutdownSettleMs: number }).shutdownSettleMs = 60
+          ;(agent as unknown as { teardown: { deps: { settleMs: number } } }).teardown.deps.settleMs = 60
           // Module-level mocks: the Full reset tests above call both, and counts would carry over.
           vi.mocked(probeEmulator).mockClear()
           vi.mocked(stopEmulatorProcess).mockClear()
@@ -6176,7 +6179,7 @@ describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
     const forgetGesture = vi.fn()
     Object.assign(state, { input: { forgetGesture } })
 
-    internals(agent).cleanupDeviceState(state)
+    internals(agent).teardown.endSession(state)
 
     cleared(state)
     // Nor the gesture: its end would be sent to whatever channel serves next.
