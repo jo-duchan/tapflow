@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The keyboard button shows the keyboard on the first press after an iOS simulator restarts.** When the simulator was shut down with the soft keyboard on screen, the first press did nothing and the keyboard came up on the second. The button also no longer looks pressed after the restart.
 - **An iOS simulator that tapflow shuts down stays off.** A UI tree read that was waiting for the UI tree runner to start, or an app install that came right after the shutdown, could start a new runner, which booted the simulator again. A read that came while a Full reset or a change of service tier was taking the simulator down could start one too.
 - **An iPhone Duo simulator keeps taking input after a fold, a turn or a button press.** The agent stopped the working input helper inside the simulator about 10 seconds after a turn or a key press and 31 seconds after a fold, and input sent before the next one was ready was lost.
+- **An Android emulator started again outside tapflow streams its own screen.** When tapflow had launched that emulator before, a new boot used the port it had then. If another emulator had taken the port, the session showed that emulator's screen and sent it the touches.
 - **An iOS build with a read-only folder in its `.app` installs.** The install failed with an `EACCES: permission denied` error about a temporary file, after the app it was replacing had been removed, and left its temporary files on the Mac.
 
 ## [0.39.1] - 2026-12-30

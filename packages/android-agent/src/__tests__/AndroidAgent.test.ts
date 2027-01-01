@@ -5088,6 +5088,93 @@ describe('AndroidAgent', () => {
       expect(getState().videoHeight).toBe(2400)
     })
 
+    // Another emulator can take the port this device's emulator had: a stream opened there shows, and touches, that one.
+    describe('the gRPC port of an emulator this boot did not launch', () => {
+      let running: string
+      let prevRunning: string | undefined
+      const AVD = 'avd:Pixel_8_API_34'
+
+      beforeEach(() => {
+        prevRunning = process.env.TAPFLOW_EMULATOR_RUNNING_DIR
+        running = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-running-'))
+        process.env.TAPFLOW_EMULATOR_RUNNING_DIR = running
+        vi.mocked(EmulatorGrpcClient).mockClear()
+      })
+      afterEach(() => {
+        if (prevRunning === undefined) delete process.env.TAPFLOW_EMULATOR_RUNNING_DIR
+        else process.env.TAPFLOW_EMULATOR_RUNNING_DIR = prevRunning
+        fs.rmSync(running, { recursive: true, force: true })
+      })
+
+      const advertise = (grpcPort: number) =>
+        fs.writeFileSync(path.join(running, 'pid_1.ini'), `port.serial=5554\ngrpc.port=${grpcPort}\n`)
+      const listed = (status: 'booted' | 'shutdown') =>
+        vi.mocked(adb.listDevices).mockResolvedValue([{ id: AVD, name: 'Pixel_8_API_34', platform: 'android', status }])
+      const streamPort = () => Number(String(vi.mocked(EmulatorGrpcClient).mock.lastCall![0]).split(':')[1])
+
+      /** A boot that launches the emulator; gives the port it was launched with. */
+      async function launched(): Promise<number> {
+        adb.clearSerial(AVD)
+        listed('shutdown')
+        await bootDevice()
+        return streamPort()
+      }
+      /** Boots again over the same session, with the emulator already running. */
+      async function bootRunning(): Promise<number> {
+        adb.setSerial(AVD, 'emulator-5554')
+        listed('booted')
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-again', sessionId: agent.sessionId, payload: { deviceId: AVD } }))
+        await ready
+        return streamPort()
+      }
+      async function shutDown(): Promise<void> {
+        const done = waitForType(browser, 'device:shutdown-done')
+        browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-off', sessionId: agent.sessionId, payload: { deviceId: AVD } }))
+        await done
+      }
+
+      it('is the one it advertises, not the one an earlier launch had', async () => {
+        const first = await launched()
+        // Quit and started again outside tapflow, which hears of neither.
+        advertise(first + 100)
+        expect(await bootRunning()).toBe(first + 100)
+      })
+
+      it('is the one it was launched with when it advertises none', async () => {
+        process.env.TAPFLOW_ANDROID_GRPC_PORT = '18600'
+        try {
+          const first = await launched()
+          expect(first).toBeGreaterThanOrEqual(18600)
+          expect(await bootRunning()).toBe(first)
+        } finally { delete process.env.TAPFLOW_ANDROID_GRPC_PORT }
+      })
+
+      it('is not remembered past a shutdown', async () => {
+        process.env.TAPFLOW_ANDROID_GRPC_PORT = '18600'
+        try {
+          await launched()
+          await shutDown()
+          expect(await bootRunning()).toBe(8554)
+        } finally { delete process.env.TAPFLOW_ANDROID_GRPC_PORT }
+      })
+
+      it('is kept when the shutdown ends after a newer boot launched the emulator', async () => {
+        await launched()
+        let killed = (): void => {}
+        vi.spyOn(adb, 'shutdown').mockReturnValue(new Promise<void>((resolve) => { killed = resolve }))
+        const off = shutDown()
+        await vi.waitFor(() => expect(adb.shutdown).toHaveBeenCalled())
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-newer', sessionId: agent.sessionId, payload: { deviceId: AVD } }))
+        await ready
+        const port = streamPort()
+        killed()
+        await off
+        expect((getState() as unknown as { grpcPort: number | null }).grpcPort).toBe(port)
+      })
+    })
+
     // Clipboard bridge — the emulator gRPC controller exposes get/setClipboard, so the
     // Android side needs no adb (`cmd clipboard` is not implemented on the AVD images).
     describe('clipboard bridge', () => {

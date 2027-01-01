@@ -375,7 +375,7 @@ interface DeviceState {
   emulatorVideo: EmulatorVideo | null
   emulatorAudio: AudioStream | null   // gRPC audio stream (on by default; null when TAPFLOW_AUDIO=off)
   audioMuteQemuPid: number | null     // qemu pid silenced by the macOS mute-only tap (#341); null if not muting
-  grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
+  grpcPort: number | null             // gRPC port this device's emulator was launched with, or advertised when a boot found it running; null if neither
   grpcClient: EmulatorGrpcClient | null
   /** The panel's baked rounded-corner radius in **device pixels** (0 = square).
    *
@@ -2571,6 +2571,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // The emulator now holds the port (or boot failed) — drop the reservation either way.
           if (grpcPort !== undefined) this.pendingGrpcPorts.delete(grpcPort)
         }
+      } else {
+        // Already running, and not always the emulator an earlier boot launched: one quit and started again outside
+        // tapflow has another port, and the old one can be another emulator's by now — its screen, and its touches.
+        const serial = this.adb.getSerial(avdId)
+        state.grpcPort = (serial ? discoverGrpcPort(serial) : null) ?? state.grpcPort
       }
 
       const refreshed = await this.adb.listDevices()
@@ -2963,6 +2968,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
     if (serial) this.adb.clearSerial(avdId)
     this.ownedDevices.delete(avdId)
+    // The next emulator launched can take the port. Unless a newer boot is under way: the port is that one's then.
+    if (seq === state.bootSeq) state.grpcPort = null
     this.sendMsg({
       type: 'device:shutdown-done',
       sessionId,

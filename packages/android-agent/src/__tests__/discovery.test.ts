@@ -64,6 +64,18 @@ describe('discoverGrpcPort', () => {
     expect(discoverGrpcPort('emulator-5556', dir)).toBe(8556)
   })
 
+  it('takes the newest file when a crashed emulator left one for the same console port', () => {
+    const dir = makeRunningDir({
+      'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n',
+      'pid_200.ini': 'port.serial=5554\ngrpc.port=8556\n',
+      'pid_300.ini': 'port.serial=5554\ngrpc.port=8558\n',
+    })
+    for (const [name, at] of [['pid_100.ini', 1_000], ['pid_200.ini', 3_000], ['pid_300.ini', 2_000]] as const) {
+      fs.utimesSync(path.join(dir, name), at, at)
+    }
+    expect(discoverGrpcPort('emulator-5554', dir)).toBe(8556)
+  })
+
   it('returns null when no running emulator matches the serial', () => {
     const dir = makeRunningDir({ 'pid_100.ini': 'port.serial=5554\ngrpc.port=8554\n' })
     expect(discoverGrpcPort('emulator-5600', dir)).toBeNull()

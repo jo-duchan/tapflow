@@ -44,7 +44,8 @@ export function consolePortFromSerial(serial: string): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** The gRPC port a running emulator advertises for the given serial, or null if not discoverable. */
+/** The gRPC port a running emulator advertises for the given serial, or null if not discoverable. The newest file that
+ *  names one: an emulator that crashed leaves its file behind, and the next one on that console port writes its own. */
 export function discoverGrpcPort(serial: string, dir: string = runningDir()): number | null {
   const consolePort = consolePortFromSerial(serial)
   if (consolePort == null) return null
@@ -54,15 +55,19 @@ export function discoverGrpcPort(serial: string, dir: string = runningDir()): nu
   } catch {
     return null // dir absent (no running emulators / non-default home)
   }
+  let newest: { grpcPort: number; writtenAt: number } | null = null
   for (const f of files) {
     try {
-      const info = parseDiscoveryIni(fs.readFileSync(path.join(dir, f), 'utf8'))
-      if (info.consolePort === consolePort && info.grpcPort != null) return info.grpcPort
+      const file = path.join(dir, f)
+      const info = parseDiscoveryIni(fs.readFileSync(file, 'utf8'))
+      if (info.consolePort !== consolePort || info.grpcPort == null) continue
+      const writtenAt = fs.statSync(file).mtimeMs
+      if (!newest || writtenAt > newest.writtenAt) newest = { grpcPort: info.grpcPort, writtenAt }
     } catch {
       /* skip unreadable/partial ini */
     }
   }
-  return null
+  return newest?.grpcPort ?? null
 }
 
 /** True if a TCP port can be bound on all interfaces (i.e. no emulator/process holds it yet). */
