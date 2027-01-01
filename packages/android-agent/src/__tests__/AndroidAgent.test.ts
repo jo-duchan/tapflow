@@ -6493,7 +6493,7 @@ describe('what the delta review found', () => {
 
     expect(setPosture).toHaveBeenCalledTimes(1)
     // And the flag is released, so the next real press is not swallowed too.
-    internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '1' } })
+    internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
     await vi.waitFor(() => expect(setPosture).toHaveBeenCalledTimes(2))
   })
 

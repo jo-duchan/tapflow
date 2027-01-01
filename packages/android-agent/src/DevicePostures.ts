@@ -162,7 +162,7 @@ export class DevicePostures {
   }
 
   /**
-   * Start every session from the same place: unfolded and upright.
+   * Start every session from the same place: unfolded. Standing it up is `DeviceRotation`'s.
    *
    * **A device remembers.** The posture and the rotation lock survive the session that set them, so
    * a viewer opening a device inherits whatever the last one left — and two people describing "the
@@ -170,7 +170,7 @@ export class DevicePostures {
    * orientation arithmetic impossible to pin down, because no reading could be attributed to a
    * state either party could name.
    *
-   * Best effort: a device with no postures just gets the rotation, and a failure to reach either is
+   * Best effort: a device with no postures is left as it is, and a failure to unfold one is
    * logged rather than failing the boot. The session is usable in the state it is in.
    */
   async unfoldForBoot(deviceId: string, serial: string, owns: () => boolean): Promise<void> {
@@ -178,8 +178,8 @@ export class DevicePostures {
     // not a boot — the tester is mid-test — but a shared flag also read as a restart for a *new* boot
     // arriving while an old restart waited, which then inherited the last session's posture.
     //
-    // `owns` between steps: these are writes to the device, and a boot that was overtaken must not fold
-    // or rotate the device the newer one is setting up.
+    // `owns` between steps: these are writes to the device, and a boot that was overtaken must not unfold
+    // the device the newer one is setting up.
     const postures = await this.listPostures(deviceId)
     if (!owns()) return
     const open = bootPostureId(postures)
