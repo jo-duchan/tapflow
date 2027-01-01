@@ -31,7 +31,7 @@ export const LEAN_PACKAGES = [
 
 export const LEAN_MARKER_PATH = '/data/local/tmp/tapflow-lean.json'
 
-/** What reconciling needs from a booted emulator. `AndroidAgent` adapts `AdbWrapper` to it. */
+/** What reconciling needs from a booted emulator. `DeviceLean` adapts `AdbWrapper` to it. */
 export interface LeanDevice {
   /** Package names by state. Not trusted unless it names `android` — see `readPackages`. */
   packages(): Promise<{ enabled: Set<string>; disabled: Set<string> }>

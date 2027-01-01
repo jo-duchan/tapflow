@@ -34,7 +34,7 @@ function setup() {
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
     openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
-    sendPostures: async () => {}, reconcileLeanForSession: async () => {}, sendChrome: () => {},
+    sendPostures: async () => {}, deviceLean: { reconcile: async () => {} }, sendChrome: () => {},
   })
   const register = () => {
     internals.initDeviceStates!([{ deviceId: ID, sessionId: 's1' }])
