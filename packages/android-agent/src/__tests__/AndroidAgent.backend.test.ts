@@ -320,7 +320,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     const s = setup(), port = vi.fn(async () => { throw new Error('far enough') }), launch = vi.fn(() => { throw new Error('far enough') })
     Object.assign(s.internals, { pickFreeGrpcPort: port, launcher: { waitForExit: async () => {}, launch } })
     ;(s.internals.adb as unknown as Record<string, unknown>).listDevices = async () => [{ id: 'avd:Pixel', name: 'Pixel', platform: 'android', status: 'shutdown' }]
-    await s.internals.handleDeviceBoot!('s1', 'avd:Pixel', true, undefined, 'b1')
+    await s.internals.handleDeviceBoot!('s1', 'avd:Pixel', false, undefined, 'b1')
     expect(port).toHaveBeenCalledTimes(times)
     expect(launch).toHaveBeenCalledTimes(1 - times)
   })
