@@ -198,7 +198,7 @@ moves, and no channel says why. `touchMove` was made `async` for the same reason
 have been broken by the one path this change added.
 
 **None of this touches the wire path.** Anything carrying a session resolves through
-`serialFor(sessionId)` and always has — the browser names its session on every message.
+`deviceStates.get(sessionId)` and always has — the browser names its session on every message.
 
 `scripts/__tests__/agentEntryPointsRefuse.test.mjs` holds it for the twelfth member, and names the one
 exemption rather than pattern-matching it, so the next exemption has to be a decision.
