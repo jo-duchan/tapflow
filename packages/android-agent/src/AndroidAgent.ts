@@ -7,7 +7,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
+  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -76,7 +76,8 @@ import { DeviceLean } from './DeviceLean.js'
 import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
-import { KeyPresses, LANGUAGE_SWITCH_KEYS } from './KeyPresses.js'
+import { GboardLanguage } from './GboardLanguage.js'
+import { KeyPresses } from './KeyPresses.js'
 import { NetworkRequests, type ObservedNetwork } from './NetworkRequests.js'
 import { OfferedDevices } from './OfferedDevices.js'
 
@@ -178,12 +179,6 @@ const KEYGUARD_DISMISS_MS = 1_000
 // is tens of ms. The stop is for an emulator that took the command and did not turn.
 const BODY_TURN_POLL_MS = 50
 const BODY_TURN_SETTLE_MS = 2_000
-
-// A keyboard set up with more languages than this is not turned all the way round; the read comes back to where it
-// started well before then on the two- and three-language keyboards QA devices carry.
-const KEYBOARD_LANGUAGES_MAX = 8
-// Gboard redraws its title after a switch within a frame or two; the read that follows takes ~1 s anyway.
-const KEYBOARD_SWITCH_SETTLE_MS = 300
 
 const SKIN_DEGREES: Record<SkinRotation, 0 | 90 | 180 | 270> = {
   PORTRAIT: 0,
@@ -476,6 +471,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly clipboard: DeviceClipboard
   private readonly typer: TextTyper
   private readonly keys: KeyPresses
+  private readonly gboard: GboardLanguage
   private readonly reconnectDelays: number[]
   private readonly token?: string
   private readonly handshakeTimeoutMs: number
@@ -512,6 +508,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
     this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
     this.keys = new KeyPresses(this.adb)
+    this.gboard = new GboardLanguage({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.typer = new TextTyper({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.clipboard = new DeviceClipboard({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.networkRequests = new NetworkRequests({
@@ -3193,19 +3190,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'device:keyboard-set': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        const { sessionId } = msg
-        const respond = (body: DeviceKeyboardSetReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial) {
-          respond({ type: 'device:keyboard-set-error', reason: 'failed', message: 'No booted device' })
-          break
-        }
-        this.setKeyboardLanguage(serial, (msg.payload as { keyboard?: unknown } | undefined)?.keyboard as string | undefined)
-          .then(respond)
-          .catch((e: unknown) => respond({
-            type: 'device:keyboard-set-error', reason: 'failed', message: e instanceof Error ? e.message : String(e),
-          }))
+        this.gboard.set(this.deviceStates.get(msg.sessionId)?.deviceId, { sessionId: msg.sessionId, requestId, payload: msg.payload })
         break
       }
       case 'ui:tree:request': {
@@ -3253,39 +3238,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const skinDegrees = skin === null ? null : SKIN_DEGREES[skin] ?? null
     if (skinDegrees === null) return 0
     return ((((skinDegrees - (state.rotation ?? 0)) % 360) + 360) % 360) as 0 | 90 | 180 | 270
-  }
-
-  /**
-   * Put Gboard in the language `target` names (its window title, as a recording read it) for a replay (#1135). Gboard's
-   * language is its own setting, out of reach of `settings` and `ime` (measured), so it is read off the keyboard's
-   * window and turned with Shift+Space until it matches — which needs the keyboard up. With no `target` there is
-   * nothing to aim for: which language Gboard lists first cannot be read.
-   */
-  private async setKeyboardLanguage(serial: string, target: string | undefined): Promise<DeviceKeyboardSetReplyBody> {
-    if (target === undefined) {
-      return { type: 'device:keyboard-set-error', reason: 'unsupported', message: 'Android sets the keyboard language only to a named one' }
-    }
-    const ime = await this.adb.imeWindow(serial)
-    if (!ime?.shown) {
-      return { type: 'device:keyboard-set-error', reason: 'keyboard-hidden', message: 'The keyboard is not up, so its language cannot be read' }
-    }
-    const languageNow = async () => (await this.adb.readFocused(serial).catch(() => null))?.language
-    const start = await languageNow()
-    let now = start
-    for (let turn = 0; now !== undefined && turn < KEYBOARD_LANGUAGES_MAX; turn++) {
-      if (now === target) return { type: 'device:keyboard-set-done' }
-      const pressed = await this.adb.sendKeyCombination(serial, [...LANGUAGE_SWITCH_KEYS])
-      if (!pressed) return { type: 'device:keyboard-set-error', reason: 'unsupported', message: 'Switching the keyboard language needs Android 13 or later' }
-      await new Promise((resolve) => setTimeout(resolve, KEYBOARD_SWITCH_SETTLE_MS))
-      now = await languageNow()
-      if (now === start) break
-    }
-    if (now === target) return { type: 'device:keyboard-set-done' }
-    return {
-      type: 'device:keyboard-set-error',
-      reason: 'failed',
-      message: now === undefined ? 'The keyboard\'s language could not be read' : `The keyboard does not offer ${target}`,
-    }
   }
 
   listDevices(): Promise<Device[]> { return this.adb.listDevices() }
