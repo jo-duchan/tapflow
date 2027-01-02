@@ -34,7 +34,6 @@ import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } fro
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
 import { mergeLaunch } from './lib/launchDefaults.js'
 import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
-import { createTrailingRequester, systemTimerScheduler, type TrailingRequester } from './lib/trailingRequester.js'
 import { getDb } from './db.js'
 import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
 import { handleVerify, handleAccept } from './api/invitations.js'
@@ -68,11 +67,6 @@ function createAppLogDropWarn(sessionId: string): () => void {
   }
 }
 
-/** The same window as `IDR_REQUEST_THROTTLE_MS`, for `network:request-state`, and a **separate constant on purpose**: the two share
- *  a number today and not a policy. IDR drops inside the window; this one coalesces onto its trailing
- *  edge (see `networkStateRequester`). Sharing the constant would mean tuning one tunes the other. */
-export const NETWORK_STATE_REQUEST_THROTTLE_MS = 500
-
 // How long a session outlives its agent's socket, waiting for that agent to come back (#426).
 // An agent registers ~1s after its process starts, so this covers an automatic respawn several
 // times over and about half of a hand-typed restart. What bounds it is the other direction: the
@@ -104,6 +98,7 @@ import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
 import { StreamRelay } from './StreamRelay.js'
+import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
@@ -265,9 +260,6 @@ export class RelayServer {
    * the relay's Mac reaches loopback without a credential, and watching shows a device's screen.
    */
   private mayWatch = new WeakMap<WebSocket, boolean>()
-  /** Unlike `StreamRelay`'s `idrRequesters` these hold a timer, which is why the value is not a bare closure — see
-   *  `forgetSessionState`. */
-  private networkStateRequesters = new Map<string, TrailingRequester>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
   private readonly liveness = new SocketLiveness()
@@ -321,6 +313,7 @@ export class RelayServer {
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
   private readonly streams: StreamRelay
+  private readonly networkStates: NetworkStateRequests
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -401,6 +394,7 @@ export class RelayServer {
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
     this.streams = new StreamRelay(this.sessions, options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES)
+    this.networkStates = new NetworkStateRequests(this.sessions)
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -696,13 +690,7 @@ export class RelayServer {
     this.stopping = true
     for (const timer of this.agentHolds.values()) clearTimeout(timer)
     this.agentHolds.clear()
-    // Same argument one line up. **Not** because the send would land — `sendTo` drops a socket that is
-    // not OPEN, which is why `fire` carries no check of its own — but because `unref()` only excuses a
-    // timer from keeping the process alive, and the test runner's process outlives the server anyway.
-    // An armed edge therefore still runs, holding a closure over the session map of a relay that has
-    // already stopped.
-    for (const requester of this.networkStateRequesters.values()) requester.dispose()
-    this.networkStateRequesters.clear()
+    this.networkStates.clear()
     this.shutdownRequesters.clear()
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
@@ -915,20 +903,12 @@ export class RelayServer {
    * Drop the stream, app log, network and boot records kept under this id. **One place, because the ways a session ends
    * are several**: `session:end`, `session:leave`, the agent going away, the idle timer, a device gone from a re-register.
    * Not the capture or the installs: `removeSession` has those, because `session:leave` runs this too.
-   *
-   * **The network requester is not dropped like the rest.** `networkStateRequesters` holds a
-   * *coalescing* requester, so its closure owns a pending `setTimeout` — and deleting a map entry does
-   * not cancel a timer. Leaving it armed is not a leak but a double send: `session:leave` followed by a
-   * re-join inside the window fires the orphaned trailing edge *and* the new requester's leading edge,
-   * which is the second budget for one session that this map exists to prevent. Hence `dispose()`
-   * rather than `delete` alone.
    */
   private forgetSessionState(sessionId: string): void {
     this.streams.forget(sessionId)
     this.appLogLaunches.delete(sessionId)
     this.endAppLogWatch(sessionId)
-    this.networkStateRequesters.get(sessionId)?.dispose()
-    this.networkStateRequesters.delete(sessionId)
+    this.networkStates.forget(sessionId)
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
     // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
     // the entry outlives the session it names. Harmless but unbounded: a late correlated reply
@@ -936,47 +916,6 @@ export class RelayServer {
     // so this only bounds the map. Scoped by session, never by socket, so a rebound session's
     // entry — which lives on under the same id — is untouched.
     this.pendingBoots.forgetSessions(new Set([sessionId]))
-  }
-
-  /**
-   * Throttled callback asking the session's agent to re-read and report the device's network
-   * condition (#614); ignored by agents that don't support it.
-   *
-   * **Coalescing, where `StreamRelay.requestIdr` drops — and the difference is not a preference.** A
-   * dropped IDR request costs nothing: the next periodic keyframe repairs it. Nothing re-produces a
-   * `network:state`, so a request dropped inside the window leaves that viewer rendering "unknown"
-   * for the life of the session. The trailing edge fires after the last join in a burst, and the
-   * relay addresses the reply to whichever socket holds the session *when it arrives* — so the
-   * viewer that ends up watching is the one served, which a leading edge cannot promise.
-   *
-   * The burst this is for is the dirty blip, not two people: `join()` refuses a live holder, and a
-   * clean `session:leave` runs `forgetSessionState` and builds a fresh requester. A browser socket
-   * that dies in its close handler does neither, so `lastAt` survives into the re-join — which is
-   * the very path this slice exists to serve.
-   *
-   * One per session, constructed here, for the reason written on `StreamRelay.idrRequester`: the throttle lives
-   * in the closure, so a second requester is a second budget.
-   */
-  private networkStateRequester(sessionId: string): TrailingRequester {
-    const existing = this.networkStateRequesters.get(sessionId)
-    if (existing) return existing
-    const requester = createTrailingRequester({
-      scheduler: systemTimerScheduler,
-      windowMs: NETWORK_STATE_REQUEST_THROTTLE_MS,
-      fire: () => {
-        const session = this.sessions.get(sessionId)
-        // `sendTo` already drops a socket that is not OPEN, so a closed agent needs no check here —
-        // an earlier draft duplicated it and no mutation could tell the copy from the original.
-        //
-        // The lookup is the guard that remains, and it should be unreachable: **every path that removes
-        // a session runs `forgetSessionState`, which disposes this timer.** It is kept as the cheap half
-        // of that pair rather than as a live case — a trailing edge is the one call here that outlives
-        // the statement scheduling it, so the invariant holding is worth not assuming.
-        if (session) sendTo(session.agentSocket, { type: 'network:request-state', sessionId })
-      },
-    })
-    this.networkStateRequesters.set(sessionId, requester)
-    return requester
   }
 
   // Extracted so tests can simulate non-loopback origins (all test traffic is loopback).
@@ -2850,7 +2789,7 @@ export class RelayServer {
       // skipping safe is not the agent's silence but the viewer's: with `readySent` false the
       // `device:ready` above is not replayed either, so nothing is rendering a live device to be wrong
       // about. `deviceStatus` is not the fix — the comment on `device:ready` says why (#440).
-      if (hasCapability(session.agentCapabilities, 'network-control')) this.networkStateRequester(session.id)()
+      if (hasCapability(session.agentCapabilities, 'network-control')) this.networkStates.request(session.id)
     }
   }
 

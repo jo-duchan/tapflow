@@ -360,8 +360,8 @@ describe('session ownership seam', () => {
 
   function networkRequesterFor(sessionId: string): NetworkRequester | undefined {
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     return requesters.get(sessionId)
   }
 
@@ -432,8 +432,8 @@ describe('session ownership seam', () => {
 
     const reached = vi.fn()
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const observedRequester = Object.assign(
       () => { reached(); requester!() },
       { dispose: () => requester!.dispose() },
@@ -504,8 +504,8 @@ describe('session ownership seam', () => {
     await rejoin(sessionId, first)
 
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const retained: NetworkRequester = Object.assign(vi.fn(), { dispose: vi.fn() })
     requesters.set(sessionId, retained)
 
