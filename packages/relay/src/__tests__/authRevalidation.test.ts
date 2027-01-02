@@ -30,9 +30,9 @@ import type { AgentRegistered } from '@tapflowio/protocol'
 // - `onAuthChanged()` removed from one handler (update member / delete member / revoke token /
 //   invitation accept) → that handler's case: nothing closes within the wait.
 // - the `jwtExp` / `expires_at` checks dropped → the two sweep cases.
-// - `revokedSockets` taken out of `holdAgentSocket` → the viewer sees `session:agent-away`, not
+// - `isRevoked` taken out of `holdAgentSocket` → the viewer sees `session:agent-away`, not
 //   `session:terminated`, in the demotion case.
-// - the try/catch around `handleConnection`'s auth block removed → the database-fault case (the throw
+// - the try/catch in `SocketCredentials.admit` removed → the database-fault case (the throw
 //   is uncaught and fails the run); the one around `/uploads` → the upload fault case.
 // - the sweep closing unconditionally → the two negative controls.
 // - token expiry compared as text again (`pat.expires_at > datetime('now')`) → the token-expiry sweep case
@@ -479,13 +479,25 @@ describe('open sockets are re-validated', () => {
 
   // A socket that has not sent its first frame is re-judged as a fresh handshake: demoted while
   // waiting, its `view,agent` token may now browse only. Mutation: the grants refresh in
-  // `revalidateSockets` removed → the register goes through.
+  // `SocketCredentials.revalidate` removed → the register goes through.
   it('a view,agent socket whose owner is demoted before its first frame cannot register', async () => {
     const token = seedToken(2, 'view,agent')
     const pending = await remote({ authorization: `Bearer ${token.raw}` })
     expect((await request(relayPort, 'PATCH', '/api/v1/team/members/2', adminCookie, { role: 'Developer' })).status).toBe(200)
     const closed = closedWithin(pending)
     register(pending, 'demoted-before-first-frame')
+    expect(await closed).toEqual({ code: 1008, reason: WS_AGENT_OWNER_REASON })
+  })
+
+  // Registered, the same token rests on `agent` and its owner's Admin role: `view` alone does not keep it. Mutation:
+  // the sweep told no role → judged as a socket yet to introduce itself, and left open.
+  it('an agent registered on a view,agent token is closed when its owner is demoted', async () => {
+    const token = seedToken(2, 'view,agent')
+    const agent = await remote({ authorization: `Bearer ${token.raw}` })
+    register(agent, 'demoted-after-register')
+    await waitForMessage<AgentRegistered>(agent)
+    const closed = closedWithin(agent)
+    expect((await request(relayPort, 'PATCH', '/api/v1/team/members/2', adminCookie, { role: 'Developer' })).status).toBe(200)
     expect(await closed).toEqual({ code: 1008, reason: WS_AGENT_OWNER_REASON })
   })
 
@@ -508,17 +520,16 @@ describe('open sockets are re-validated', () => {
 
   interface Internals {
     wss: { clients: Set<WebSocket> }
-    principals: WeakMap<WebSocket, { via: string; patId?: number }>
-    closeForAuth: (ws: WebSocket, reason: string) => void
+    credentials: { principals: WeakMap<WebSocket, { via: string; patId?: number }>; closeForAuth: (ws: WebSocket, reason: string) => void }
     sessions: { get: (id: string) => { browserSocket: WebSocket | null } | undefined; getResources: (ws: WebSocket) => unknown }
   }
   const internals = () => server as unknown as Internals
   const serverSideOf = (patId: number) =>
-    [...internals().wss.clients].find((ws) => internals().principals.get(ws)?.patId === patId)!
+    [...internals().wss.clients].find((ws) => internals().credentials.principals.get(ws)?.patId === patId)!
 
   // Once the relay has closed a socket for its credential, nothing that socket sends counts — even
   // frames that arrive before the peer's close reply. Driven on the server-side socket directly, so the
-  // frame lands after the close for certain. Mutation: the `revokedSockets` check at the top of the
+  // frame lands after the close for certain. Mutation: the `isRevoked` check at the top of the
   // message handler removed → the session is bound to the closed socket.
   it('frames from a socket closed for its credential are dropped', async () => {
     const local = new WebSocket(`ws://127.0.0.1:${relayPort}`)
@@ -530,7 +541,7 @@ describe('open sockets are re-validated', () => {
     const token = seedToken(4, 'view')
     await remote({ authorization: `Bearer ${token.raw}` })
     const serverWs = serverSideOf(token.id)
-    internals().closeForAuth(serverWs, 'test')
+    internals().credentials.closeForAuth(serverWs, 'test')
     serverWs.emit('message', Buffer.from(JSON.stringify({ type: 'session:start', sessionId })), false)
     expect(internals().sessions.get(sessionId)?.browserSocket ?? null).toBeNull()
   })
