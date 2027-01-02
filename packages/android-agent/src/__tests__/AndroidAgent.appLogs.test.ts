@@ -32,7 +32,7 @@ function setup() {
   const adb = new Proxy(known, { get: (k, name: string) => (name in k ? k[name] : (k[name] = async () => undefined)) })
   const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
   const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & {
-    ws: unknown; relayFeatures: string[]; deviceStates: Map<string, { boots: { booted: boolean }; stream: object }>
+    ws: unknown; relayFeatures: string[]; teardown: { endSession(state: unknown): void }; deviceStates: Map<string, { boots: { booted: boolean }; stream: object }>
   }
   const ws = { readyState: WebSocket.OPEN as number, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   internals.ws = ws
@@ -145,7 +145,7 @@ describe("AndroidAgent: a session's app logs", () => {
     const s = setup()
     await s.watch()
     await s.launch()
-    s.internals.cleanupDeviceState!(s.state())
+    s.internals.teardown.endSession(s.state())
     expect(up()).toEqual([])
     await s.internals.handleDeviceBoot!('s1', 'avd:Pixel', false, undefined, 'b1')
     expect(s.types()).toContain('device:ready')

@@ -103,7 +103,7 @@ export class SessionStream {
    * Start this device's stream, writing to the shared state **only while `owns()` holds** (#587).
    *
    * `owns` is the caller's staleness check — a boot's or a restart's. This runs across awaits, and a newer
-   * boot's `cleanupDeviceState` stops only what the state points at when it runs. A handle this start
+   * boot's `DeviceTeardown.endSession` stops only what the state points at when it runs. A handle this start
    * published after that, or never published, was stopped by nobody: a scrcpy server, or a gRPC
    * capture with its interval and host-mute tap, for the life of the agent. Worse, a late write could
    * land over the newer boot's own handle and orphan *that*. So a start that finds it no longer owns

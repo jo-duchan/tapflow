@@ -10,7 +10,7 @@ import type {
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DevicePosture, FormFactor, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, BOOT_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
@@ -37,6 +37,7 @@ import { audioEnabled, SessionAudio } from './SessionAudio.js'
 import { scrcpyForced, SessionBackend } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
 import { DevicePostures } from './DevicePostures.js'
+import { DeviceTeardown, SHUTDOWN_SETTLE_MS } from './DeviceTeardown.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { noSessionAnswer, SessionInput, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { SessionScreen } from './SessionScreen.js'
@@ -214,10 +215,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly deviceWatcher: DeviceListWatcher
   private readonly rotation: DeviceRotation
   private readonly postures: DevicePostures
-  /** How long a shutdown whose kill failed watches for the emulator to finish exiting. A field so tests can
-   *  shorten it — see `handleDeviceShutdown` for why it waits at all. */
-  private shutdownSettleMs = 3_000
-
+  private readonly teardown: DeviceTeardown
   constructor(options: AndroidAgentOptions = {}, adb?: AdbWrapper) {
     this.adb = adb ?? new AdbWrapper()
     this.appLogsDeps = {
@@ -286,6 +284,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       rotation: this.rotation,
       liveSession: (deviceId) => [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.boots.booted) ?? null,
       send: (message) => this.sendMsg(message),
+    })
+    this.teardown = new DeviceTeardown({
+      adb: this.adb, observation: this.observation, settleMs: SHUTDOWN_SETTLE_MS,
+      session: (sessionId) => this.deviceStates.get(sessionId), disown: (deviceId) => { this.ownedDevices.delete(deviceId) }, send: (message) => this.sendMsg(message),
     })
     this.streamDeps = {
       adb: this.adb, rotation: this.rotation, postures: this.postures,
@@ -441,7 +443,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const state = this.deviceStates.get(sessionId)
       if (!state) continue
       state.boots.retire('shut-down')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
       this.deviceStates.delete(sessionId)
     }
     this.initDeviceStates(added.filter(({ sessionId }) => !this.deviceStates.has(sessionId)))
@@ -485,7 +487,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     void this.adb.stopFocusedServers()
     for (const state of this.deviceStates.values()) {
       state.boots.retire('relay-lost')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
     }
     this.deviceStates.clear()
     this.sleepBlocker.release()
@@ -509,7 +511,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // since its helper-leak fix; the two agents disagreed about the same user action (losing the relay
       // mid-boot), which is the asymmetry the invariant table for #526 was written to surface.
       state.boots.retire('relay-lost')
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
     }
     this.deviceStates.clear()
     this.ws = null
@@ -567,24 +569,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     } finally {
       if (this.resourcesInFlight === ws) this.resourcesInFlight = null
     }
-  }
-
-  /** Does not retire the session's boots: a boot calls this itself, and would make itself stale. */
-  private cleanupDeviceState(state: DeviceState): void {
-    state.appLogs.stop()
-    this.observation.stop(state.deviceId)
-    state.screen.stopWatching()
-    const serial = this.adb.getSerial(state.deviceId)
-    state.backend.stopScrcpy(serial)
-    state.backend.stopVideo()
-    state.audio.cancel()
-    state.audio.unmuteHost()
-    state.screen.forgetGrpc()
-    state.backend.closeGrpc()
-    state.backend.stopHelper()
-    state.boots.booted = false
-    state.stream.close()
-    state.input.forgetGesture()
   }
 
   // ── PosturableAgent ────────────────────────────────────────────────────────
@@ -713,7 +697,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // superseded was gone as well. The caller then waited out the very deadline this change exists to
     // end. `finally` is what ends the boot however it goes.
     try {
-      this.cleanupDeviceState(state)
+      this.teardown.endSession(state)
       state.stream.forViewer(tier)
       this.sendOn(ws, { type: 'device:booting', sessionId })
       const avdName = avdId.replace(/^avd:/, '')
@@ -842,7 +826,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       state.boots.booted = true
       // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
       // person, as iOS: turning capturing on mid-session is observed from the next boot. An MCP client arms a running
-      // device with `capture:observe`. The stream's teardown (`cleanupDeviceState`) ends it.
+      // device with `capture:observe`. The stream's teardown (`DeviceTeardown.endSession`) ends it.
       this.observation.boot(avdId, observeTouches)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
       state.appLogs.resumeWatch()
@@ -896,92 +880,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     return this.networkRequests.read(live.state, live.serial)
   }
 
-  private async handleDeviceShutdown(sessionId: string, avdId: string, requestId?: string): Promise<void> {
-    const state = this.deviceStates.get(sessionId)
-    if (!state) {
-      // Answered only when someone asked: nothing was attempted, and the idle timer's id-less shutdown has no
-      // waiter to tell. A failure below is answered either way — `requestId` is optional on `device:shutdown`,
-      // so an id-less sender that is waiting can only learn of the failure this way (protocol/AGENTS.md,
-      // 「The sender must hold the session」).
-      if (requestId) this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_NO_SESSION_STATE })
-      return
-    }
-    // As `handleDeviceBoot`, but answered either way: the relay's own id-less shutdowns always name the session's device,
-    // so this one came from a client, and the relay took it for a shutdown under way until it hears otherwise.
-    if (avdId !== state.deviceId) {
-      logger.warn(`refused a shutdown of another device through the session of ${state.deviceId}`)
-      this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_OTHER_DEVICE })
-      return
-    }
-
-    state.boots.retire('shut-down')
-    const overtaken = state.boots.staleAfterRestart()
-    this.cleanupDeviceState(state)
-
-    // **A failed kill is judged by the process table, not assumed benign** (#455). It used to be logged as
-    // "already gone?" and answered done — often right, and exactly why the case where it was wrong stayed
-    // invisible: a caller told the device was off while the emulator kept running. No serial at all used to
-    // skip the kill and answer done the same way; an adb server restart or an emulator still coming up
-    // reaches it. Nothing is signalled here — a hard stop is Full reset's, where the data is about to go.
-    const serial = this.adb.getSerial(avdId)
-    let killFailure: string | null = serial ? null : 'adb has no console for it'
-    if (serial) {
-      await this.adb.shutdown(serial).catch((e: unknown) => {
-        killFailure = (e as Error).message
-      })
-    }
-    if (killFailure !== null) {
-      const probe = await this.settledProbe(avdId.replace(/^avd:/, ''))
-      // **A boot may have started during the probe** — a tester pressing Back mid-boot and re-picking the
-      // device inside the window. Its emulator is not ours to report on, and a late done would tell the
-      // relay the device is down in the middle of that boot. The asker still gets an answer; nothing else.
-      if (overtaken() || this.deviceStates.get(sessionId) !== state) {
-        if (requestId) {
-          this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: 'A boot started before the shutdown could be confirmed, so it was not completed.' })
-        }
-        return
-      }
-      if (probe !== 'gone') {
-        logger.warn(`emu kill failed and the emulator is ${probe === 'running' ? 'still running' : 'unaccounted for'}:`, killFailure)
-        // The stream is already torn down above, so the device may be up with nothing coming from it — and
-        // it is still ours, which is why the serial and ownership are kept.
-        this.sendMsg({
-          type: 'device:shutdown-error',
-          sessionId,
-          requestId,
-          message: probe === 'running'
-            ? `The emulator did not shut down, and its stream has been stopped: ${killFailure}`
-            : `Could not confirm the emulator shut down (process lookup unavailable), and its stream has been stopped: ${killFailure}`,
-        })
-        return
-      }
-    }
-    if (serial) this.adb.clearSerial(avdId)
-    this.ownedDevices.delete(avdId)
-    // The next emulator launched can take the port. Unless a newer boot is under way: the port is that one's then.
-    if (!overtaken()) state.stream.launchedOn(null)
-    this.sendMsg({
-      type: 'device:shutdown-done',
-      sessionId,
-      requestId,
-      payload: { deviceId: avdId },
-    })
-  }
-
-  /** `probeEmulator`, asked until it says `gone` or `shutdownSettleMs` passes. **Asked more than once
-   *  because the usual reason `emu kill` fails is benign**: adb has already let go of an emulator qemu is
-   *  still tearing down, so one look straight after the failure reads it as running. Not `waitForExit`,
-   *  whose deadline is sized for a boot. */
-  private async settledProbe(avdName: string): Promise<'running' | 'gone' | 'unknown'> {
-    const deadline = Date.now() + this.shutdownSettleMs
-    for (;;) {
-      const { state } = probeEmulator(avdName)
-      // Only `running` can change in the window; `unknown` is a missing or failing pgrep, and stays so.
-      if (state !== 'running' || Date.now() >= deadline) return state
-      await new Promise((r) => setTimeout(r, Math.min(250, this.shutdownSettleMs)))
-    }
-  }
-
   /** The correlator on an input an ack answers, or `null` if the frame cannot be attributed.
    *
    *  A local capture rather than a guard at the top of the dispatcher: a guard there would not narrow
@@ -1013,8 +911,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
       case 'device:shutdown': {
         const { deviceId } = msg.payload as { deviceId: string }
-        this.handleDeviceShutdown(msg.sessionId, deviceId, msg.requestId)
-          .catch((e) => logger.error('handleDeviceShutdown failed:', e))
+        this.teardown.shutDown(this.deviceStates.get(msg.sessionId), { sessionId: msg.sessionId, deviceId, requestId: msg.requestId })
+          .catch((e) => logger.error('shutting down a device failed:', e))
         break
       }
       case 'app:install': {

@@ -27,6 +27,7 @@ import type { RunReset } from '../RunReset'
 import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { DeviceRotation, RotatedDevice } from '../DeviceRotation'
+import type { DeviceTeardown, TornDownSession } from '../DeviceTeardown'
 import type { SessionBackend } from '../SessionBackend'
 import type { SessionStream } from '../SessionStream'
 import type { SettledDisplay } from '../SettledDisplay'
@@ -35,7 +36,7 @@ import { serve } from './servedBy'
 
 type Session = { deviceId: string; sessionId: string }
 type State = Record<string, unknown> & { boots: SessionBoots; screen: TestScreen }
-type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown }
+type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown; teardown: { settledProbe(): Promise<string> } & Pick<DeviceTeardown, 'shutDown'> }
 
 type StreamInternals = { socket: unknown; restart(): Promise<void>; startGrpc(ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void> }
 
@@ -69,7 +70,7 @@ function setup(at?: Step) {
   const stubs = {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)),
     dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
-    deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() },
+    deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn() },
   }
   Object.assign(internals, stubs)
   const runReset = (internals as unknown as { runReset: RunReset }).runReset
@@ -92,6 +93,7 @@ const retire = (s: Setup, reason: BootAbandonReason) => s.state.boots.retire(rea
 const setUp = (s: Setup, up: boolean) => { s.state.boots.booted = up }
 const isUp = (s: Setup) => s.state.boots.booted
 const call = (s: Setup, name: string, ...args: unknown[]) => s.internals[name]!(...args as never[])
+const shutDown = (s: Setup) => s.internals.teardown.shutDown(s.state as unknown as TornDownSession, { sessionId: 's1', deviceId: SESSION.deviceId, requestId: 'd1' })
 const abandoned = (reason: BootAbandonReason) => ({ type: 'device:boot-error', sessionId: 's1', requestId: 'b1', message: bootAbandonMessage(reason) })
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
@@ -216,8 +218,8 @@ describe('AndroidAgent: work that waits on a device', () => {
   it('a shutdown whose session went while it was confirmed does not say the device is off', async () => {
     const s = setup()
     s.adb.shutdown!.mockRejectedValue(new Error('console refused'))
-    s.internals.settledProbe = async () => { s.internals.deviceStates.delete('s1'); return 'gone' }
-    await call(s, 'handleDeviceShutdown', 's1', SESSION.deviceId, 'd1')
+    s.internals.teardown.settledProbe = async () => { s.internals.deviceStates.delete('s1'); return 'gone' }
+    await shutDown(s)
     expect(s.sent).toMatchObject([{ type: 'device:shutdown-error', requestId: 'd1' }])
   })
 })
@@ -229,7 +231,7 @@ describe('AndroidAgent: what asks whether the device is up', () => {
   it('a shutdown leaves the device down', async () => {
     const s = setup()
     setUp(s, true)
-    await call(s, 'handleDeviceShutdown', 's1', SESSION.deviceId, 'd1')
+    await shutDown(s)
     expect(isUp(s)).toBe(false)
   })
 
