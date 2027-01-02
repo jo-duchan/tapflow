@@ -2,8 +2,10 @@ import { WebSocket } from 'ws'
 import type { RelayOutbound } from '@tapflowio/protocol'
 import type { ParsedInbound } from '@tapflowio/protocol/validate'
 
-/** One member of the parse product, by literal. `route` narrows to these; a handler that takes one
- *  gets exactly what the door proved for that type and nothing else. */
+// What crosses a socket: the names of the messages the relay takes, and the way it sends its own.
+
+/** One member of the parse product, by literal. `RelayServer.route` narrows to these; a handler that takes one
+ *  gets exactly what the door (`parseInbound`) proved for that type and nothing else. */
 export type Inbound<T extends ParsedInbound['type']> = Extract<ParsedInbound, { type: T }>
 
 /** The inputs an ack answers, and the ones it does not. Written as unions of `Inbound<…>` rather
