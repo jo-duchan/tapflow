@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { WebSocket } from 'ws'
 import type { ServiceTier } from '@tapflowio/protocol'
 import { DeviceLifecycle } from '../DeviceLifecycle'
+import { DEVICE_NOT_SESSIONS } from '../refusals'
 import { SessionManager } from '../SessionManager'
 import type { Session } from '../SessionManager'
 
@@ -185,10 +186,10 @@ describe('DeviceLifecycle', () => {
 
     it.each([
       ['watches the device', () => { vi.spyOn(sessions, 'isWatching').mockReturnValue(true) }, 'watching the session'],
-      ['may not', () => { may = false }, ''],
+      ['may not', () => { may = false }, 'held by another client'],
       ['names a session that has gone', () => {}, 'Session not found', 'devA', 'gone'],
       ['reaches no agent', () => { (agent as unknown as { readyState: number }).readyState = WebSocket.CLOSED }, 'agent offline'],
-      ['names another device', () => {}, '', 'devB'],
+      ['names another device', () => {}, DEVICE_NOT_SESSIONS, 'devB'],
     ])('that %s is told so, with the id it sent if it sent one, and nothing is done', (_why, given, message, deviceId = 'devA', sessionId?: string) => {
       given()
       const noted = vi.spyOn(sessions, 'noteShutdown')

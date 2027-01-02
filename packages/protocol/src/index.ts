@@ -593,8 +593,8 @@ export interface NetworkRequestState {
   sessionId: string
 }
 
-// Optional, unlike every other correlated request, because **the relay originates this one** — the
-// idle timer at `RelayServer.ts` shuts a device down with no browser behind it. This is one interface
+// Optional, unlike every other correlated request, because **the relay originates this one** — its
+// idle timer shuts a device down with no browser behind it. This is one interface
 // serving both `BrowserToRelay` and `RelayToAgent`, so required here would be unsatisfiable there.
 // See 「Lifecycle correlation」 in AGENTS.md.
 export interface DeviceShutdown {
