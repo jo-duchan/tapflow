@@ -108,21 +108,21 @@ describe('a request still waiting when something goes away', () => {
 
   describe.each([
     {
-      name: 'a screenshot', asks: 'screenshot:request', anyAgentMayAnswer: true,
+      name: 'a screenshot', asks: 'screenshot:request', anyAgentMayAnswer: true, waitsMs: 10_000,
       ask: (id: string) => request('GET', `/api/v1/sessions/${id}/screenshot`),
       reply: { type: 'screenshot:done', format: 'png', data: Buffer.from('png').toString('base64') },
     },
     {
-      name: 'a UI tree', asks: 'ui:tree:request', anyAgentMayAnswer: true,
+      name: 'a UI tree', asks: 'ui:tree:request', anyAgentMayAnswer: true, waitsMs: 15_000,
       ask: (id: string) => request('GET', `/api/v1/sessions/${id}/ui-tree`),
       reply: { type: 'ui:tree:response', elements: [] },
     },
     {
-      name: 'a reach query', asks: 'ui:reach:request', anyAgentMayAnswer: false,
+      name: 'a reach query', asks: 'ui:reach:request', anyAgentMayAnswer: false, waitsMs: 15_300,
       ask: (id: string) => request('POST', `/api/v1/sessions/${id}/reach`, { targets: [TARGET] }),
       reply: { type: 'ui:reach:response', results: [{ state: 'offscreen' }] },
     },
-  ])('$name', ({ ask, asks, reply, anyAgentMayAnswer }) => {
+  ])('$name', ({ ask, asks, reply, anyAgentMayAnswer, waitsMs }) => {
     async function asked() {
       const agent = await register()
       const browser = await join(agent.sessionId)
@@ -167,6 +167,50 @@ describe('a request still waiting when something goes away', () => {
       if (!anyAgentMayAnswer) agent.ws.send(said)
       expect((await answer).status).toBe(200)
     })
+
+    it('is left alone when another agent goes', async () => {
+      const { agent, answer, said } = await asked()
+      const other = await register('mac-2', { ...DEVICE, id: 'devB' })
+      const otherBrowser = await join(other.sessionId)
+      other.ws.close()
+      await waitForType(otherBrowser, 'session:agent-away')
+      expect(await settledYet(answer, agent.ws)).toBe(false)
+      agent.ws.send(said)
+      expect((await answer).status).toBe(200)
+    })
+
+    it('is given up at its own deadline', async () => {
+      holdTime()
+      const { agent, answer } = await asked()
+      await vi.advanceTimersByTimeAsync(waitsMs - 1)
+      expect(await settledYet(answer, agent.ws)).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await answer).status).toBe(504)
+    })
+
+    it('is refused at once while its agent is away', async () => {
+      const agent = await register()
+      const browser = await join(agent.sessionId)
+      agent.ws.close()
+      await waitForType(browser, 'session:agent-away')
+      expect(await ask(agent.sessionId)).toEqual({ status: 502, body: { error: 'Agent offline' } })
+    })
+
+    it('is refused when its device is shut down', async () => {
+      const { sessionId } = await register('mac-1', { ...DEVICE, status: 'shutdown' })
+      expect(await ask(sessionId)).toEqual({ status: 409, body: { error: 'Device is not booted' } })
+    })
+  })
+
+  it.each([
+    { path: 'screenshot', asks: 'screenshot:request', fails: 'screenshot:error', says: 'Screenshot failed' },
+    { path: 'ui-tree', asks: 'ui:tree:request', fails: 'ui:tree:error', says: 'UI tree query failed' },
+  ])('says something when an agent gives no reason for failing a $path', async ({ path: route, asks, fails, says }) => {
+    const { ws, sessionId } = await register()
+    const answer = request('GET', `/api/v1/sessions/${sessionId}/${route}`)
+    const { requestId } = await waitForType<Asked>(ws, asks)
+    ws.send(JSON.stringify({ type: fails, sessionId, requestId }))
+    expect(await answer).toEqual({ status: 502, body: { error: says } })
   })
 
   describe('a focused field', () => {
