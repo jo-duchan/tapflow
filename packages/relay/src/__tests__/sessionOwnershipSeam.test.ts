@@ -3,7 +3,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer, IDR_REQUEST_THROTTLE_MS, ownerKeyFor } from '../RelayServer'
+import { RelayServer, ownerKeyFor } from '../RelayServer'
+import { IDR_REQUEST_THROTTLE_MS } from '../StreamRelay'
 import { signJwt, hashPat } from '../middleware/auth'
 import type { JoinResult } from '../SessionManager'
 import { initDb, closeDb, getDb } from '../db'
@@ -611,7 +612,7 @@ describe('session ownership seam', () => {
     // assertions below depend on, so they could run before the binary handler had written the maps.
     await barrier(stream)
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     for (const name of ['idrRequesters', 'droppers', 'dropHandlers']) {
       expect(maps[name]!.has(sessionId), `${name} has no entry, so clearing it proves nothing`).toBe(true)
     }
@@ -651,7 +652,7 @@ describe('session ownership seam', () => {
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     expect(maps['idrRequesters']!.has(sessionId), 'the re-join created no entry').toBe(true)
 
     const closed = new Promise<void>((r) => agent.on('close', () => r()))
