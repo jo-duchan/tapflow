@@ -34,24 +34,11 @@ import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } fro
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
 import { mergeLaunch } from './lib/launchDefaults.js'
 import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
-import { createTrailingRequester, systemTimerScheduler, type TrailingRequester } from './lib/trailingRequester.js'
 import { getDb } from './db.js'
 import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
 import { handleVerify, handleAccept } from './api/invitations.js'
 import { createLogger, hasCapability } from '@tapflowio/agent-core'
-import { acquireLoopStallWatch } from '@tapflowio/agent-core/utils'
-import {
-  createKeyframeAwareSender,
-  createRateLimitedDropWarn,
-  sendAudioYieldingToVideo,
-  DEFAULT_BACKPRESSURE_BYTES,
-  hasEnvelope,
-  patchRelayedAt,
-  readEnvelopeFlags,
-  CODEC_JPEG,
-  CODEC_AUDIO,
-} from '@tapflowio/agent-core/utils'
-import type { KeyframeAwareSender } from '@tapflowio/agent-core/utils'
+import { acquireLoopStallWatch, DEFAULT_BACKPRESSURE_BYTES } from '@tapflowio/agent-core/utils'
 
 const logger = createLogger('relay')
 export const APP_LOG_BACKPRESSURE_BYTES = 512 * 1024
@@ -79,17 +66,6 @@ function createAppLogDropWarn(sessionId: string): () => void {
     dropped = 0
   }
 }
-
-// Min gap between IDR requests per session — one IDR resyncs the stream, so avoid
-// spamming the agent in the frames between request and the IDR arriving.
-/** Exported for the re-join test, which pins both edges of this window rather than hardcoding 500 —
- *  a test carrying its own copy of the number passes when the constant moves, which is the drift the
- *  wire-contract work keeps finding. Not re-exported from the package index. */
-export const IDR_REQUEST_THROTTLE_MS = 500
-/** The same window for `network:request-state`, and a **separate constant on purpose**: the two share
- *  a number today and not a policy. IDR drops inside the window; this one coalesces onto its trailing
- *  edge (see `networkStateRequester`). Sharing the constant would mean tuning one tunes the other. */
-export const NETWORK_STATE_REQUEST_THROTTLE_MS = 500
 
 // How long a session outlives its agent's socket, waiting for that agent to come back (#426).
 // An agent registers ~1s after its process starts, so this covers an automatic respawn several
@@ -121,6 +97,8 @@ import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
+import { StreamRelay } from './StreamRelay.js'
+import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
@@ -271,34 +249,17 @@ export class RelayServer {
    * identity that happens to be per-socket, which is exactly today's behaviour.
    */
   private ownerKey = new WeakMap<WebSocket, { key: string; user: string; minted: boolean }>()
-  private dropHandlers = new Map<string, () => void>()
-  // Per-session throttled drop-warn for audio (kept separate so audio drops don't mask video drops in logs).
-  private audioDropHandlers = new Map<string, () => void>()
   /** The holder request that owns each current app log stream, plus its drop warning budget. */
   private readonly appLogLaunches = new Map<string, { requestId: string; holder: WebSocket; onDrop: () => void }>()
   /** Each session's app log watch, for an agent naming `app-log-watch`: which app, under which id. Forwarded output
    *  naming another id is dropped. */
   private readonly appLogWatches = new Map<string, { watchId: string; bundleId: string; onDrop: () => void }>()
-  // Per-session keyframe-aware sender: drops to the next keyframe under backpressure (no H.264 P-frame tearing).
-  private droppers = new Map<string, KeyframeAwareSender>()
-  // Per-session throttled "request an IDR from the agent" callbacks (drop recovery).
-  private idrRequesters = new Map<string, () => void>()
-  /**
-   * **One keyframe-aware sender per watcher, never the session's.** The sender's `dropping` state lives in
-   * its closure, so sharing the holder's would let a slow watcher put the holder into drop-to-keyframe
-   * too — every P-frame to the holder discarded until the next IDR because someone else's link is slow.
-   * Keyed by socket, then session, because one socket can watch several sessions.
-   */
-  private watcherDroppers = new Map<WebSocket, Map<string, KeyframeAwareSender>>()
   /**
    * Whether this connection may watch: a cookie, or a remote PAT with `view` — decided once at the
    * handshake, from the credential. **Not** an unauthenticated loopback socket: a page in any browser on
    * the relay's Mac reaches loopback without a credential, and watching shows a device's screen.
    */
   private mayWatch = new WeakMap<WebSocket, boolean>()
-  /** Unlike `idrRequesters` these hold a timer, which is why the value is not a bare closure — see
-   *  `forgetSessionState`. */
-  private networkStateRequesters = new Map<string, TrailingRequester>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
   private readonly liveness = new SocketLiveness()
@@ -333,7 +294,6 @@ export class RelayServer {
   // True when the connection's remote IP is public (not loopback / private LAN) — the agent uses
   // this to downscale harder for bandwidth on external viewers.
   private wsExternal = new Map<WebSocket, boolean>()
-  private readonly backpressureBytes: number
   private readonly agentGraceMs: number
   /** How long a tracked boot lives without an answer. An option so tests can shrink the
    *  180s horizon; production always takes the default. */
@@ -352,6 +312,8 @@ export class RelayServer {
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
+  private readonly streams: StreamRelay
+  private readonly networkStates: NetworkStateRequests
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -391,7 +353,6 @@ export class RelayServer {
     }
     this.proxyWarnings = new ProxyWarnings(options.trustedProxies ?? [])
     this.log = new RelayLog(options.trustedProxies ?? [])
-    this.backpressureBytes = options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES
     this.corsAllowed = new Set(options.corsOrigins ?? [])
     // Constructor option first, then env. The tests that need a different window here run in the
     // same process as the default, so they pass the option rather than changing the env.
@@ -425,13 +386,15 @@ export class RelayServer {
       // Before the sockets are forgotten, so each one is told why its picture stopped.
       onWatchersEvicted: (sessionId, sockets, reason) => {
         for (const w of sockets) {
-          this.forgetWatcherDropper(w, sessionId)
+          this.streams.forgetWatcher(w, sessionId)
           sendTo(w, { type: 'watch:ended', sessionId, reason })
         }
       },
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
+    this.streams = new StreamRelay(this.sessions, options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES)
+    this.networkStates = new NetworkStateRequests(this.sessions)
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -727,13 +690,7 @@ export class RelayServer {
     this.stopping = true
     for (const timer of this.agentHolds.values()) clearTimeout(timer)
     this.agentHolds.clear()
-    // Same argument one line up. **Not** because the send would land — `sendTo` drops a socket that is
-    // not OPEN, which is why `fire` carries no check of its own — but because `unref()` only excuses a
-    // timer from keeping the process alive, and the test runner's process outlives the server anyway.
-    // An armed edge therefore still runs, holding a closure over the session map of a relay that has
-    // already stopped.
-    for (const requester of this.networkStateRequesters.values()) requester.dispose()
-    this.networkStateRequesters.clear()
+    this.networkStates.clear()
     this.shutdownRequesters.clear()
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
@@ -927,27 +884,6 @@ export class RelayServer {
     }
   }
 
-  /**
-   * Drop every per-session stream record keyed by this id.
-   *
-   * **Four maps that have to move together, called from four places that did not.** They were deleted
-   * inline in `session:end` and `session:leave` and nowhere else, so a session ending any other way —
-   * the agent going away, the idle timer, a device disappearing from a re-register — left all four
-   * behind for the life of the process.
-   *
-   * Pre-existing, and this slice is what makes it worth fixing here rather than filing: `idrRequesters`
-   * used to be populated only by the binary drop path, i.e. only under backpressure, and a re-join now
-   * creates an entry for any streaming session (#515). The leak went from rare to ordinary.
-   *
-   * **Now five maps, and the fifth is not dropped the same way.** `networkStateRequesters` holds a
-   * *coalescing* requester, so its closure owns a pending `setTimeout` — and deleting a map entry does
-   * not cancel a timer. Leaving it armed is not a leak but a double send: `session:leave` followed by a
-   * re-join inside the window fires the orphaned trailing edge *and* the new requester's leading edge,
-   * which is the second budget for one session that this map exists to prevent. Hence `dispose()`
-   * rather than `delete` alone. It was named `forgetSessionStreamState` while all four were stream
-   * records; the network requester is not one, so the name lost the word rather than the entry
-   * lost the function.
-   */
   /** A session is gone for good: from the manager, from the per-session state, and from the boot gate. */
   private removeSession(sessionId: string): void {
     const removing = this.sessions.get(sessionId)
@@ -963,16 +899,16 @@ export class RelayServer {
     this.gateEvent({ kind: 'session-removed', sessionId })
   }
 
+  /**
+   * Drop the stream, app log, network and boot records kept under this id. **One place, because the ways a session ends
+   * are several**: `session:end`, `session:leave`, the agent going away, the idle timer, a device gone from a re-register.
+   * Not the capture or the installs: `removeSession` has those, because `session:leave` runs this too.
+   */
   private forgetSessionState(sessionId: string): void {
-    this.dropHandlers.delete(sessionId)
-    this.dropHandlers.delete(`${sessionId} watchers`)
-    this.audioDropHandlers.delete(sessionId)
+    this.streams.forget(sessionId)
     this.appLogLaunches.delete(sessionId)
     this.endAppLogWatch(sessionId)
-    this.droppers.delete(sessionId)
-    this.idrRequesters.delete(sessionId)
-    this.networkStateRequesters.get(sessionId)?.dispose()
-    this.networkStateRequesters.delete(sessionId)
+    this.networkStates.forget(sessionId)
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
     // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
     // the entry outlives the session it names. Harmless but unbounded: a late correlated reply
@@ -980,75 +916,6 @@ export class RelayServer {
     // so this only bounds the map. Scoped by session, never by socket, so a rebound session's
     // entry — which lives on under the same id — is untouched.
     this.pendingBoots.forgetSessions(new Set([sessionId]))
-  }
-
-  /**
-   * Throttled callback asking the session's agent for an on-demand IDR (fast drop recovery); ignored by
-   * agents that don't support it.
-   *
-   * **One per session, and the construction is folded in here on purpose.** The throttle is `lastAt` in
-   * the closure, so a second requester for the same session is a second budget — which is what the
-   * `idrRequesters` map exists to prevent, and it prevented it only as long as every caller remembered
-   * to look the session up first. There are two callers now (the drop path and the re-join in
-   * `handleSessionStart`), and a separate `makeIdrRequester` was a factory either of them could reach
-   * past the map. Measured: calling it directly from one caller left every test green.
-   */
-  private idrRequester(sessionId: string): () => void {
-    const existing = this.idrRequesters.get(sessionId)
-    if (existing) return existing
-    let lastAt = 0
-    const requester = () => {
-      const now = Date.now()
-      if (now - lastAt < IDR_REQUEST_THROTTLE_MS) return
-      lastAt = now
-      const session = this.sessions.get(sessionId)
-      if (session?.agentSocket.readyState === WebSocket.OPEN) {
-        sendTo(session.agentSocket, { type: 'stream:request-idr', sessionId })
-      }
-    }
-    this.idrRequesters.set(sessionId, requester)
-    return requester
-  }
-
-  /**
-   * Throttled callback asking the session's agent to re-read and report the device's network
-   * condition (#614); ignored by agents that don't support it.
-   *
-   * **Coalescing, where `idrRequester` above drops — and the difference is not a preference.** A
-   * dropped IDR request costs nothing: the next periodic keyframe repairs it. Nothing re-produces a
-   * `network:state`, so a request dropped inside the window leaves that viewer rendering "unknown"
-   * for the life of the session. The trailing edge fires after the last join in a burst, and the
-   * relay addresses the reply to whichever socket holds the session *when it arrives* — so the
-   * viewer that ends up watching is the one served, which a leading edge cannot promise.
-   *
-   * The burst this is for is the dirty blip, not two people: `join()` refuses a live holder, and a
-   * clean `session:leave` runs `forgetSessionState` and builds a fresh requester. A browser socket
-   * that dies in its close handler does neither, so `lastAt` survives into the re-join — which is
-   * the very path this slice exists to serve.
-   *
-   * One per session, constructed here, for the reason written on `idrRequester`: the throttle lives
-   * in the closure, so a second requester is a second budget.
-   */
-  private networkStateRequester(sessionId: string): TrailingRequester {
-    const existing = this.networkStateRequesters.get(sessionId)
-    if (existing) return existing
-    const requester = createTrailingRequester({
-      scheduler: systemTimerScheduler,
-      windowMs: NETWORK_STATE_REQUEST_THROTTLE_MS,
-      fire: () => {
-        const session = this.sessions.get(sessionId)
-        // `sendTo` already drops a socket that is not OPEN, so a closed agent needs no check here —
-        // an earlier draft duplicated it and no mutation could tell the copy from the original.
-        //
-        // The lookup is the guard that remains, and it should be unreachable: **every path that removes
-        // a session runs `forgetSessionState`, which disposes this timer.** It is kept as the cheap half
-        // of that pair rather than as a live case — a trailing edge is the one call here that outlives
-        // the statement scheduling it, so the invariant holding is worth not assuming.
-        if (session) sendTo(session.agentSocket, { type: 'network:request-state', sessionId })
-      },
-    })
-    this.networkStateRequesters.set(sessionId, requester)
-    return requester
   }
 
   // Extracted so tests can simulate non-loopback origins (all test traffic is loopback).
@@ -1148,71 +1015,7 @@ export class RelayServer {
       // before its close reply arrives.
       if (this.revokedSockets.has(ws)) return
       if (isBinary) {
-        // Binary frames arrive on the dedicated stream WS, route to the session's browser and watchers.
-        const session = this.sessions.getByStreamSocket(ws)
-        if (!session) return
-        // **Not gated on the holder.** Watchers keep receiving frames while the holder is away inside its
-        // reconnect grace, which is when `browserSocket` is null.
-        const watchers = this.sessions.watchersOf(session.id)
-        // A holder that said it does not read the stream (`stream: false`) is sent nothing: the MCP server and a
-        // runner that is not recording discard every frame, and an iOS session is ~34 Mbit/s of JPEG to do it with.
-        const holder = session.holderStream ? session.browserSocket : null
-        if (!holder && watchers.length === 0) return
-        const frameBuf = data as Buffer
-        // Audio rides the same socket (codec-tagged). Route it through a sender that YIELDS to
-        // video — it drops audio unless the socket is near-empty, so audio never inflates
-        // bufferedAmount enough to trip the video backpressure path. Must branch before the
-        // video dropper, which would (wrongly) treat audio as a droppable P-frame.
-        //
-        // **The holder's alone.** A watch page has no audio control, and audio a teammate did not ask
-        // to hear should not start playing in their tab.
-        if (hasEnvelope(frameBuf) && readEnvelopeFlags(frameBuf).codec === CODEC_AUDIO) {
-          if (!holder) return
-          patchRelayedAt(frameBuf, Date.now())
-          let onAudioDrop = this.audioDropHandlers.get(session.id)
-          if (!onAudioDrop) {
-            onAudioDrop = createRateLimitedDropWarn(logger, `${session.id} audio`)
-            this.audioDropHandlers.set(session.id, onAudioDrop)
-          }
-          sendAudioYieldingToVideo(holder, frameBuf, onAudioDrop)
-          return
-        }
-        let onDrop = this.dropHandlers.get(session.id)
-        if (!onDrop) {
-          onDrop = createRateLimitedDropWarn(logger, session.id)
-          this.dropHandlers.set(session.id, onDrop)
-        }
-        const requestIdr = this.idrRequester(session.id)
-        // JPEG and H.264 IDRs are resync points; only P-frames must wait for a keyframe after a drop.
-        // Patched once: every recipient is sent the same buffer, so it carries one relay timestamp.
-        let isKeyframe = true
-        if (hasEnvelope(frameBuf)) {
-          patchRelayedAt(frameBuf, Date.now())
-          const flags = readEnvelopeFlags(frameBuf)
-          isKeyframe = flags.codec === CODEC_JPEG || flags.keyframe
-        }
-        if (holder) {
-          let dropper = this.droppers.get(session.id)
-          if (!dropper) {
-            dropper = createKeyframeAwareSender()
-            this.droppers.set(session.id, dropper)
-          }
-          dropper.send(holder, frameBuf, this.backpressureBytes, isKeyframe, onDrop, requestIdr)
-        }
-        // **No IDR request on a watcher's drop**, and its own drop warning. An IDR changes the encoder's
-        // output for everyone, so a watcher on a slow link asking for one on every drain would cost the
-        // holder up to two forced keyframes a second — the slow-watcher-hurts-holder case the separate
-        // sender exists to prevent, by another route. A watcher resyncs on the next periodic keyframe.
-        if (watchers.length > 0) {
-          let onWatcherDrop = this.dropHandlers.get(`${session.id} watchers`)
-          if (!onWatcherDrop) {
-            onWatcherDrop = createRateLimitedDropWarn(logger, `${session.id} watchers`)
-            this.dropHandlers.set(`${session.id} watchers`, onWatcherDrop)
-          }
-          for (const w of watchers) {
-            this.watcherDropper(w, session.id).send(w, frameBuf, this.backpressureBytes, isKeyframe, onWatcherDrop)
-          }
-        }
+        this.streams.forward(ws, data as Buffer)
         return
       }
       let parsed: unknown
@@ -1292,7 +1095,7 @@ export class RelayServer {
 
       // A watcher leaving changes nothing for the session it watched — no release, no timer, no IDR.
       this.sessions.removeWatcherSocket(ws)
-      this.watcherDroppers.delete(ws)
+      this.streams.forgetWatcherSocket(ws)
 
       // Browser socket disconnected → release **every** session it held, each with its own idle timer.
       //
@@ -1468,7 +1271,7 @@ export class RelayServer {
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {
-        if (this.sessions.removeWatcher(msg.sessionId, ws)) this.forgetWatcherDropper(ws, msg.sessionId)
+        if (this.sessions.removeWatcher(msg.sessionId, ws)) this.streams.forgetWatcher(ws, msg.sessionId)
         break
       }
       // ── the two session commands, gated but not answered ───────────────────────────────────────
@@ -2966,7 +2769,7 @@ export class RelayServer {
       // what keeps the two callers from having two policies.
       // Not for a holder that takes no frames: the keyframe would go to watchers alone, and it would spend the
       // throttle window a watcher's own `watch:start` request needs.
-      if (session.holderStream) this.idrRequester(session.id)()
+      if (session.holderStream) this.streams.requestIdr(session.id)
       // And ask what the device's network is doing (#614). `NetworkState` is agent-produced and is not
       // among the three replayed above, so without this a viewer that reconnects has no way to learn
       // whether the device is offline and its control renders in a guessed position.
@@ -2986,7 +2789,7 @@ export class RelayServer {
       // skipping safe is not the agent's silence but the viewer's: with `readySent` false the
       // `device:ready` above is not replayed either, so nothing is rendering a live device to be wrong
       // about. `deviceStatus` is not the fix — the comment on `device:ready` says why (#440).
-      if (hasCapability(session.agentCapabilities, 'network-control')) this.networkStateRequester(session.id)()
+      if (hasCapability(session.agentCapabilities, 'network-control')) this.networkStates.request(session.id)
     }
   }
 
@@ -3023,23 +2826,8 @@ export class RelayServer {
       sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
       // Through the session's throttled requester, as the re-join does: a watcher arriving mid-GOP needs
       // a keyframe, and a socket starting watches repeatedly must not turn into a stream of IDRs.
-      this.idrRequester(session.id)()
+      this.streams.requestIdr(session.id)
     }
-  }
-
-  /** The keyframe-aware sender for one watcher of one session — see `watcherDroppers`. */
-  private watcherDropper(ws: WebSocket, sessionId: string): KeyframeAwareSender {
-    let bySession = this.watcherDroppers.get(ws)
-    if (!bySession) { bySession = new Map(); this.watcherDroppers.set(ws, bySession) }
-    let dropper = bySession.get(sessionId)
-    if (!dropper) { dropper = createKeyframeAwareSender(); bySession.set(sessionId, dropper) }
-    return dropper
-  }
-
-  private forgetWatcherDropper(ws: WebSocket, sessionId: string): void {
-    const bySession = this.watcherDroppers.get(ws)
-    bySession?.delete(sessionId)
-    if (bySession?.size === 0) this.watcherDroppers.delete(ws)
   }
 
   /**
