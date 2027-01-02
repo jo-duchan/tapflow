@@ -10,8 +10,8 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
-import type { RelayedTouchEnd, TouchLanding, TouchObservation, UiFieldRead } from '@tapflowio/protocol'
-import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, KeyboardState, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
+import type { RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
+import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
@@ -24,7 +24,7 @@ import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protoc
 import { Router, json } from './router.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
-import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
+import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress } from './lib/clientAddress.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
 import { isCsrfBlocked, isCrossSiteWebSocket } from './lib/csrf.js'
@@ -112,10 +112,11 @@ import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, han
 import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
-import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
+import { CaptureStore, type Holder } from './capture/CaptureStore.js'
 import { captureHolder } from './capture/holder.js'
 import { FlowCapturePreference } from './capture/preference.js'
 import { DeviceReads } from './DeviceReads.js'
+import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
@@ -364,18 +365,16 @@ export class RelayServer {
   private readonly warnedDroppedDefaults = new Set<string>()
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
+  private readonly fieldReads: FieldReads
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
   private readonly flowCapturePref = new FlowCapturePreference()
   private readonly captures = new CaptureStore({
     isEnabled: (user) => this.flowCapturePref.isEnabled(user),
     chromeOf: (sessionId) => this.sessions.get(sessionId)?.chromeData,
     offlineOf: (sessionId) => this.sessions.get(sessionId)?.networkOffline,
-    readField: (sessionId) => this.readField(sessionId),
-    readKeyboard: (sessionId) => this.readKeyboard(sessionId),
+    readField: (sessionId) => this.fieldReads.readField(sessionId),
+    readKeyboard: (sessionId) => this.fieldReads.readKeyboard(sessionId),
   })
-  /** Flow Capture's reads of a focused field (#1135), by request id. Answered only by the session's own agent. */
-  private pendingFieldReads = new Map<string, { agentSocket: WebSocket; resolve: (read: FieldRead) => void }>()
-  private pendingKeyboardReads = new Map<string, { agentSocket: WebSocket; resolve: (keyboard: KeyboardState) => void }>()
   /**
    * Who asked for each correlated `device:shutdown` still waiting on its agent (#567). The agent's answer
    * goes to the session's `browserSocket`, and a caller that never joined — an MCP client shutting down a
@@ -491,6 +490,7 @@ export class RelayServer {
       },
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
+    this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
     this.uploadedFiles = new UploadedFiles(this.uploadsDir)
@@ -686,7 +686,7 @@ export class RelayServer {
     this.router.post('/api/v1/sessions/:sessionId/reach',
       (req, res, params) => this.deviceReads.reach(req, res, params))
     this.router.get('/api/v1/sessions/:sessionId/field',
-      (req, res, params) => this.handleGetField(req, res, params))
+      (req, res, params) => this.fieldReads.serve(req, res, params))
   }
 
   pushLog(msg: string): void {
@@ -1485,8 +1485,8 @@ export class RelayServer {
       case 'ui:tree:response':   this.deviceReads.uiTreeDone(msg); break
       case 'ui:tree:error':      this.deviceReads.uiTreeFailed(msg); break
       case 'ui:reach:response':  this.deviceReads.reachDone(ws, msg); break
-      case 'ui:field:response':  this.handleUIFieldResponse(ws, msg); break
-      case 'ui:keyboard:response': this.handleUIKeyboardResponse(ws, msg); break
+      case 'ui:field:response':  this.fieldReads.fieldDone(ws, msg); break
+      case 'ui:keyboard:response': this.fieldReads.keyboardDone(ws, msg); break
       case 'capture:touched':    this.handleCaptureTouched(ws, msg); break
       case 'capture:landed':     this.handleCaptureLanded(ws, msg); break
       case 'capture:missed':     this.handleCaptureMissed(ws, msg); break
@@ -4137,64 +4137,6 @@ export class RelayServer {
     this.tellWatchersAction(sessionId, { kind: 'launch' })
   }
 
-  /**
-   * Ask the session's agent for its keyboard-focused text field, for Flow Capture. `null` when the agent cannot answer
-   * (no `field-value`, not connected): the capture then holds no read, which reads as "not read", never as a value.
-   * The answer is the field's whole contents (an app's or AutoFill's text included), and goes into the capture only —
-   * never forwarded, never logged.
-   */
-  private readField(sessionId: string): Promise<FieldRead> | null {
-    const session = this.sessions.get(sessionId)
-    if (!session || !hasCapability(session.agentCapabilities, 'field-value') || session.agentSocket.readyState !== WebSocket.OPEN) return null
-    // Not gated by the Mac's memory: no agent that names `field-value` starts anything on the Mac to answer. iOS reads
-    // from inside the app (plus one short `simctl spawn` for the keyboard language), Android through a server on the
-    // device. The gate was drawn for a runner-backed iOS read that never shipped.
-    const agentSocket = session.agentSocket
-    const requestId = randomUUID()
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.pendingFieldReads.delete(requestId); resolve({ field: null, reason: 'failed' }) }, FIELD_READ_TIMEOUT_MS)
-      this.pendingFieldReads.set(requestId, {
-        agentSocket,
-        resolve: (read) => { clearTimeout(timer); this.pendingFieldReads.delete(requestId); resolve(read) },
-      })
-      sendTo(agentSocket, { type: 'ui:field:request', sessionId, requestId })
-    })
-  }
-
-  private handleUIFieldResponse(ws: WebSocket, msg: Inbound<'ui:field:response'>): void {
-    const pending = this.pendingFieldReads.get(msg.requestId)
-    // The session's own agent only: another agent naming this id must not write into a person's capture.
-    if (!pending || pending.agentSocket !== ws) return
-    // A secure field's value is dropped here too, whatever an agent sent: the protocol promises it is never kept.
-    const field = msg.field?.secure ? (({ value: _v, ...rest }) => rest)(msg.field) : msg.field
-    pending.resolve({
-      field,
-      ...(msg.reason !== undefined ? { reason: msg.reason } : {}),
-      ...(msg.keyboard !== undefined ? { keyboard: msg.keyboard } : {}),
-      ...(msg.language !== undefined ? { language: msg.language } : {}),
-    })
-  }
-
-  /**
-   * Ask the session's agent where the soft keyboard is, for Flow Capture to tell a tap on it from a tap on the app.
-   * `null` when the agent cannot answer; `{ shown: null }` (unknown) when it does not in time.
-   */
-  private readKeyboard(sessionId: string): Promise<KeyboardState> | null {
-    const session = this.sessions.get(sessionId)
-    if (!session || !hasCapability(session.agentCapabilities, 'keyboard-state') || session.agentSocket.readyState !== WebSocket.OPEN) return null
-    // Not gated by the Mac's memory, for the reason `readField` gives.
-    const agentSocket = session.agentSocket
-    const requestId = randomUUID()
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.pendingKeyboardReads.delete(requestId); resolve({ shown: null }) }, FIELD_READ_TIMEOUT_MS)
-      this.pendingKeyboardReads.set(requestId, {
-        agentSocket,
-        resolve: (keyboard) => { clearTimeout(timer); this.pendingKeyboardReads.delete(requestId); resolve(keyboard) },
-      })
-      sendTo(agentSocket, { type: 'ui:keyboard:request', sessionId, requestId })
-    })
-  }
-
   /** What a recorded touch hit, from inside the app (record-time observation). Only the session's own agent says so. */
   private handleCaptureTouched(ws: WebSocket, msg: Inbound<'capture:touched'>): void {
     const session = this.sessions.get(msg.sessionId)
@@ -4252,60 +4194,6 @@ export class RelayServer {
       sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
     }
-  }
-
-  private handleUIKeyboardResponse(ws: WebSocket, msg: Inbound<'ui:keyboard:response'>): void {
-    const pending = this.pendingKeyboardReads.get(msg.requestId)
-    if (!pending || pending.agentSocket !== ws) return
-    pending.resolve(msg.keyboard)
-  }
-
-  /**
-   * The focused field, for a flow's `assertField` (#1486). Its value can be what nothing on screen shows (a hidden field
-   * behind a PIN's boxes), so it is answered only to the session's holder, never to any other client with `view` the
-   * tree and screenshot are open to. Never logged; a secure field's value is dropped by `handleUIFieldResponse`.
-   */
-  private async handleGetField(req: http.IncomingMessage, res: http.ServerResponse, params: Record<string, string>): Promise<void> {
-    const auth = requireViewAuth(req, res)
-    if (!auth) return
-    const session = this.sessions.get(params.sessionId)
-    if (!session) { json(res, 404, { error: 'Session not found' }); return }
-    const viaCookie = getAuth(req) !== null
-    // A tool on the relay's own Mac holds its sessions as `anon` (the handshake reads no PAT on loopback), so the holder
-    // there is told apart by being local, as the handshake tells it: not through the tunnel, and not a browser. A browser
-    // sends no Origin on a same-origin GET, so a page is told by its cookie and its Sec-Fetch headers, as the handshake
-    // gives a browser on loopback no trust of its own.
-    const localTool = session.ownerUser === 'anon' && !viaCookie && req.headers.origin === undefined
-      && req.headers['sec-fetch-site'] === undefined && resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal
-    // A person's session is read by their browser only, as their capture is: their `view` PAT is what their MCP server
-    // and CI hold, and the field holds what they typed.
-    const personWithoutCookie = !isAiClientKind(session.holderKind) && !viaCookie
-    if (session.ownerUser === null || personWithoutCookie || (session.ownerUser !== String(auth.userId) && !localTool)) {
-      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
-      return
-    }
-    if (session.deviceStatus === 'shutdown') { json(res, 409, { error: 'Device is not booted' }); return }
-    if (!hasCapability(session.agentCapabilities, 'field-value')) {
-      json(res, 200, { field: null, reason: 'unsupported' } satisfies UiFieldRead)
-      return
-    }
-    const holder = session.owner
-    const read = this.readField(session.id)
-    if (!read) { json(res, 502, { error: 'Agent offline' }); return }
-    const { field, reason } = await read
-    // The agent answers up to FIELD_READ_TIMEOUT_MS later (iOS reads when the app takes the request), and the field may
-    // by then hold what the next holder typed: answered only while the client that asked still holds the session.
-    if (this.sessions.get(params.sessionId)?.owner !== holder) {
-      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
-      return
-    }
-    const body: UiFieldRead = {
-      field: field
-        ? { identifier: field.identifier, placeholder: field.placeholder, secure: field.secure, ...(field.value !== undefined && !field.secure ? { value: field.value } : {}) }
-        : null,
-      ...(reason !== undefined ? { reason } : {}),
-    }
-    json(res, 200, body)
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

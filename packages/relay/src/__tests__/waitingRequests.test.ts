@@ -271,7 +271,7 @@ describe('a request still waiting when something goes away', () => {
       const browser = await join(agent.sessionId)
       holdTime()
       const answer = vi.fn()
-      void (server as unknown as { readKeyboard(id: string): Promise<unknown> }).readKeyboard(agent.sessionId).then(answer)
+      void (server as unknown as { fieldReads: { readKeyboard(id: string): Promise<unknown> } }).fieldReads.readKeyboard(agent.sessionId).then(answer)
       const { requestId } = await waitForType<Asked>(agent.ws, 'ui:keyboard:request')
       return { agent, browser, answer, said: JSON.stringify({ type: 'ui:keyboard:response', sessionId: agent.sessionId, requestId, keyboard: { shown: false } }) }
     }

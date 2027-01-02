@@ -15,6 +15,8 @@ import type { AgentRegistered, UiFieldRequest } from '@tapflowio/protocol'
 
 const VIEW_PAT = 'tflw_pat_field_view'
 
+type CaptureReads = { readField(id: string): Promise<unknown> | null; readKeyboard(id: string): Promise<unknown> | null }
+
 describe('GET /api/v1/sessions/:sessionId/field', () => {
   let server: RelayServer
   let relayPort: number
@@ -48,13 +50,13 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
     await server.stop()
   })
 
-  async function agentWith(capabilities: string[]) {
+  async function agentWith(capabilities: string[], status: 'booted' | 'shutdown' = 'booted') {
     const agent = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(agent)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: `field-${seq}`, capabilities,
-      devices: [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
+      devices: [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status }],
     }))
     const sessionId = (await waitForType<AgentRegistered>(agent, 'agent:registered')).registeredSessions[0]!.sessionId
     return { agent, sessionId }
@@ -67,7 +69,11 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'session:start', sessionId, clientKind }))
     await waitForType(ws, 'session:joined')
+    return ws
   }
+
+  /** What Flow Capture calls, which has no route of its own. */
+  const reads = () => (server as unknown as { fieldReads: CaptureReads }).fieldReads
 
   /** The agent answers the next field read with `answer`. */
   function answers(agent: WebSocket, sessionId: string, answer: Record<string, unknown>) {
@@ -142,6 +148,56 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
     // A browser on the Mac sends no Origin on a same-origin GET: its cookie, or its Sec-Fetch headers, tell it apart.
     expect((await read(relayPort, sessionId, { cookie: cookieFor(2) })).status).toBe(403)
     expect((await read(relayPort, sessionId, { ...bearer, 'sec-fetch-site': 'same-origin' })).status).toBe(403)
+  })
+
+  it('does not answer a local tool about a session someone signed in holds', async () => {
+    const { sessionId } = await agentWith(['field-value'])
+    await hold(sessionId, 2)
+    expect((await read(relayPort, sessionId, { authorization: `Bearer ${VIEW_PAT}` })).status).toBe(403)
+  })
+
+  it('does not take a client behind a trusted proxy for a local tool', async () => {
+    await server.stop()
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', trustedProxies: ['127.0.0.1'] })
+    await server.start()
+    relayPort = (server.address() as net.AddressInfo).port
+    const { agent, sessionId } = await agentWith(['field-value'])
+    const tool = new WebSocket(`ws://127.0.0.1:${relayPort}/?client=tool-${seq}`)
+    open.push(tool)
+    await waitForOpen(tool)
+    tool.send(JSON.stringify({ type: 'session:start', sessionId, clientKind: 'flow-runner' }))
+    await waitForType(tool, 'session:joined')
+    answers(agent, sessionId, { field: null, reason: 'no-focus' })
+    const bearer = { authorization: `Bearer ${VIEW_PAT}` }
+    expect((await read(relayPort, sessionId, { ...bearer, 'x-forwarded-for': '203.0.113.9' })).status).toBe(403)
+    expect((await read(relayPort, sessionId, bearer)).status).toBe(200)
+  })
+
+  it('is refused when the device is shut down', async () => {
+    const { sessionId } = await agentWith(['field-value'], 'shutdown')
+    await hold(sessionId, 1)
+    expect(await get(sessionId, 1)).toEqual({ status: 409, body: { error: 'Device is not booted' } })
+  })
+
+  it('is not asked while the agent is away, nor is the keyboard', async () => {
+    const { agent, sessionId } = await agentWith(['field-value', 'keyboard-state'])
+    const holder = await hold(sessionId, 1)
+    agent.close()
+    await waitForType(holder, 'session:agent-away')
+    expect(await get(sessionId, 1)).toEqual({ status: 502, body: { error: 'Agent offline' } })
+    expect(reads().readKeyboard(sessionId)).toBeNull()
+  })
+
+  it('does not ask for the keyboard of an agent that cannot tell', async () => {
+    const { sessionId } = await agentWith(['field-value'])
+    expect(reads().readKeyboard(sessionId)).toBeNull()
+  })
+
+  it('hands a capture the keyboard and its language with the field', async () => {
+    const { agent, sessionId } = await agentWith(['field-value'])
+    const answer = { field: null, reason: 'no-focus', keyboard: { shown: false }, language: 'en_US' }
+    answers(agent, sessionId, answer)
+    expect(await reads().readField(sessionId)).toEqual(answer)
   })
 
   // CodeRabbit on #1504: iOS reads the field when the app takes the request, so the answer can hold what the next
