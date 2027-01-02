@@ -650,7 +650,7 @@ export class SessionManager {
     // `clearStreamSocket` returns early when there is no stream socket, and a session that was
     // never streamed has none — so this cannot be left to it.
     session.readySent = false
-    // Same argument as `readySent`, two fields over: `handleSessionStart` replays both to a browser
+    // Same argument as `readySent`, two fields over: `SessionSeats.start` replays both to a browser
     // that joins now, and both were measured by the process that just died. A viewer's own
     // `device:boot` would clear them a moment later via `device:booting`, but an MCP-attached
     // session never boots on its own and would keep them for as long as it lives.

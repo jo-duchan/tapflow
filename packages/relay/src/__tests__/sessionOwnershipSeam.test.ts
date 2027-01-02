@@ -399,7 +399,7 @@ describe('session ownership seam', () => {
 
   it('asks nothing for a session that never announced a ready device', async () => {
     // The control. Without it the assertion above passes on a relay that fires the request from the
-    // top of `handleSessionStart`, which would reach a session with no device at all.
+    // top of `SessionSeats.start`, which would reach a session with no device at all.
     //
     // Mutation: hoisting the call out of the `readySent` block fails here.
     const { agent, sessionIds } = await registerAgent('seam-net-2', 1, NETWORK_AGENT)

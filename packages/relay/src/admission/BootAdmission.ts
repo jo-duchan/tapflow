@@ -182,7 +182,7 @@ export class BootAdmission {
 
   /**
    * What a person picking one of this agent's devices would meet, summarised for the Mac card. The same reading
-   * `handleSessionStart` applies, with its memory exemption: a person rejoining a device the relay has up
+   * `SessionSeats.start` applies, with its memory exemption: a person rejoining a device the relay has up
    * (`readySent`) is not held to memory, so memory alone blocks the Mac only when there is no such device.
    */
   macAdmission(group: Session[]): MacAdmission {

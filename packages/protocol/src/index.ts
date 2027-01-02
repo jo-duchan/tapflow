@@ -1625,7 +1625,7 @@ export interface SessionRebound {
  *
  * **Required, unlike `InputErrorReason`.** That one is permanently optional because its producer set is
  * open by design — a third-party platform registers through `AgentRegistry.register()` and may predate
- * the field. This one has a single producer: the relay, at three sites in `handleSessionStart`. So the
+ * the field. This one has a single producer: the relay, at three sites in `SessionSeats.start`. So the
  * compiler can insist, and it does — `sendTo` takes `RelayOutbound`.
  */
 export type SessionStartFailure =
@@ -1639,7 +1639,7 @@ export type SessionStartFailure =
 /**
  * The answer to a `session:start` the relay refused. **Not a general escape hatch**, which is what this
  * comment used to claim — and the claim could not coexist with `SessionStartFailure`'s, one screen up, that
- * the reason has a single producer inside `handleSessionStart`. Both were in HEAD at once for two months.
+ * the reason has a single producer inside `SessionSeats.start`. Both were in HEAD at once for two months.
  *
  * L5c settled it by removing the general role rather than the specific one: a request that names no session
  * is now **dropped at the relay's door** — by the inbound schema since #444 — because answering it would ship a frame whose own

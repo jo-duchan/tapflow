@@ -45,7 +45,7 @@ function isSessionStartFailure(v: unknown): v is SessionStartFailure {
  * The three want different responses, which is why the prose was never enough — but this class
  * deliberately does **not** rank them. A draft exposed a `retryable` getter that was true for
  * `session-busy` alone, and reading the relay refutes it in both directions: `session-busy` is another
- * browser socket being open (`handleSessionStart`), which is a person holding the device in the dashboard
+ * browser socket being open (`SessionSeats.start`), which is a person holding the device in the dashboard
  * and can last hours, while `agent-resources-exhausted` is a *sampled* CPU/memory reading over 80% — a
  * build spike that clears in seconds and is re-read on the next attempt. The transient one was the one
  * marked permanent.
@@ -403,7 +403,7 @@ export class RelayClient extends SessionChannel {
     if (msg['type'] !== 'error') return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']) }
     // `reason` is what #506 added this field for: the dashboard was branching on the free prose, handled two
     // of the three wordings, and dropped `Session busy` silently. This client was still reading the prose.
-    // It is **required** on `GenericError` — single producer, three sites in the relay's `handleSessionStart`
+    // It is **required** on `GenericError` — single producer, three sites in the relay's `SessionSeats.start`
     // — so `unknown` here means a relay predating it, not a legitimate absence.
     const reason = msg['reason']
     throw new SessionJoinError(

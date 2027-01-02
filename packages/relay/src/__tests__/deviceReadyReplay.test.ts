@@ -91,7 +91,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
 
     // Both waits are created **before** the send, and that is load-bearing rather than style: the
     // recording `waitForType` reads from is attached by its first call, so a reply that arrives before
-    // that call is not queued anywhere and the wait hangs. `handleSessionStart` sends the join and both
+    // that call is not queued anywhere and the wait hangs. `SessionSeats.start` sends the join and both
     // replays in one turn, so awaiting them one after the other flakes — measured, once.
     const chrome = waitForType<SessionChrome>(browser, 'session:chrome')
     const info = waitForType<SessionDeviceInfo>(browser, 'session:deviceInfo')
