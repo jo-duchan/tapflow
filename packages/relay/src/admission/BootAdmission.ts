@@ -17,8 +17,12 @@ import { noteColdBoot } from './lastBoot.js'
 
 const logger = createLogger('relay')
 
-const _parsedThreshold = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
-const RESOURCE_THRESHOLD = Number.isFinite(_parsedThreshold) ? _parsedThreshold : 80
+/** `TAPFLOW_RESOURCE_THRESHOLD_PERCENT`, else 80. Read when the relay is built, not when this file loads: the data
+ *  directory's `.env` is loaded by `lib/config.ts`, which an import order can put after this file. */
+function resourceThreshold(): number {
+  const parsed = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
+  return Number.isFinite(parsed) ? parsed : 80
+}
 
 /** The prose on a refused boot. Clients act on `reason`; this is for the person reading a log. */
 export const BOOT_REFUSAL_MESSAGES: Record<BootRefusalReason, string> = {
@@ -51,6 +55,7 @@ export class BootAdmission {
   private readonly gate: HostBootGate<HeldBoot>
   private timer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
+  private readonly threshold = resourceThreshold()
 
   constructor(
     private readonly deps: BootAdmissionDeps,
@@ -170,8 +175,8 @@ export class BootAdmission {
     if (session.agentSocket.readyState !== WebSocket.OPEN) return null
     const resources = this.deps.sessions.getResources(session.agentSocket)
     if (!resources) return null
-    const cpuOver = resources.cpuPercent > RESOURCE_THRESHOLD && !this.gate.isBooting(hostKeyOf(session))
-    const memOver = (resources.memUsedMB / resources.memTotalMB) * 100 > RESOURCE_THRESHOLD
+    const cpuOver = resources.cpuPercent > this.threshold && !this.gate.isBooting(hostKeyOf(session))
+    const memOver = (resources.memUsedMB / resources.memTotalMB) * 100 > this.threshold
     return { cpuOver, memOver, over: cpuOver || memOver }
   }
 

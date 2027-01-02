@@ -59,7 +59,10 @@ describe('BootAdmission', () => {
     forget.mockImplementation(note('forget')); evict.mockImplementation(note('evict'))
     const send = agent.send
     agent.send = (data: string) => { order.push(`send ${(JSON.parse(data) as Sent)['type'] as string}`); send(data) }
-    boots = new BootAdmission({
+    boots = build()
+  })
+  const build = () =>
+    new BootAdmission({
       sessions: { getResources: () => resources as never, noteBootSent },
       capacity: { planFor, evict, freeOneForMemory: free },
       pendingBoots: { remember },
@@ -69,7 +72,6 @@ describe('BootAdmission', () => {
       dispatchTarget: (_ws, id) => (refusal === null ? { ok: true, session: sessions.get(id)! } : { ok: false, message: refusal }),
       isExternal: (ws) => ws !== person,
     })
-  })
   afterEach(() => { boots.stop(); vi.useRealTimers() })
 
   describe('the boot the agent is sent', () => {
@@ -270,6 +272,17 @@ describe('BootAdmission', () => {
       expect(load(80, 80)).toEqual({ cpuOver: false, memOver: false, over: false })
       expect(load(81, 80)).toEqual({ cpuOver: true, memOver: false, over: true })
       expect(load(80, 81)).toEqual({ cpuOver: false, memOver: true, over: true })
+    })
+
+    // The data directory's `.env` is loaded after some modules are, so the limit is read when the relay is built.
+    it.each([['55', 56, true], ['55', 55, false], ['a lot', 81, true], ['a lot', 80, false]])('takes the limit the environment sets by then: %s', (value, cpuPercent, over) => {
+      vi.stubEnv('TAPFLOW_RESOURCE_THRESHOLD_PERCENT', value)
+      try {
+        resources = { cpuPercent, memUsedMB: 1, memTotalMB: 100 }
+        expect(build().loadOf(device('a'))?.over).toBe(over)
+      } finally {
+        vi.unstubAllEnvs()
+      }
     })
 
     it('leaves the CPU out while a boot is what uses it', () => {
