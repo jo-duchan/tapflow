@@ -106,7 +106,7 @@ describe('GET /api/v1/build-download', () => {
 
   /** Reaches into the running server's store, which is what `app:install` would have minted from. */
   function mint(filePath = buildFile, buildId = 1): string {
-    return (server as unknown as { uploadedFiles: UploadedFiles }).uploadedFiles.ticketFor(buildId, filePath)
+    return (server as unknown as { front: { deps: { uploadedFiles: UploadedFiles } } }).front.deps.uploadedFiles.ticketFor(buildId, filePath)
   }
 
   // **This is the routing test.** Asserting the body rather than the status is the point: register

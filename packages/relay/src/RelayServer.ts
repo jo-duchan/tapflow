@@ -1,6 +1,5 @@
 import http from 'http'
 import https from 'https'
-import os from 'os'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { WebSocketServer, WebSocket } from 'ws'
@@ -12,19 +11,11 @@ import { automatedCapOverride, DeviceCapacity } from './admission/DeviceCapacity
 import { DeviceLease } from './admission/DeviceLease.js'
 import { directionOf, parseInbound } from '@tapflowio/protocol/validate'
 import type { ParsedInbound, ParseResult } from '@tapflowio/protocol/validate'
-import { Router, json } from './router.js'
-import { requireViewAuth, requireAuth } from './middleware/auth.js'
 import { WS_AGENT_OWNER_REASON, WS_SCOPE_REASON, type AuthChange } from './lib/connectionAuth.js'
 import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress } from './lib/clientAddress.js'
-import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked } from './lib/csrf.js'
-import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
-import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
-import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
+import { forTeammates, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
 import { getDb } from './db.js'
-import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
-import { handleVerify, handleAccept } from './api/invitations.js'
 import { createLogger } from '@tapflowio/agent-core'
 import { acquireLoopStallWatch, DEFAULT_BACKPRESSURE_BYTES } from '@tapflowio/agent-core/utils'
 
@@ -37,22 +28,12 @@ export function clientClaimOf(url: string | undefined): string | null {
   return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
 }
 
-import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
-import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
+import { purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
-import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
-import { handleDeviceFavourite, handlePutDevicePrefs } from './api/devicePrefs.js'
-import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
-import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
-import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
-import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
-import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
-import { handleUpdateProfile } from './api/profile.js'
-import { handleUploadRecording, handleListRecordings, handleDownloadRecording, purgeExpiredRecordings } from './api/recordings.js'
-import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, handleVideoIndex, purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor, videoSummaries } from './api/runVideos.js'
-import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
-import { handleListAgents, handleGetAgentResources } from './api/agents.js'
-import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
+import { sweepOrphanCommentAttachments } from './api/comments.js'
+import { purgeExpiredRecordings } from './api/recordings.js'
+import { purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor } from './api/runVideos.js'
+import { abandonRunsOf, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { CaptureStore } from './capture/CaptureStore.js'
 import { CaptureRelay } from './capture/CaptureRelay.js'
 import { FlowCapturePreference } from './capture/preference.js'
@@ -81,6 +62,7 @@ import { ResourceHistory } from './ResourceHistory.js'
 import { ownershipRefusal, refuseMalformed } from './refusals.js'
 import { SocketCredentials } from './SocketCredentials.js'
 import { HeartbeatSweep } from './HeartbeatSweep.js'
+import { HttpFront } from './HttpFront.js'
 import { SocketLiveness } from './SocketLiveness.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
@@ -134,14 +116,10 @@ export class RelayServer {
   private tunnelServer: http.Server | https.Server | null = null
   private wss: WebSocketServer
   private sessions: SessionManager
-  private readonly staticFiles: StaticFiles
-  private uploadsDir: string
-  private router: Router
+  private readonly front: HttpFront
   private readonly resourceHistory = new ResourceHistory()
   private readonly log: RelayLog
-  private recordingsDir: string = ''
-  private runScreenshotsDir: string = ''
-  private runVideosDir: string = ''
+  private readonly dirs: BuildFileDirs
   private purgeRecordingsTimer: ReturnType<typeof setInterval> | null = null
   private purgeBuildsTimer: ReturnType<typeof setInterval> | null = null
   private releaseStallWatch: (() => void) | null = null
@@ -183,7 +161,6 @@ export class RelayServer {
   private readonly heartbeat: HeartbeatSweep
   private readonly capacity: DeviceCapacity
   private readonly corsAllowed: Set<string>
-  private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
   private readonly streams: StreamRelay
@@ -248,13 +225,18 @@ export class RelayServer {
       ownsSession: (ws, session) => this.ownsSession(ws, session),
     })
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
-    this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
-    this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
-    this.uploadedFiles = new UploadedFiles(this.uploadsDir)
+    const uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
+    this.dirs = {
+      uploadsDir,
+      recordingsDir: path.join(uploadsDir, '../recordings'),
+      runScreenshotsDir: runScreenshotsDirFor(uploadsDir),
+      runVideosDir: runVideosDirFor(uploadsDir),
+    }
+    const uploadedFiles = new UploadedFiles(uploadsDir)
     this.installs = new Installs({
       sessions: this.sessions,
-      uploadsDir: this.uploadsDir,
-      uploadedFiles: this.uploadedFiles,
+      uploadsDir,
+      uploadedFiles,
       appLogs: this.appLogs,
       captures: this.captures,
       watchers: this.watchers,
@@ -356,10 +338,31 @@ export class RelayServer {
       deviceLists: this.deviceLists,
       log: this.log,
     })
-    this.router = new Router()
-    this.registerRoutes()
+    this.front = new HttpFront({
+      dirs: this.dirs,
+      corsAllowed: this.corsAllowed,
+      trustedProxies: options.trustedProxies ?? [],
+      tunnel: options.tunnel,
+      listeningPort: () => {
+        const addr = this.httpServer.address()
+        return typeof addr === 'object' && addr !== null ? addr.port : options.port
+      },
+      remoteAddressOf: (req) => this.remoteAddressOf(req),
+      onAuthChanged: (affected) => this.onAuthChanged(affected),
+      runHolders: this.runHolders,
+      sessions: this.sessions,
+      installs: this.installs,
+      captures: this.captures,
+      flowCapturePref: this.flowCapturePref,
+      deviceReads: this.deviceReads,
+      fieldReads: this.fieldReads,
+      uploadedFiles,
+      staticFiles: new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public')),
+      proxyWarnings: this.proxyWarnings,
+      log: this.log,
+    })
     // WebCodecs는 secure context(HTTPS)에서만 동작 — tls가 주어지면 https로 종단하고 WSS가 자동 승계한다.
-    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => this.handleRequest(req, res)
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => this.front.handle(req, res)
     this.httpServer = options.tls
       ? https.createServer({ cert: options.tls.cert, key: options.tls.key }, handler)
       : http.createServer(handler)
@@ -390,167 +393,6 @@ export class RelayServer {
     }
   }
 
-  private registerRoutes(): void {
-    const u = this.uploadsDir
-
-    // auth
-    this.router.get('/api/v1/auth/status', (req, res) => handleAuthStatus(req, res, this.options.trustedProxies ?? []))
-    this.router.post('/api/v1/auth/init', (req, res) => handleInit(req, res, this.options.trustedProxies ?? []))
-    this.router.get('/api/v1/auth/me', handleMe)
-    this.router.post('/api/v1/auth/login', (req, res) => handleLogin(req, res, this.options.trustedProxies ?? []))
-    this.router.post('/api/v1/auth/logout', handleLogout)
-    this.router.post('/api/v1/auth/change-password', (req, res) => handleChangePassword(req, res, this.onAuthChanged))
-    this.router.get('/api/v1/auth/reset-password/verify', handleVerifyReset)
-    this.router.post('/api/v1/auth/reset-password', (req, res) => handleDoReset(req, res, this.onAuthChanged))
-
-    // invitations
-    this.router.get('/api/v1/invitations/verify', handleVerify)
-    this.router.post('/api/v1/invitations/accept', (req, res) => handleAccept(req, res, u))
-
-    // apps
-    this.router.get('/api/v1/apps', handleListApps)
-    this.router.post('/api/v1/apps', handleCreateApp)
-    this.router.patch('/api/v1/apps/:id', handleUpdateApp)
-    this.router.post('/api/v1/apps/:id/merge', handleMergeApp)
-    this.router.post('/api/v1/apps/:id/split', handleSplitApp)
-    this.router.put('/api/v1/device-prefs', handlePutDevicePrefs)
-    this.router.put('/api/v1/device-favourites', handleDeviceFavourite)
-    this.router.delete('/api/v1/device-favourites', handleDeviceFavourite)
-    this.router.delete('/api/v1/apps/:id', (req, res, params) => handleDeleteApp(req, res, params, this.buildFileDirs()))
-
-    // builds
-    this.router.get('/api/v1/builds', handleListBuilds)
-    this.router.get('/api/v1/builds/:id', handleGetBuild)
-    this.router.patch('/api/v1/builds/:id', handleUpdateBuild)
-    this.router.delete('/api/v1/builds/:id', (req, res, params) => handleDeleteBuild(req, res, params, {
-      dirs: this.buildFileDirs(),
-      runHolders: this.runHolders,
-      usageContext: () => ({
-        sessions: this.sessions.all(),
-        watchersOf: (sessionId) => this.sessions.watchersOf(sessionId),
-        hasInFlightInstall: (buildId) => this.installs.inUse(buildId),
-      }),
-      onDeleted: (buildId, info) => {
-        this.installs.buildDeleted(buildId)
-        forgetStartedFlowsOfStoppedRuns()
-        const codes = info.blockers.map((b) => b.reason).join(',') || 'none'
-        logger.info(`build deleted: buildId=${buildId} actorId=${info.actorId} force=${info.force} blockers=${codes}`)
-      },
-    }))
-    this.router.post('/api/v1/builds/:id/schedule-deletion', handleScheduleBuildDeletion)
-    this.router.delete('/api/v1/builds/:id/schedule-deletion', handleCancelBuildDeletion)
-    this.router.post('/api/v1/builds', (req, res) => handleUploadBuild(req, res, u))
-    // **Deliberately not under `/api/v1/builds/`.** `:id` compiles to `([^/]+)` and the router
-    // returns on the first registered match, so `/api/v1/builds/download` is captured by
-    // `/api/v1/builds/:id` as `id="download"` — `requireBuildAuth` then answers 401 to a ticketed
-    // agent carrying no PAT. Registration order could avoid it, which is exactly the objection:
-    // that makes the order load-bearing with nothing to say so.
-    this.router.get('/api/v1/build-download', (req, res) => this.uploadedFiles.serveBuild(req, res))
-
-    // webhooks (outbound build-status notifications)
-    this.router.get('/api/v1/webhooks', handleListWebhooks)
-    this.router.post('/api/v1/webhooks', handleCreateWebhook)
-    this.router.patch('/api/v1/webhooks/:id', handleUpdateWebhook)
-    this.router.delete('/api/v1/webhooks/:id', handleDeleteWebhook)
-
-    // comments
-    this.router.get('/api/v1/comments', handleListComments)
-    this.router.post('/api/v1/comments', (req, res) => handleCreateComment(req, res, u))
-    this.router.delete('/api/v1/comments/:id', (req, res, params) => handleDeleteComment(req, res, params, u))
-
-    // team
-    this.router.get('/api/v1/team/members', handleListMembers)
-    this.router.post('/api/v1/team/invite', (req, res) => handleInvite(req, res, this.options.tunnel))
-    this.router.patch('/api/v1/team/members/:id', (req, res, params) => handleUpdateMember(req, res, params, this.onAuthChanged))
-    this.router.delete('/api/v1/team/members/:id', (req, res, params) => handleDeleteMember(req, res, params, (change) => {
-      this.onAuthChanged(change)
-      // A removed member's typing goes with them, not when their device's countdown runs out.
-      if (change) { this.captures.sealUser(String(change.userId)); this.flowCapturePref.forget(String(change.userId)) }
-    }))
-    this.router.post('/api/v1/team/members/:id/send-reset', (req, res, params) => handleSendMemberReset(req, res, params, this.options.tunnel))
-
-    // tokens
-    this.router.get('/api/v1/tokens', handleListTokens)
-    this.router.post('/api/v1/tokens', handleCreateToken)
-    this.router.delete('/api/v1/tokens/:id', (req, res, params) => handleRevokeToken(req, res, params, this.onAuthChanged))
-
-    // settings
-    this.router.get('/api/v1/settings', (req, res) => handleGetSettings(req, res, this.runVideosDir))
-    this.router.patch('/api/v1/settings', (req, res) => handleUpdateSettings(req, res, u))
-    this.router.patch('/api/v1/profile', (req, res) => handleUpdateProfile(req, res, u))
-    this.router.patch('/api/v1/me/preferences', (req, res) => handleUpdatePreferences(req, res, this.captures, this.flowCapturePref))
-    this.router.post('/api/v1/sessions/:sessionId/capture/snapshot', (req, res, params) => handleTakeSnapshot(req, res, params, this.captures))
-    this.router.get('/api/v1/sessions/:sessionId/capture/snapshot', (req, res, params) => handleGetSnapshot(req, res, params, this.captures))
-    this.router.delete('/api/v1/sessions/:sessionId/capture/snapshot', (req, res, params) => handleDropSnapshot(req, res, params, this.captures))
-    this.router.put('/api/v1/sessions/:sessionId/capture/thumbnails/:requestId', (req, res, params) => handlePutThumbnail(req, res, params, this.captures))
-    this.router.get('/api/v1/sessions/:sessionId/capture/snapshot/thumbnails/:requestId', (req, res, params) => handleGetThumbnail(req, res, params, this.captures))
-    this.router.put('/api/v1/sessions/:sessionId/capture/pause', (req, res, params) => handlePause(req, res, params, this.captures))
-    this.router.delete('/api/v1/sessions/:sessionId/capture/pause', (req, res, params) => handlePause(req, res, params, this.captures))
-
-    // recordings
-    this.recordingsDir = path.join(u, '../recordings')
-    this.router.post('/api/v1/recordings/upload', (req, res) => handleUploadRecording(req, res, this.recordingsDir))
-    this.router.get('/api/v1/recordings', (req, res) => handleListRecordings(req, res))
-    this.router.get('/api/v1/recordings/:filename', (req, res) => handleDownloadRecording(req, res, this.recordingsDir))
-
-    // flow run records — written by `tapflow flow run`, read by the runs page
-    this.runScreenshotsDir = runScreenshotsDirFor(u)
-    this.router.post('/api/v1/runs', handleCreateRun)
-    this.router.get('/api/v1/runs', (req, res) => handleListRuns(req, res, this.runHolders))
-    this.router.get('/api/v1/runs/:id', (req, res, params) => handleGetRun(req, res, params, this.runHolders, videoSummaries))
-    this.router.post('/api/v1/runs/:id/device', handleReportDevice)
-    this.router.post('/api/v1/runs/:id/finish', handleFinishRun)
-    this.router.post('/api/v1/runs/:id/flows/:idx', handleReportFlow)
-    this.router.post('/api/v1/runs/:id/flows/:idx/start', handleStartFlow)
-    this.router.post('/api/v1/runs/:id/flows/:idx/screenshot', (req, res, params) => handleUploadFlowScreenshot(req, res, params, this.runScreenshotsDir))
-    this.router.get('/api/v1/runs/:id/flows/:idx/screenshot', (req, res, params) => handleGetFlowScreenshot(req, res, params, this.runScreenshotsDir))
-    // a flow's video (A4) — uploaded by the runner while the flow runs, kept by the retention policy
-    this.runVideosDir = runVideosDirFor(u)
-    this.router.post('/api/v1/runs/:id/flows/:idx/video/open', (req, res, params) => handleOpenVideo(req, res, params, this.runVideosDir))
-    this.router.post('/api/v1/runs/:id/flows/:idx/video/chunks/:seq', (req, res, params) => handleVideoChunk(req, res, params, this.runVideosDir, this.runHolders))
-    this.router.post('/api/v1/runs/:id/flows/:idx/video/end', handleEndVideo)
-    this.router.get('/api/v1/runs/:id/flows/:idx/video/index', (req, res, params) => handleVideoIndex(req, res, params, this.runHolders))
-    this.router.get('/api/v1/runs/:id/flows/:idx/video', (req, res, params) => handleVideoData(req, res, params, this.runHolders, this.runVideosDir))
-
-    this.router.get('/api/v1/logs', (req, res) => this.log.serve(req, res))
-
-    // What the dashboard needs to build an address for someone else (#271, #788): a link base for a
-    // teammate's browser and an agent address, reported separately because they come from different
-    // settings (see lib/publicUrl.ts). Config comes from the singleton, as in the team handlers; whether a
-    // tunnel actually came up is known only to the entry point that started it, hence the `tunnel` option.
-    this.router.get('/api/v1/relay/host', (req, res) => {
-      if (!requireAuth(req, res)) return
-      const addr = this.httpServer.address()
-      const port = typeof addr === 'object' && addr !== null ? addr.port : this.options.port
-      const inContainer = runningInContainer()
-      const warning = containerWithoutPublicUrlWarning(config, inContainer, this.options.tunnel)
-      const agentWarning = containerWithoutAgentUrlWarning(config, inContainer)
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({
-        lanHost: inContainer ? null : pickLanAddress(os.networkInterfaces()),
-        port,
-        publicBaseUrl: forTeammates(resolvePublicBaseUrl(config, this.options.tunnel)),
-        agentRelayUrl: forTeammates(resolveAgentRelayUrl(config)),
-        ...(warning !== null ? { publicUrlWarning: 'container-without-public-url' } : {}),
-        ...(agentWarning !== null ? { agentUrlWarning: 'container-without-relay-url' } : {}),
-      }))
-    })
-
-    // agent resources
-    this.router.get('/api/v1/agents', handleListAgents)
-    this.router.get('/api/v1/agents/:name/resources', handleGetAgentResources)
-
-    // screenshot
-    this.router.get('/api/v1/sessions/:sessionId/screenshot',
-      (req, res, params) => this.deviceReads.screenshot(req, res, params))
-    this.router.get('/api/v1/sessions/:sessionId/ui-tree',
-      (req, res, params) => this.deviceReads.uiTree(req, res, params))
-    this.router.post('/api/v1/sessions/:sessionId/reach',
-      (req, res, params) => this.deviceReads.reach(req, res, params))
-    this.router.get('/api/v1/sessions/:sessionId/field',
-      (req, res, params) => this.fieldReads.serve(req, res, params))
-  }
-
   pushLog(msg: string): void {
     this.log.add(msg)
   }
@@ -560,9 +402,9 @@ export class RelayServer {
     // that never run a relay stop leaving one behind — and a write failure is still a boot failure.
     getJwtSecret()
     runStartupChecks(this.options.launchDefaults)
-    purgeExpiredRecordings(this.recordingsDir)
+    purgeExpiredRecordings(this.dirs.recordingsDir)
     // periodic: relay-purge
-    this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.recordingsDir), 24 * 60 * 60 * 1000)
+    this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.dirs.recordingsDir), 24 * 60 * 60 * 1000)
     this.purgeRecordingsTimer.unref()
 
     this.resourceHistory.start()
@@ -570,14 +412,14 @@ export class RelayServer {
     // Runs ride the builds' daily tick rather than a timer of their own: a build's runs go with it, and the
     // runs left over (no build) expire on the same clock.
     const purgeBuildsAndRuns = () => {
-      purgeExpiredBuilds(this.buildFileDirs())
-      purgeExpiredRuns(this.runScreenshotsDir, this.runVideosDir, this.runHolders)
-      purgeRunVideos(this.runVideosDir, this.runHolders)
+      purgeExpiredBuilds(this.dirs)
+      purgeExpiredRuns(this.dirs.runScreenshotsDir, this.dirs.runVideosDir, this.runHolders)
+      purgeRunVideos(this.dirs.runVideosDir, this.runHolders)
     }
     // Before the first purge or write: no write in flight survived the last process.
     releaseStaleVideoReservations()
     // Here and never on the daily tick: a comment's file is written before its row (see the function).
-    sweepOrphanCommentAttachments(this.uploadsDir)
+    sweepOrphanCommentAttachments(this.dirs.uploadsDir)
     purgeBuildsAndRuns()
     // periodic: relay-purge
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
@@ -685,10 +527,6 @@ export class RelayServer {
    */
   private readonly onAuthChanged = (affected?: AuthChange): void => {
     this.credentials.revalidate(this.wss.clients, affected)
-  }
-
-  private buildFileDirs(): BuildFileDirs {
-    return { uploadsDir: this.uploadsDir, recordingsDir: this.recordingsDir, runScreenshotsDir: this.runScreenshotsDir, runVideosDir: this.runVideosDir }
   }
 
   /** Open sockets speaking for any of these owner keys. */
@@ -1327,57 +1165,4 @@ export class RelayServer {
     return session.ownerMinted && session.ownerUser === this.userOf(ws)
   }
 
-  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    this.proxyWarnings.forwardedForMissing(req, this.remoteAddressOf(req))
-    const corsHeaders = resolveCorsHeaders(req.headers.origin, this.corsAllowed)
-    if (corsHeaders) {
-      for (const [k, v] of Object.entries(corsHeaders)) res.setHeader(k, v)
-    }
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204)
-      res.end()
-      return
-    }
-
-    // uploads — serve uploaded files
-    const url = req.url ?? '/'
-
-    if (url.startsWith('/api/')) {
-      res.setHeader('Cache-Control', 'no-store')
-      if (isCsrfBlocked(req.method, req.headers, this.corsAllowed)) {
-        json(res, 403, { error: 'Cross-origin state-changing request blocked (CSRF protection)' })
-        return
-      }
-    }
-    if (url.startsWith('/uploads/')) {
-      // Outside the router, so outside its catch: the auth check reads the database, and a throw here
-      // would be an unhandled rejection that ends the process.
-      try {
-        if (!requireViewAuth(req, res)) return
-      } catch (err) {
-        logger.error('upload auth failed:', err)
-        if (!res.headersSent) json(res, 500, { error: 'Internal server error' })
-        return
-      }
-      await this.uploadedFiles.serve(req, res)
-      return
-    }
-
-    // API routes
-    const handled = await this.router.handle(req, res)
-    if (handled) return
-
-    // An unmatched /api/ request is a client mistake, not a page. The SPA fallback below answers with the
-    // dashboard's index.html and a 200, so a script calling a misspelled or removed endpoint sees success and
-    // an HTML body instead of a 404 (#1363). A path that exists with another method lands here too: the router
-    // only matches a route by method, so this answers it 404 rather than 405.
-    if (url === '/api' || url.startsWith('/api/')) {
-      json(res, 404, { error: 'Not found' })
-      return
-    }
-
-    // SPA static fallback
-    await this.staticFiles.serve(req, res)
-  }
 }
