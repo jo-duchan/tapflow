@@ -36,12 +36,12 @@ function refuseUnread(ws: WebSocket, socket: Duplex, reason: string): void {
 /** What each socket's credential allowed at its handshake, and whether it still does. */
 export class SocketCredentials {
   /**
-   * The credential each remote socket was accepted with, re-checked by `revalidate` on every heartbeat and after every
-   * write that can take access away (`RelayServer.onAuthChanged`). Local sockets have no entry and are never
-   * re-checked: they needed no credential.
+   * The credential each socket was accepted with, re-checked by `revalidate` on every heartbeat and after every write
+   * that can take access away (`RelayServer.onAuthChanged`). A local tool has no entry and is never re-checked: it
+   * needed no credential.
    */
   private readonly principals = new WeakMap<WebSocket, SocketPrincipal>()
-  /** For a `first-message` socket: what its first frame may make of it. Absent means anything (local). */
+  /** For a `first-message` socket: what its first frame may make of it. See `grantsOf` for an absent one. */
   private readonly firstMessageGrants = new WeakMap<WebSocket, { mayBrowse: boolean; mayRegisterAgent: boolean }>()
   /**
    * Sockets the relay closed because their credential stopped being valid. Their frames are dropped
@@ -72,7 +72,7 @@ export class SocketCredentials {
     }
 
     // **Everything that reads the database is inside this try.** `getAuth` and `verifyPat` both query,
-    // and this handler runs synchronously in the `connection` event: a throw here is uncaught and takes
+    // and this runs synchronously in the `connection` event: a throw here is uncaught and takes
     // the relay process down with every session on it. A fault closes this one socket instead (1011),
     // and is never read as "no credentials".
     try {
@@ -120,7 +120,8 @@ export class SocketCredentials {
     return this.revokedSockets.has(ws)
   }
 
-  /** What the first frame may make of this socket. Undefined means anything: a local one. */
+  /** What the first frame may make of this socket. Undefined adds no limit to the role `admit` gave: a local tool, which
+   *  got none, may become anything, and the others are browsers already. */
   grantsOf(ws: WebSocket): { mayBrowse: boolean; mayRegisterAgent: boolean } | undefined {
     return this.firstMessageGrants.get(ws)
   }

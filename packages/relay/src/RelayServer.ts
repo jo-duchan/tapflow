@@ -135,7 +135,6 @@ export function ownerKeyFor(
   return { key: `${user}:${claimed || randomUUID()}`, user, minted: !claimed }
 }
 
-
 /** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
 type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
 
@@ -970,8 +969,8 @@ export class RelayServer {
     // inverts the check below: a socket whose first frame is `screenshot:done` would be handed the
     // `agent` role and then waved through the gate that exists to refuse exactly that.
     const handshake = type === 'agent:register' || type === 'stream:register'
-    // What the credentials allow the first frame to make of this socket (`classifyConnection`). No entry
-    // is a socket that may become anything: a local one.
+    // What the credentials allow the first frame to make of this socket (`classifyConnection`). With no role yet, no
+    // entry is a socket that may become anything: a local one.
     const grants = this.credentials.grantsOf(ws)
     if (!this.wsRoles.has(ws)) {
       // A handshake that did not parse confers nothing. Returning here rather than falling through to
