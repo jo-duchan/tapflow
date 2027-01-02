@@ -145,6 +145,7 @@ vi.mock('../emulator/EmulatorVideo', () => ({
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflowio/agent-core/utils'
+import type { DeviceBoot } from '../DeviceBoot'
 import { AndroidAgent } from '../AndroidAgent'
 import { SessionStream } from '../SessionStream'
 import { toNaturalPoint } from '../SessionScreen'
@@ -1848,8 +1849,8 @@ describe('AndroidAgent', () => {
       // `device:boot`; the parameter is optional and an older relay does not enforce it.
       const { agent, browser } = await joinedAgent(mockAdb(false))
       const wait = holdingBoot(agent, 1)
-      const handler = agent as unknown as { handleDeviceBoot(s: string, d: string): Promise<void> }
-      void handler.handleDeviceBoot(agent.sessionId!, 'avd:Pixel_8_API_34')
+      const { deviceBoot, deviceStates } = agent as unknown as { deviceBoot: DeviceBoot; deviceStates: Map<string, never> }
+      void deviceBoot.boot(deviceStates.get(agent.sessionId!), { sessionId: agent.sessionId!, deviceId: 'avd:Pixel_8_API_34' })
       await vi.waitFor(() => expect(wait.calls()).toBe(1), { timeout: 2000 })
 
       browser.send(boot(agent.sessionId, 'rq-live'))
@@ -1868,7 +1869,7 @@ describe('AndroidAgent', () => {
       const agent = new AndroidAgent({}, mockAdb(false))
       const reach = agent as unknown as {
         ws: unknown
-        sendDeviceInfo(state: { sessionId: string }, device: { id: string; name: string }): void
+        deviceBoot: { sendDeviceInfo(state: { sessionId: string }, device: { id: string; name: string }): void }
       }
       const sent: string[] = []
       const socket: { readyState: number; send: (d: string) => void } = {
@@ -1878,11 +1879,11 @@ describe('AndroidAgent', () => {
       reach.ws = socket
       const device = { id: 'avd:Pixel_8_API_34', name: 'Pixel_8_API_34' }
 
-      reach.sendDeviceInfo({ sessionId: 's1' }, device)
+      reach.deviceBoot.sendDeviceInfo({ sessionId: 's1' }, device)
       expect(sent, 'a closing socket takes it and says nothing').toEqual([])
 
       socket.readyState = WebSocket.OPEN
-      reach.sendDeviceInfo({ sessionId: 's1' }, device)
+      reach.deviceBoot.sendDeviceInfo({ sessionId: 's1' }, device)
       expect(sent, 'and an open one still gets it').toHaveLength(1)
     })
 
@@ -1985,7 +1986,7 @@ describe('AndroidAgent', () => {
     // it does not see this pair either. These tests are the entire enforcement of the echo here.
     // ── #587 / #611: a boot owns the stream it starts, and only that ─────────────────────────────
     //
-    // `handleDeviceBoot` asks whether it was overtaken after every await, but `SessionStream.start` wrote to the shared
+    // `DeviceBoot.boot` asks whether it was overtaken after every await, but `SessionStream.start` wrote to the shared
     // state across awaits of its own. Two overlapping boots then left one session with nobody to stop
     // it — or the older boot wrote over the newer one's.
     describe('a boot owns the stream it starts', () => {

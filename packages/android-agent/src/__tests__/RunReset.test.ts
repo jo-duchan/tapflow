@@ -94,7 +94,15 @@ describe('RunReset', () => {
   describe('on a device a session holds', () => {
     it('also puts the network back and stands the body up, and waits for a late clear before it answers', async () => {
       const s = setup()
-      expect(await s.reset.resetHeld('s1', ['com.a'])).toEqual({
+      let cleared!: () => void
+      s.dataClear.lateClears.mockImplementationOnce(() => { s.log.push('late clears'); return new Promise<void>((resolve) => { cleared = resolve }) })
+      const answered = vi.fn()
+      const reset = s.reset.resetHeld('s1', ['com.a']).finally(answered)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.log.at(-1)).toBe('late clears')
+      expect(answered).not.toHaveBeenCalled()
+      cleared()
+      expect(await reset).toEqual({
         type: 'device:run-reset-done', report: { done: ['app-data', 'pasteboard', 'network', 'orientation'], failed: [] },
       })
       expect(s.log).toEqual(['clear com.a', 'clipboard', 'network', 'orientation', 'late clears'])

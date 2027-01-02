@@ -20,6 +20,7 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
   EmulatorGrpcClient: vi.fn(function () { return { getDisplaySize: async () => null, close: () => {} } }),
 }))
 
+import type { DeviceBoot } from '../DeviceBoot'
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
@@ -36,7 +37,7 @@ import { serve } from './servedBy'
 
 type Session = { deviceId: string; sessionId: string }
 type State = Record<string, unknown> & { boots: SessionBoots; screen: TestScreen }
-type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; launcher: unknown; teardown: { settledProbe(): Promise<string> } & Pick<DeviceTeardown, 'shutDown'> }
+type Internals = Record<string, (...args: never[]) => unknown> & { deviceStates: Map<string, State>; ws: unknown; deviceBoot: { deps: object } & Pick<DeviceBoot, 'boot'>; teardown: { settledProbe(): Promise<string> } & Pick<DeviceTeardown, 'shutDown'> }
 
 type StreamInternals = { socket: unknown; restart(): Promise<void>; startGrpc(ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void> }
 
@@ -63,7 +64,7 @@ function setup(at?: Step) {
   const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
   const internals = agent as unknown as Internals
   internals.ws = { readyState: WebSocket.OPEN, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
-  internals.launcher = { waitForExit: () => step('exit', undefined), launch: () => {}, findSerial: () => step('serial', 'emulator-5554'), waitForBoot: () => step('booted', undefined) }
+  const launcher = { waitForExit: () => step('exit', undefined), launch: () => {}, findSerial: () => step('serial', 'emulator-5554'), waitForBoot: () => step('booted', undefined) }
   const streamWs = { readyState: WebSocket.OPEN, close: vi.fn() }
   const network = (internals as unknown as { networkRequests: NetworkRequests }).networkRequests
   const clearAtBoot = vi.spyOn(network, 'clearAtBoot').mockImplementation(() => step('network', undefined))
@@ -72,7 +73,7 @@ function setup(at?: Step) {
     dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn() },
   }
-  Object.assign(internals, stubs)
+  Object.assign(internals.deviceBoot.deps, stubs, { launcher })
   const runReset = (internals as unknown as { runReset: RunReset }).runReset
   const reset = vi.spyOn(runReset, 'reset').mockImplementation(() => step('reset', { done: [], failed: [] }))
   const postures = (internals as unknown as { postures: Record<string, unknown> }).postures
@@ -83,7 +84,7 @@ function setup(at?: Step) {
   vi.spyOn(stream, 'open').mockImplementation(() => step('socket', streamWs as unknown as WebSocket))
   const start = vi.spyOn(stream, 'start').mockImplementation(() => step('stream', undefined))
   const sendChrome = vi.spyOn(state.screen, 'sendChrome').mockImplementation(() => {})
-  const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
+  const boot = () => internals.deviceBoot.boot(internals.deviceStates.get('s1') as never, { ...SESSION, fullErase: true, requestId: 'b1', runReset: { uninstall: [], clear: [] } })
   return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stream: stream as unknown as StreamInternals, start, stubs, runReset, reset, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
@@ -110,6 +111,26 @@ describe('AndroidAgent: work that waits on a device', () => {
     expect(isUp(s)).toBe(true)
     // Ended: what retires the device later must not keep a reason for a boot that has answered.
     expect((s.state.boots as unknown as { running: Set<number> }).running.size).toBe(0)
+  })
+
+  it('hands a boot request over as the relay put it', () => {
+    const s = setup(), asked = vi.spyOn(s.internals.deviceBoot, 'boot').mockResolvedValue()
+    const ask = (payload: object) => { call(s, 'handleRelayMessage', { type: 'device:boot', sessionId: 's1', requestId: 'b1', payload: { deviceId: SESSION.deviceId, ...payload } }); return asked.mock.calls.at(-1) }
+    const plain = { ...SESSION, requestId: 'b1', fullErase: false, tier: { secureContext: false, external: false }, runReset: undefined, observeTouches: false }
+    expect(ask({})).toEqual([s.state, plain])
+    const runReset = { uninstall: ['com.a'], clear: [] }
+    expect(ask({ resetMode: 'full-erase', secureContext: true, runReset, observed: true, touchObservations: true })![1]).toEqual({ ...plain, fullErase: true, tier: { secureContext: true, external: false }, runReset, observeTouches: true })
+    expect(ask({ external: true, observed: true })![1]).toEqual({ ...plain, tier: { secureContext: false, external: true } })
+  })
+
+  it('owns the emulator a boot launched, and starts none once the relay is gone', async () => {
+    const s = setup(), owned = (s.internals as unknown as { ownedDevices: Set<string> }).ownedDevices
+    await s.boot()
+    expect([...owned]).toEqual([SESSION.deviceId])
+    s.trace.length = 0
+    s.internals.ws = { readyState: WebSocket.CLOSING, send: () => {} }
+    await s.boot()
+    expect(s.trace).toEqual([])
   })
 
   it.each(STEPS)('a boot overtaken at "%s" goes no further and says why', async (at) => {

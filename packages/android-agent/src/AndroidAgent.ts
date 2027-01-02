@@ -10,7 +10,7 @@ import type {
   AppInstallToAgent, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DevicePosture, FormFactor, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, BOOT_OTHER_DEVICE } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError } from '@tapflowio/agent-core'
 import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
@@ -33,23 +33,24 @@ import { AppLauncher } from './AppLauncher.js'
 import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
-import { audioEnabled, SessionAudio } from './SessionAudio.js'
-import { scrcpyForced, SessionBackend } from './SessionBackend.js'
+import { SessionAudio } from './SessionAudio.js'
+import { SessionBackend } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
 import { DevicePostures } from './DevicePostures.js'
+import { DeviceBoot } from './DeviceBoot.js'
 import { DeviceTeardown, SHUTDOWN_SETTLE_MS } from './DeviceTeardown.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { noSessionAnswer, SessionInput, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { SessionScreen } from './SessionScreen.js'
-import { EMULATOR_GONE, SessionStream, type SessionStreamDeps } from './SessionStream.js'
+import { SessionStream, type SessionStreamDeps } from './SessionStream.js'
 import { RUN_RESET_CMD_TIMEOUT_MS, RunReset } from './RunReset.js'
 import { SettledDisplay } from './SettledDisplay.js'
-import { SessionBoots, type RunningBoot } from './SessionBoots.js'
+import { SessionBoots } from './SessionBoots.js'
 import { APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
 import type { AppLogWatchDeps } from './AppLogWatch.js'
 import { getAdbPath } from './sdk.js'
-import { EmulatorLauncher, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
+import { EmulatorLauncher } from './EmulatorLauncher.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { GrpcPorts } from './emulator/GrpcPorts.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
@@ -65,7 +66,7 @@ import { OfferedDevices } from './OfferedDevices.js'
 const logger = createLogger('android-agent')
 
 // Typed so a typo cannot ship silently — the viewer gates the whole clipboard bridge on this, and
-// since #447 the Full reset toggle too. `full-reset` is honoured in `handleDeviceBoot`, which stops
+// since #447 the Full reset toggle too. `full-reset` is honoured in `DeviceBoot`, which stops
 // an already-running emulator and relaunches it with `-wipe-data`.
 // `network-control` claims what the other two claim: this agent has the code. Whether airplane mode
 // actually works on a given image is per device, and `network:state.available` carries that — the
@@ -217,6 +218,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly rotation: DeviceRotation
   private readonly postures: DevicePostures
   private readonly teardown: DeviceTeardown
+  private readonly deviceBoot: DeviceBoot
   constructor(options: AndroidAgentOptions = {}, adb?: AdbWrapper) {
     this.adb = adb ?? new AdbWrapper()
     this.appLogsDeps = {
@@ -289,6 +291,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.teardown = new DeviceTeardown({
       adb: this.adb, observation: this.observation, settleMs: SHUTDOWN_SETTLE_MS,
       session: (sessionId) => this.deviceStates.get(sessionId), disown: (deviceId) => { this.ownedDevices.delete(deviceId) }, send: (message) => this.sendMsg(message),
+    })
+    this.deviceBoot = new DeviceBoot({
+      adb: this.adb, launcher: this.launcher, grpcPorts: this.grpcPorts, teardown: this.teardown, runReset: this.runReset, dataClear: this.dataClear,
+      networkRequests: this.networkRequests, postures: this.postures, observation: this.observation, deviceLean: this.deviceLean,
+      session: (sessionId) => this.deviceStates.get(sessionId), connected: () => this.ws?.readyState === WebSocket.OPEN,
+      own: (deviceId) => { this.ownedDevices.add(deviceId) }, disown: (deviceId) => { this.ownedDevices.delete(deviceId) }, send: (message) => this.sendMsg(message),
     })
     this.streamDeps = {
       adb: this.adb, rotation: this.rotation, postures: this.postures,
@@ -506,7 +514,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.deviceWatcher.stop()
     for (const state of this.deviceStates.values()) {
       // **Invalidate any boot still in flight, which this agent did not do until now.** The map is dropped
-      // just below, but a `handleDeviceBoot` awaiting the emulator holds its own reference and
+      // just below, but a `DeviceBoot.boot` awaiting the emulator holds its own reference and
       // would still be the latest — so it ran to completion against a state nobody owns, standing up a video
       // stream and sending `device:ready` for a session that no longer exists. iOS has invalidated here
       // since its helper-leak fix; the two agents disagreed about the same user action (losing the relay
@@ -588,21 +596,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     return this.postures.setPosture(deviceId, postureId)
   }
 
-  private sendDeviceInfo(state: DeviceState, device: Device): void {
-    // `readyState`, not presence: this runs mid-boot, and a socket that closed since the entry guard
-    // takes the payload into a buffer nobody flushes while `device:ready` is dropped by `sendMsg`'s own
-    // check — leaving the caller with neither the data nor an answer.
-    if (this.ws?.readyState !== WebSocket.OPEN) return
-    this.sendOn(this.ws, {
-      type: 'session:deviceInfo',
-      sessionId: state.sessionId,
-      payload: {
-        deviceName: device.name,
-        osVersion: device.osVersion ?? '',
-      },
-    })
-  }
-
   // 원격 릴레이는 PAT 인증을 요구한다 (#271) — control/stream WS 모두 같은 토큰을 쓴다.
   private wsClientOptions(): { headers?: Record<string, string>; rejectUnauthorized?: boolean } {
     const opts: { headers?: Record<string, string>; rejectUnauthorized?: boolean } = {}
@@ -611,211 +604,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // never leaves the machine so MITM is impossible — accept it. External relays keep verification.
     if (this.relayUrl && isLocalhostWss(this.relayUrl)) opts.rejectUnauthorized = false
     return opts
-  }
-
-  /** Answer a boot this agent has stopped running. Called at every point that abandons one.
-   *
-   *  **Only when a correlator exists**, which is the same rule the input path settled on (#489): a reply
-   *  nobody is waiting for is not an answer, and the dashboard reports every *uncorrelated*
-   *  `device:boot-error` as a failure — deliberately, since this agent's own dead-stream report
-   *  (`SessionStream.restart`) has no id it could carry (#426). So sending one for a boot with no correlator
-   *  would put an error toast on a tester's screen for a device that is booting normally. */
-  private abandonBoot(state: DeviceState, boot: RunningBoot, sessionId: string, requestId?: string): void {
-    const reason = boot.takeAbandonReason()
-    // **A state the agent has stopped holding cannot be answered, and trying is worse than silence.**
-    // `relay-lost` retires a boot by dropping the whole map, so by the time the parked `await` resumes this
-    // `state` is an object nobody is registered against — and whether the socket is back yet decides
-    // between dropping the reply and sending it to a *new* relay naming a session id it has never heard
-    // of. Neither is an answer, and which one happens is a race between a poll interval and a backoff.
-    if (this.deviceStates.get(sessionId) !== state) {
-      logger.warn(`boot for ${sessionId} abandoned (${reason}) after the session was dropped — nothing to answer`)
-      return
-    }
-    if (!requestId) {
-      logger.warn(`boot for ${sessionId} abandoned (${reason}) with no requestId — nothing to answer`)
-      return
-    }
-    this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: bootAbandonMessage(reason) })
-  }
-
-  // `requestId` is a parameter, never a field on `state`: `SessionBoots` numbers boots because two overlap,
-  // and a correlator hoisted onto shared state would answer the first request with the second's id.
-  // Optional because the relay's idle timer boots nothing — but every *browser* boot carries one.
-  private async handleDeviceBoot(sessionId: string, avdId: string, fullErase = false, tier?: { secureContext: boolean; external: boolean }, requestId?: string, runReset?: RunResetRequest, observeTouches = false): Promise<void> {
-    const state = this.deviceStates.get(sessionId)
-    // Split, because the two halves are not the same kind of nothing. No open control channel means the
-    // answer itself has nowhere to go, so this is the one abandonment that stays silent — and the caller
-    // learns from the relay instead, which declares the agent away and terminates the session. A missing
-    // `state` is answerable and now answered (#489's reasoning, on the boot path).
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (!state) {
-      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_NO_SESSION_STATE })
-      return
-    }
-    // The device is the session's, never the frame's (GHSA-5vwh-v5pm-gjc2). The relay checks the same; this holds when it
-    // is older than that check, or loses it. Before anything below: a refusal must leave the session's own boot and
-    // stream alone. No answer without a correlator, as an uncorrelated boot-error reads as a dead stream.
-    if (avdId !== state.deviceId) {
-      logger.warn(`refused a boot of another device through the session of ${state.deviceId}`)
-      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_OTHER_DEVICE })
-      return
-    }
-
-    const boot = state.boots.begin()
-
-    // **The teardown runs inside the try, and that is a fix rather than tidying.** It ran before it, and here it is the
-    // heaviest thing in the handler — stopping a scrcpy session, closing a gRPC client, `pkill`ing the
-    // host-mute tap. A throw there rejected this handler into the bare `.catch(logger.error)` at its dispatch site: no
-    // `device:booting`, no ready, no error — and the boot was already begun, so the one it
-    // superseded was gone as well. The caller then waited out the very deadline this change exists to
-    // end. `finally` is what ends the boot however it goes.
-    try {
-      this.teardown.endSession(state)
-      state.stream.forViewer(tier)
-      this.sendOn(ws, { type: 'device:booting', sessionId })
-      const avdName = avdId.replace(/^avd:/, '')
-      const devices = await this.adb.listDevices()
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-
-      const target = devices.find((d) => d.id === avdId)
-      if (!target) throw new PlatformError(`Device not found: ${avdId}`)
-
-      // `-wipe-data` is a **launch** argument, so an emulator that is already up cannot honour it
-      // where it stands — the mirror of `simctl erase` refusing a booted device (#439). A device
-      // survives agent restarts and sessions that ended without a clean shutdown, so "this
-      // session's first boot, device already running" is reachable; iOS answers it by restarting
-      // and so does this, or the toggle would refuse exactly the device a tester just armed it for.
-      //
-      // **Asked of the process, not of `target.status`.** That status is `Boolean(serial)` — it
-      // says adb can *see* the emulator, which an emulator that is still coming up, or one whose
-      // adb server restarted, is not. Skipping the stop there would put a second emulator on the
-      // same AVD and race its lock file. iOS widened the same condition for the same reason and
-      // says so in its `DeviceBoot.ts` (`!== 'shutdown'`, not `=== 'booted'`); this is that widening,
-      // expressed against the only thing Android's two-valued status cannot tell us.
-      // `probeEmulator`, not `findEmulatorPid`: the latter reports "could not look" as "not
-      // running", and here that difference is a wiped device versus a lie about one. An
-      // unconfirmable probe fails the boot before anything destructive happens.
-      const emulator = fullErase ? probeEmulator(avdName) : { state: 'gone' as const }
-      if (emulator.state === 'unknown') {
-        throw new PlatformError(
-          `Could not tell whether emulator "${avdName}" was already running (process lookup ` +
-          'unavailable), so Full reset was not attempted.',
-        )
-      }
-      if (emulator.state === 'running') {
-        const serial = this.adb.getSerial(avdId)
-        if (serial) {
-          await this.adb.shutdown(serial).catch((e: unknown) => {
-            // Best effort, as on the shutdown path: the emulator may already be going down. The
-            // wait below is what decides whether we may launch, not this call's success.
-            logger.warn('emu kill before wipe failed (already gone?):', (e as Error).message)
-          })
-          this.adb.clearSerial(avdId)
-      this.ownedDevices.delete(avdId)
-        } else {
-          // Live process, no console to ask. Safe here and only here — the data a hard stop could
-          // damage is about to be wiped.
-          stopEmulatorProcess(avdName)
-        }
-        // Throws if it is still up at the deadline, which the outer catch turns into
-        // `device:boot-error`. Launching anyway would report a Full reset that never happened.
-        await this.launcher.waitForExit(avdName)
-        // The stop and the wait are both awaits, so a newer boot may have overtaken us. Without
-        // this the superseded boot goes on to wipe a device the tester has since re-picked with the
-        // toggle off — the erase-with-no-click #439 exists to prevent, on the platform where it
-        // would be silent.
-        if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      }
-
-      // `|| fullErase`: the branch above left the device down on purpose, and the reading in
-      // `target` predates it.
-      // Whether this call started the emulator. Lean mode is applied only then; see `reconcileLean`.
-      let launched = false
-      if (target.status !== 'booted' || fullErase) {
-        // One unique gRPC port per emulator. What is launched is always an AVD, so none only when forced to scrcpy (no `-grpc`).
-        const grpcPort = scrcpyForced() ? undefined : await this.grpcPorts.reserve()
-        // The port probe is an await, and the launch below is destructive now that it can carry
-        // `-wipe-data`. A `device:shutdown` landing in that gap used to reach a harmless relaunch;
-        // it would now bring the device back *erased* seconds after the tester asked for it to stop.
-        if (boot.isStale()) {
-          if (grpcPort !== undefined) this.grpcPorts.release(grpcPort)
-          this.abandonBoot(state, boot, sessionId, requestId)
-          return
-        }
-        state.stream.launchedOn(grpcPort ?? null)
-        try {
-          this.launcher.launch(avdName, grpcPort, { audio: audioEnabled(), wipeData: fullErase })
-          const serial = await this.launcher.findSerial(avdName)
-          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-          await this.launcher.waitForBoot(serial)
-          if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-          this.adb.setSerial(avdId, serial)
-          this.ownedDevices.add(avdId)
-          launched = true
-        } finally {
-          // The emulator now holds the port (or boot failed) — drop the reservation either way.
-          if (grpcPort !== undefined) this.grpcPorts.release(grpcPort)
-        }
-      }
-
-      const refreshed = await this.adb.listDevices()
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // **Before the device is described or declared ready** (#611) — `device:booting` has gone out already. `target` was read before this boot waited on anything,
-      // and a Full reset another boot began can have stopped the emulator since — adb still listed it
-      // as up, so this boot skipped the launch. Without a serial there is no stream to start, and the
-      // boot used to answer `device:ready` for one. The emulator is really down, so a retry launches it.
-      if (!this.adb.getSerial(avdId)) throw new PlatformError(EMULATOR_GONE)
-      const refreshedDevice = refreshed.find((d) => d.id === avdId) ?? target
-
-      this.sendDeviceInfo(state, { ...refreshedDevice, status: 'booted' } as Device)
-
-      const streamWs = await state.stream.open()
-      if (boot.isStale()) {
-        streamWs.close()
-        this.abandonBoot(state, boot, sessionId, requestId)
-        return
-      }
-
-      // A boot that brought the emulator up, or a run (which replays from the same orientation every time), stands
-      // its body up; any other joins it where it is held.
-      await state.stream.start(streamWs, () => !boot.isStale(), { restart: false, upright: launched || runReset !== undefined })
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // After the stream, which is what opens the gRPC client the clipboard goes through; before the ready, since the
-      // run installs its app after it and the report rides on it.
-      const runResetReport = runReset ? await this.runReset.reset(state, runReset, boot.isStale) : undefined
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      await this.dataClear.lateClears(state.deviceId)
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      // Clear a network condition the last session left behind (#607), **before the ready**: whoever booted the device
-      // launches its app on that ready, and airplane mode going off a moment later started the app offline (#1552).
-      //
-      // At boot rather than at teardown, because airplane mode lives in the AVD's userdata and outlives `emu kill` — and
-      // a session that ended in a crash, a closed terminal or `dev:down` never reaches a teardown path at all. Clearing
-      // on the way up survives however the last one died; clearing on the way out only works when someone was there.
-      await this.networkRequests.clearAtBoot(state, boot.isStale)
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      state.screen.sendChrome()
-      void this.postures.report(state)
-      state.boots.booted = true
-      // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
-      // person, as iOS: turning capturing on mid-session is observed from the next boot. An MCP client arms a running
-      // device with `capture:observe`. The stream's teardown (`DeviceTeardown.endSession`) ends it.
-      this.observation.boot(avdId, observeTouches)
-      this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
-      state.appLogs.resumeWatch()
-      this.networkRequests.reportReady(avdId, sessionId, boot.isStale)
-      // At boot for the same reason, and after `device:ready` because it is never the boot's job:
-      // a device that cannot be reconciled is logged and tried again next boot.
-      void this.deviceLean.reconcile(state.deviceId, boot.isStale, launched)
-    } catch (e) {
-      if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
-      const message = e instanceof Error ? e.message : String(e)
-      logger.error('boot failed:', message)
-      this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message })
-    } finally {
-      boot.end()
-    }
   }
 
   /**
@@ -879,8 +667,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     switch (msg.type) {
       case 'device:boot': {
         const { deviceId, resetMode, secureContext, external, runReset, observed, touchObservations } = msg.payload as { deviceId: string; resetMode?: 'app-only' | 'full-erase'; secureContext?: boolean; external?: boolean; runReset?: RunResetRequest; observed?: boolean; touchObservations?: boolean }
-        this.handleDeviceBoot(msg.sessionId, deviceId, resetMode === 'full-erase', { secureContext: !!secureContext, external: !!external }, msg.requestId, runReset, observed === true && touchObservations === true)
-          .catch((e) => logger.error('handleDeviceBoot failed:', e))
+        this.deviceBoot.boot(this.deviceStates.get(msg.sessionId), {
+          sessionId: msg.sessionId, deviceId, requestId: msg.requestId, fullErase: resetMode === 'full-erase',
+          tier: { secureContext: !!secureContext, external: !!external }, runReset, observeTouches: observed === true && touchObservations === true,
+        }).catch((e) => logger.error('booting a device failed:', e))
         break
       }
       case 'device:shutdown': {
