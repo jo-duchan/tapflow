@@ -9,9 +9,9 @@ import type { AgentIdentity, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, MacAdmission, PosturesPayload } from '@tapflowio/protocol'
-import { expireLastBoot, forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
+import { forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
-import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
+import { automatedCapOverride, DeviceCapacity } from './admission/DeviceCapacity.js'
 import { classifyBoot } from './admission/classifyBoot.js'
 import { hostKeyOf } from './admission/hostKey.js'
 import { chooseLease, type LeaseCandidate, type LeaseHost } from './admission/leaseChoice.js'
@@ -94,10 +94,6 @@ import { sendTo, type Inbound } from './wire.js'
 
 const _parsedThreshold = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
 const RESOURCE_THRESHOLD = Number.isFinite(_parsedThreshold) ? _parsedThreshold : 80
-
-/** How long a device the relay shut down to make room stays out of the automation count without word from its
- *  agent. A shutdown takes seconds; past this, assume it did not happen and count the device again. */
-const EVICTION_GRACE_MS = 60_000
 
 /** The prose on a refused boot. Clients act on `reason`; this is for the person reading a log. */
 const BOOT_REFUSAL_MESSAGES: Record<BootRefusalReason, string> = {
@@ -221,9 +217,7 @@ export class RelayServer {
   private readonly pendingBootTtlMs: number
   /** One cold boot at a time per Mac (`admission/HostBootGate.ts`). */
   private readonly bootGate: HostBootGate<HeldBoot>
-  /** `TAPFLOW_MAX_AUTOMATED_DEVICES`, when it is usable; otherwise each Mac's cap comes from its memory. */
-  private readonly automatedCapOverride: number | null
-  private readonly evictionGraceMs: number
+  private readonly capacity: DeviceCapacity
   private bootGateTimer: ReturnType<typeof setTimeout> | null = null
   private readonly corsAllowed: Set<string>
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
@@ -272,7 +266,6 @@ export class RelayServer {
     const graceUsable = Number.isFinite(graceEnv) && graceEnv >= 0
     this.agentGraceMs = options.agentGraceMs ?? (graceUsable ? graceEnv : DEFAULT_AGENT_GRACE_MS)
     this.pendingBootTtlMs = options.pendingBootTtlMs ?? PENDING_BOOT_TTL_MS
-    this.evictionGraceMs = options.evictionGraceMs ?? EVICTION_GRACE_MS
     this.bootGate = new HostBootGate<HeldBoot>(() => Date.now(), { ...GATE_DEFAULTS, ...options.bootGate })
     // Say so rather than only documenting it. Both times this parsing was wrong the symptom was
     // the same — the hold switched off and nothing mentioned it — and somebody who types `15s` is
@@ -280,17 +273,15 @@ export class RelayServer {
     if (options.agentGraceMs === undefined && graceRaw && !graceUsable) {
       logger.warn(`TAPFLOW_AGENT_GRACE_MS="${graceRaw}" is not a usable number of milliseconds — using ${DEFAULT_AGENT_GRACE_MS}`)
     }
-    // Same reason: a cap someone set and mistyped would quietly become the automatic one, which may allow more.
-    const capRaw = process.env['TAPFLOW_MAX_AUTOMATED_DEVICES']?.trim()
-    const capEnv = capRaw ? Number(capRaw) : NaN
-    this.automatedCapOverride = Number.isInteger(capEnv) && capEnv > 0 ? capEnv : null
-    if (capRaw && this.automatedCapOverride === null) {
-      logger.warn(`TAPFLOW_MAX_AUTOMATED_DEVICES="${capRaw}" is not a positive whole number — using half each Mac's memory in GB`)
-    }
     this.sessions = new SessionManager({
       idleTimeoutMs: options.idleTimeoutMs,
       // Before the sockets are forgotten, so each one is told why its picture stopped.
       onWatchersEvicted: (sessionId, sockets, reason) => this.watchers.evicted(sessionId, sockets, reason),
+    })
+    this.capacity = new DeviceCapacity(this.sessions, {
+      capOverride: automatedCapOverride(),
+      bootTtlMs: this.pendingBootTtlMs,
+      ...(options.evictionGraceMs === undefined ? {} : { evictionGraceMs: options.evictionGraceMs }),
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
@@ -1851,7 +1842,7 @@ export class RelayServer {
     if (listed !== 'booted' && listed !== 'shutdown') return
     if (listed === 'booted' && s.deviceStatus === 'booted') return
     if (s.lastBootPending !== undefined || s.readySent) return
-    if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
+    if (this.capacity.isEvicting(s, now)) return
     this.sessions.updateDeviceStatus(s.id, listed)
     if (listed === 'shutdown') {
       forgetLastBoot(s)
@@ -1983,7 +1974,7 @@ export class RelayServer {
     const booterClass: BooterClass = isAiClientKind(boot.session.holderKind) ? 'automated' : 'interactive'
     // The automation cap is decided before the gate and acted on after it: an idle device is shut down to make
     // room only if this boot actually goes, so a boot the gate refuses costs nobody their device.
-    const capacity = cost === 'cold' && booterClass === 'automated' ? this.planCapacityFor(boot.session) : { ok: true as const, evict: [] }
+    const capacity = cost === 'cold' && booterClass === 'automated' ? this.capacity.planFor(boot.session) : { ok: true as const, evict: [] }
     if (!capacity.ok) {
       sendTo(ws, {
         type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId,
@@ -2003,11 +1994,11 @@ export class RelayServer {
     const goes = effects.some((fx) => fx.kind === 'deliver' && fx.requestId === msg.requestId)
     const critical = effects.some((fx) => fx.kind === 'refuse' && fx.requestId === msg.requestId && fx.reason === 'host-memory-critical')
     this.applyGate(effects)
-    if (goes) for (const id of capacity.evict) this.evictForCapacity(id)
+    if (goes) for (const id of capacity.evict) this.capacity.evict(id)
     // Idle automation devices are what fills a Mac this way, and while it is critical no boot gets far enough to
     // shut one down for the cap. So the refusal itself frees one — the oldest idle, never one in use, and not
     // while an earlier one on this Mac is still shutting down.
-    else if (critical) this.freeOneForMemory(boot.session)
+    else if (critical) this.capacity.freeOneForMemory(boot.session)
   }
 
   /**
@@ -2016,8 +2007,8 @@ export class RelayServer {
    * atomic, and why the two steps are not two messages.
    *
    * Every check the join and the boot will make is asked first, without recording anything (`wouldRefuseAutomated`,
-   * `planCapacityFor`, `resourceLoad`), so the device chosen is one both will let through and nothing is undone on a
-   * Mac passed over. Then the ordinary join and the ordinary boot run, so a lease is held to exactly what a client
+   * `DeviceCapacity.planFor`, `resourceLoad`), so the device chosen is one both will let through and nothing is undone
+   * on a Mac passed over. Then the ordinary join and the ordinary boot run, so a lease is held to exactly what a client
    * naming the device would be.
    */
   private handleLease(ws: WebSocket, msg: Inbound<'device:lease'>): void {
@@ -2039,9 +2030,9 @@ export class RelayServer {
     const ofPlatform = this.sessions.all().filter((s) => s.devicePlatform === platform && !excluded.has(s.id))
     if (ofPlatform.length === 0) return refuse('no-device', `no ${platform} device on this relay`)
 
-    // Boot records nobody answered expire where the cap reads them (`capacityDevices`), which a lease meeting only
-    // devices already up would never reach; an expired one would otherwise hide its device from every lease.
-    for (const key of new Set(ofPlatform.map(hostKeyOf))) this.capacityDevices(this.sessions.getAllOnHost(key, hostKeyOf))
+    // Boot records nobody answered expire where the cap reads them (`DeviceCapacity.devices`), which a lease meeting
+    // only devices already up would never reach; an expired one would otherwise hide its device from every lease.
+    for (const key of new Set(ofPlatform.map(hostKeyOf))) this.capacity.devices(this.sessions.getAllOnHost(key, hostKeyOf))
     const tier = payload.serviceTier ? { serviceTier: payload.serviceTier } : {}
     const candidates: LeaseCandidate[] = []
     const sessionOf = new Map<string, Session>()
@@ -2049,7 +2040,7 @@ export class RelayServer {
       if (s.agentSocket.readyState !== WebSocket.OPEN) continue
       if (s.deviceGone) continue
       if (s.owner !== null || this.sessions.watchersOf(s.id).length > 0) continue
-      if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) continue
+      if (this.capacity.isEvicting(s, now)) continue
       if (s.lastBootPending !== undefined) continue
       // A person's idle countdown: theirs to come back to. Leasing it would wipe it with the run's reset.
       if (s.idleTimer !== null && !s.lastHolderWasAi) continue
@@ -2070,7 +2061,7 @@ export class RelayServer {
     const choice = chooseLease(candidates, this.leaseHosts(candidates))
     if (!choice.ok) {
       const onCritical = choice.criticalHost !== undefined ? candidates.find((c) => c.hostKey === choice.criticalHost) : undefined
-      if (onCritical) this.freeOneForMemory(sessionOf.get(onCritical.sessionId)!)
+      if (onCritical) this.capacity.freeOneForMemory(sessionOf.get(onCritical.sessionId)!)
       return refuse(choice.reason, choice.reason === 'agent-resources-exhausted' ? 'Agent resources exhausted' : BOOT_REFUSAL_MESSAGES[choice.reason])
     }
     const session = sessionOf.get(choice.sessionId)!
@@ -2098,7 +2089,7 @@ export class RelayServer {
     const load = this.resourceLoad(s)
     if (load && (load.cpuOver || load.memOver)) return 'agent-resources-exhausted'
     if (pool) return null
-    if (!this.planCapacityFor(s).ok) return 'host-at-capacity'
+    if (!this.capacity.planFor(s).ok) return 'host-at-capacity'
     return this.bootGate.wouldRefuseAutomated(hostKeyOf(s))
   }
 
@@ -2111,7 +2102,7 @@ export class RelayServer {
       const onHost = this.sessions.getAllOnHost(key, hostKeyOf)
       const reports = [...new Set(onHost.map((s) => s.agentSocket))].map((a) => this.sessions.getResources(a)).filter((r): r is AgentResources => r !== undefined)
       const latest = reports.sort((x, y) => y.reportedAt - x.reportedAt)[0]
-      const automated = this.capacityDevices(onHost).filter((d) => d.automated).length
+      const automated = this.capacity.devices(onHost).filter((d) => d.automated).length
       hosts.set(key, latest
         ? { freeMB: latest.memTotalMB - latest.memUsedMB, cpuPercent: latest.cpuPercent, automated }
         : { freeMB: null, cpuPercent: null, automated })
@@ -2353,65 +2344,6 @@ export class RelayServer {
       sessionId: session.id,
       payload: { deviceId: session.deviceId },
     })
-  }
-
-  /** How many automation devices this Mac may keep up: `TAPFLOW_MAX_AUTOMATED_DEVICES`, else from its memory, else
-   *  no cap while no agent there has reported any. */
-  private automatedCap(onHost: Session[]): number {
-    if (this.automatedCapOverride !== null) return this.automatedCapOverride
-    let latest: AgentResources | undefined
-    for (const s of onHost) {
-      const r = this.sessions.getResources(s.agentSocket)
-      if (r && (!latest || r.reportedAt > latest.reportedAt)) latest = r
-    }
-    return latest ? defaultCap(latest.memTotalMB) : Number.POSITIVE_INFINITY
-  }
-
-  private planCapacityFor(requester: Session): CapacityPlan {
-    const onHost = this.sessions.getAllOnHost(hostKeyOf(requester), hostKeyOf)
-    return planCapacity(this.capacityDevices(onHost), { sessionId: requester.id, platform: requester.devicePlatform }, this.automatedCap(onHost))
-  }
-
-  private capacityDevices(onHost: Session[]): CapacityDevice[] {
-    const now = Date.now()
-    for (const s of onHost) expireLastBoot(s, now, this.pendingBootTtlMs)
-    return onHost
-      // A device being shut down to make room is neither up nor available, until the agent says otherwise.
-      .filter((s) => s.evictingAt === undefined || now - s.evictingAt >= this.evictionGraceMs)
-      .map((s) => ({
-        sessionId: s.id,
-        platform: s.devicePlatform,
-        // Up, or being started by automation now: `deviceStatus` reads `shutdown` while a boot runs, so the
-        // boot in flight is known by its pending record instead. An eviction past its grace with no answer from
-        // the agent (filtered above while within it) is taken as not having happened: still up, and idle.
-        automated: s.lastBoot?.booterClass === 'automated' && (s.deviceStatus === 'booted' || s.evictingAt !== undefined || s.lastBootPending !== undefined),
-        booted: (s.deviceStatus === 'booted' || s.evictingAt !== undefined) && s.lastBootPending === undefined,
-        // A device waiting for a person to come back is theirs too, as the lease treats a person's countdown (#1087).
-        inUse: s.owner !== null || s.waitingOwner !== undefined || this.sessions.watchersOf(s.id).length > 0,
-        reachable: s.agentSocket.readyState === WebSocket.OPEN,
-        bootedAt: s.lastBoot?.at ?? 0,
-      }))
-  }
-
-  private freeOneForMemory(requester: Session): void {
-    const onHost = this.sessions.getAllOnHost(hostKeyOf(requester), hostKeyOf)
-    const now = Date.now()
-    if (onHost.some((s) => s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs)) return
-    const victim = idleToFree(this.capacityDevices(onHost), requester.id)
-    if (victim) this.evictForCapacity(victim)
-  }
-
-  /** Shut down an idle automation device to make room. Marked first, so nothing replays it as up or picks it again
-   *  while the agent works; the mark lifts on `shutdown-done`, `shutdown-error` or after `evictionGraceMs`. */
-  private evictForCapacity(sessionId: string): void {
-    const session = this.sessions.get(sessionId)
-    if (session?.agentSocket.readyState !== WebSocket.OPEN) return
-    session.evictingAt = Date.now()
-    this.sessions.updateDeviceStatus(session.id, 'shutdown')
-    this.sessions.setReadySent(session.id, false)
-    logger.info(`boot gate: shutting down idle automation device ${session.deviceName} on ${hostKeyOf(session)} to make room`)
-    this.sessions.noteShutdownSent(session.id)
-    sendTo(session.agentSocket, { type: 'device:shutdown', sessionId: session.id, payload: { deviceId: session.deviceId } })
   }
 
   /** Where a browser-role command can be dispatched, or what its sender needs to be told instead.

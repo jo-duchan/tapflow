@@ -65,6 +65,12 @@ describe('the relay leases a device to an automation client', () => {
     }))
   }
 
+  /** The relay has handled everything this agent sent: it answers a list of the agent's devices, in order. */
+  async function settled(ws: WebSocket): Promise<void> {
+    ws.send(JSON.stringify({ type: 'agent:devices', devices: ['a', 'b'].map((id) => ({ id, name: id, platform: 'ios', status: 'unknown' })) }))
+    await waitForType(ws, 'agent:devices-applied')
+  }
+
   function lease(ws: WebSocket, requestId: string, payload: Record<string, unknown> = { platform: 'ios' }): void {
     ws.send(JSON.stringify({ type: 'device:lease', requestId, payload }))
   }
@@ -371,6 +377,29 @@ describe('the relay leases a device to an automation client', () => {
     lease(runner, 'L2', { platform: 'ios', exclude: [idle.sessionId] })
     expect(await refused(runner, 'L2')).toMatchObject({ reason: 'host-memory-critical', retryable: true })
     expect((await waitForType<DeviceShutdown>(mac.ws, 'device:shutdown')).sessionId).toBe(idle.sessionId)
+  })
+
+  // It reads `shutdown` from the moment the relay asks, so a lease would boot it while it is still going down.
+  it('does not hand over a device the relay is shutting down, until its agent says it is down', async () => {
+    await start()
+    const mac = await agent('mac-1', ['a', 'b'])
+    const idle = await runOnce(mac, await open(), 'L1')
+    const other = mac.session.get(idle.deviceId === 'a' ? 'b' : 'a')
+    // Ended, so that the boot's slot on this Mac is free and only the device itself decides.
+    mac.ws.send(JSON.stringify({ type: 'device:boot-error', sessionId: idle.sessionId, message: 'settled' }))
+    report(mac.ws, { memoryPressure: 'critical' })
+    const runner = await open()
+    lease(runner, 'L2', { platform: 'ios', exclude: [idle.sessionId] })
+    await refused(runner, 'L2')
+    await waitForType<DeviceShutdown>(mac.ws, 'device:shutdown')
+    report(mac.ws, { memoryPressure: 'normal' })
+    await settled(mac.ws)
+    lease(runner, 'L3', { platform: 'ios', exclude: [other] })
+    expect(await refused(runner, 'L3')).toMatchObject({ reason: 'all-held' })
+    mac.ws.send(JSON.stringify({ type: 'device:shutdown-done', sessionId: idle.sessionId, payload: { deviceId: idle.deviceId } }))
+    await settled(mac.ws)
+    lease(runner, 'L4', { platform: 'ios', exclude: [other] })
+    expect((await leased(runner, 'L4')).deviceId).toBe(idle.deviceId)
   })
 
   it('sends nothing to a Mac it passed over', async () => {
