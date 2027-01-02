@@ -15,7 +15,7 @@ import { makePasswordHash } from '../lib/adminAccount'
 import { getJwtSecret } from '../lib/config'
 import { WS_AGENT_OWNER_REASON, WS_REJECT_REASON, WS_SCOPE_REASON, WS_TOKEN_GONE_REASON, WS_ACCESS_CHANGED_REASON } from '../lib/connectionAuth'
 import { barrier, waitForMessage, waitForOpen, waitForType } from '@tapflowio/test-utils'
-import type { AgentRegistered } from '@tapflowio/protocol'
+import type { AgentRegistered, DeviceBoot } from '@tapflowio/protocol'
 
 // An open socket keeps only the access its credential still has. Every remote socket here arrives
 // through the tunnel listener, which is remote by construction; the heartbeat is 30 s and never fires
@@ -561,6 +561,25 @@ describe('open sockets are re-validated', () => {
     expect((await request(relayPort, 'DELETE', `/api/v1/tokens/${token.id}`, { Cookie: cookieFor(2) })).status).toBe(204)
     await serverClosed
     expect(internals().sessions.getResources(serverWs)).toBeUndefined()
+  })
+
+  // The agent scales the picture down for a viewer outside the network, and only the relay knows who is.
+  it.each([['outside', '8.8.8.8', true], ['inside', '192.168.0.7', false]])('tells the agent a viewer %s the network boots', async (_where, address, external) => {
+    const local = new WebSocket(`ws://127.0.0.1:${relayPort}`)
+    sockets.push(local)
+    await waitForOpen(local)
+    register(local, 'external-boot')
+    const { registeredSessions: [session] } = await waitForMessage<AgentRegistered>(local)
+    const token = seedToken(4, 'view')
+    const addressed = server as unknown as { remoteAddressOf: () => string }
+    addressed.remoteAddressOf = () => address
+    const viewer = new WebSocket(`ws://127.0.0.1:${relayPort}`, { headers: { authorization: `Bearer ${token.raw}` } })
+    sockets.push(viewer)
+    await waitForOpen(viewer)
+    delete (addressed as { remoteAddressOf?: unknown }).remoteAddressOf
+    viewer.send(JSON.stringify({ type: 'session:start', sessionId: session!.sessionId }))
+    viewer.send(JSON.stringify({ type: 'device:boot', sessionId: session!.sessionId, requestId: 'b1', payload: { deviceId: session!.deviceId } }))
+    expect((await waitForType<DeviceBoot>(local, 'device:boot')).payload).toMatchObject({ external })
   })
 
   it('a local socket is never re-validated', async () => {

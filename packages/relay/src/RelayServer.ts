@@ -8,9 +8,10 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
-import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, MacAdmission, PosturesPayload } from '@tapflowio/protocol'
-import { forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
-import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
+import type { AdmissionRefusal, ChromePayload, LeaseRefusalReason, PosturesPayload } from '@tapflowio/protocol'
+import { forgetLastBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
+import type { GateTiming } from './admission/HostBootGate.js'
+import { BOOT_REFUSAL_MESSAGES, BootAdmission } from './admission/BootAdmission.js'
 import { automatedCapOverride, DeviceCapacity } from './admission/DeviceCapacity.js'
 import { classifyBoot } from './admission/classifyBoot.js'
 import { hostKeyOf } from './admission/hostKey.js'
@@ -92,16 +93,6 @@ import { StaticFiles } from './StaticFiles.js'
 import { UploadedFiles } from './UploadedFiles.js'
 import { sendTo, type Inbound } from './wire.js'
 
-const _parsedThreshold = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
-const RESOURCE_THRESHOLD = Number.isFinite(_parsedThreshold) ? _parsedThreshold : 80
-
-/** The prose on a refused boot. Clients act on `reason`; this is for the person reading a log. */
-const BOOT_REFUSAL_MESSAGES: Record<BootRefusalReason, string> = {
-  'host-booting': 'Another device is still booting on this Mac. Try again once it has settled.',
-  'host-memory-critical': 'This Mac is critically short of memory. Try again once it has recovered.',
-  'host-at-capacity': 'This Mac already runs as many automation devices as it allows, and all of them are in use.',
-}
-
 /**
  * The owner key a connection speaks for, from the authenticated user and the client id it claimed.
  *
@@ -130,9 +121,6 @@ export function ownerKeyFor(
   // this whole key was introduced to avoid, reintroduced one layer down.
   return { key: `${user}:${claimed || randomUUID()}`, user, minted: !claimed }
 }
-
-/** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
-type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
 
 export class RelayServer {
   private httpServer: http.Server | https.Server
@@ -215,10 +203,8 @@ export class RelayServer {
   /** How long a tracked boot lives without an answer. An option so tests can shrink the
    *  180s horizon; production always takes the default. */
   private readonly pendingBootTtlMs: number
-  /** One cold boot at a time per Mac (`admission/HostBootGate.ts`). */
-  private readonly bootGate: HostBootGate<HeldBoot>
+  private readonly boots: BootAdmission
   private readonly capacity: DeviceCapacity
-  private bootGateTimer: ReturnType<typeof setTimeout> | null = null
   private readonly corsAllowed: Set<string>
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
   private readonly warnedLegacyInstaller = new Set<string>()
@@ -266,7 +252,6 @@ export class RelayServer {
     const graceUsable = Number.isFinite(graceEnv) && graceEnv >= 0
     this.agentGraceMs = options.agentGraceMs ?? (graceUsable ? graceEnv : DEFAULT_AGENT_GRACE_MS)
     this.pendingBootTtlMs = options.pendingBootTtlMs ?? PENDING_BOOT_TTL_MS
-    this.bootGate = new HostBootGate<HeldBoot>(() => Date.now(), { ...GATE_DEFAULTS, ...options.bootGate })
     // Say so rather than only documenting it. Both times this parsing was wrong the symptom was
     // the same — the hold switched off and nothing mentioned it — and somebody who types `15s` is
     // reading their terminal, not the configuration table.
@@ -325,6 +310,16 @@ export class RelayServer {
       pendingBoots: this.pendingBoots,
       dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
     })
+    this.boots = new BootAdmission({
+      sessions: this.sessions,
+      capacity: this.capacity,
+      pendingBoots: this.pendingBoots,
+      installs: this.installs,
+      captures: this.captures,
+      captureRelay: this.captureRelay,
+      dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
+      isExternal: (ws) => this.wsExternal.get(ws) ?? false,
+    }, options.bootGate)
     this.router = new Router()
     this.registerRoutes()
     // WebCodecs는 secure context(HTTPS)에서만 동작 — tls가 주어지면 https로 종단하고 WSS가 자동 승계한다.
@@ -622,7 +617,7 @@ export class RelayServer {
     // server, and an unref'd 180s timer still outlives the test runner's process.
     this.pendingBoots.clear()
     this.installs.clear()
-    if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
+    this.boots.stop()
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
       if (!this.tunnelServer?.listening) return resolve()
@@ -744,7 +739,7 @@ export class RelayServer {
     this.sessions.remove(sessionId)
     this.installs.forgetSession(sessionId)
     this.forgetSessionState(sessionId)
-    this.gateEvent({ kind: 'session-removed', sessionId })
+    this.boots.event({ kind: 'session-removed', sessionId })
   }
 
   /**
@@ -911,7 +906,7 @@ export class RelayServer {
         // Spent, as on a leave: the countdown just started is the one it would have handed back.
         held.idleResumeOnLeave = false
         this.watchers.tell(held.id, { type: 'watch:holder-left', sessionId: held.id })
-        this.gateEvent({ kind: 'browser-closed', sessionId: held.id })
+        this.boots.event({ kind: 'browser-closed', sessionId: held.id })
       }
       // A run is its runner's socket: the flow runner does not reconnect, so the last socket with its key
       // closing is the end of that run, finished or not. Not done while stopping (above) — a relay going
@@ -1035,7 +1030,7 @@ export class RelayServer {
         sendTo(ws, {
           type: 'agents:listed',
           sessions: withDevicePrefs(
-            this.sessions.list(this.ownerOf(ws), (holder) => this.liveness.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
+            this.sessions.list(this.ownerOf(ws), (holder) => this.liveness.isAlive(holder), (group) => this.boots.macAdmission(group), this.userOf(ws)),
             this.userOf(ws),
           ),
           features: ['device-lease', 'launch-options', 'launch-restart', 'capture-observe'],
@@ -1106,7 +1101,7 @@ export class RelayServer {
           this.sessions.clearBrowser(msg.sessionId, resume ? () => this.idleShutdown(msg.sessionId) : undefined)
           if (leaving) leaving.idleResumeOnLeave = false
           this.forgetSessionState(msg.sessionId)
-          this.gateEvent({ kind: 'browser-closed', sessionId: msg.sessionId })
+          this.boots.event({ kind: 'browser-closed', sessionId: msg.sessionId })
           // **A leave is the end, not a blip.** The holder said it is done — a flow run finishing, an MCP
           // `disconnect_device` — so the watch ends. `watch:holder-left` is for a socket that dropped, which
           // may come back; sent here it left a watcher of every finished CI run waiting forever.
@@ -1193,7 +1188,7 @@ export class RelayServer {
         // even when nobody is left to forward to. An id-less frame answers no request, so it
         // clears nothing.
         this.pendingBoots.settle(msg.sessionId, msg.requestId)
-        this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
+        this.boots.event({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
         if (session) undoLastBoot(session, msg.requestId)
         // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
@@ -1209,7 +1204,7 @@ export class RelayServer {
         break
       }
       case 'device:shutdown-done': {
-        this.gateEvent({ kind: 'shutdown-done', sessionId: msg.sessionId })
+        this.boots.event({ kind: 'shutdown-done', sessionId: msg.sessionId })
         const session = this.sessions.get(msg.sessionId)
         if (!session) break
         this.sessions.updateDeviceStatus(session.id, 'shutdown')
@@ -1264,7 +1259,7 @@ export class RelayServer {
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
         settleLastBoot(session, msg.requestId, facts.cold, Date.now())
-        this.gateEvent({ kind: 'ready', hostKey: hostKeyOf(session), sessionId: session.id, cold: facts.cold })
+        this.boots.event({ kind: 'ready', hostKey: hostKeyOf(session), sessionId: session.id, cold: facts.cold })
         this.sessions.updateDeviceStatus(session.id, 'booted')
         this.sessions.setReadySent(session.id, true)
         // Again on every ready: an agent that restarted has lost the watch, and one that did not changes nothing.
@@ -1327,7 +1322,7 @@ export class RelayServer {
         // the diagnosis arrives and is discarded. That defect shipped twice from agent code
         // (`open-url:error`, then `clipboard:error`); here the producer is the relay, where
         // `correlatedRequestsGated` cannot see it because the field is optional.
-        this.handleBoot(ws, msg)
+        this.boots.request(ws, msg)
         break
       }
       case 'device:lease': {
@@ -1461,12 +1456,7 @@ export class RelayServer {
   private handleAgentResources(ws: WebSocket, msg: Inbound<'agent:resources'>): void {
     this.sessions.setResources(ws, msg.resources)
     const first = this.sessions.getAllByAgentSocket(ws)[0]
-    if (first) {
-      this.gateEvent({ kind: 'sample', hostKey: hostKeyOf(first), cpuPercent: msg.resources.cpuPercent })
-      // No reading is not "normal": an agent that cannot read pressure, beside one that can, would clear it every 5 s.
-      const pressure = msg.resources.memoryPressure
-      if (pressure !== undefined) this.gateEvent({ kind: 'pressure', hostKey: hostKeyOf(first), critical: pressure === 'critical' })
-    }
+    if (first) this.boots.sampled(first, msg.resources)
     const agentName = first?.agentName
     if (agentName) this.resourceHistory.add(agentName, msg.resources)
   }
@@ -1482,117 +1472,6 @@ export class RelayServer {
     // the hold.
     this.installs.agentLost(sessionIds, reason)
     this.deviceReads.rejectFor(sessionIds, reason)
-  }
-
-  /**
-   * The `session:start` resource gate's reading of a session's Mac, before the per-join memory exemption.
-   * One reading for the gate and the device listing, so the dashboard's Mac card shows what a join would meet
-   * rather than a threshold of its own (the card used to recompute 80 % and block on it, which disagreed with the
-   * relay as soon as the relay grew exceptions). Null when the agent has sent no sample, or is away — its last
-   * sample is the dead socket's, and an overloaded Mac is a common reason to restart an agent: fail open.
-   *
-   * While a boot holds this Mac's slot the CPU is that boot's, and the boot gate already decides when the next one
-   * may start. A join is not a boot: refusing it would lock a person out of a device that is already up for the
-   * 30–90 s the boot takes to settle.
-   */
-  private resourceLoad(session: Session): { cpuOver: boolean; memOver: boolean; over: boolean } | null {
-    if (session.agentSocket.readyState !== WebSocket.OPEN) return null
-    const resources = this.sessions.getResources(session.agentSocket)
-    if (!resources) return null
-    const cpuOver = resources.cpuPercent > RESOURCE_THRESHOLD && !this.bootGate.isBooting(hostKeyOf(session))
-    const memOver = (resources.memUsedMB / resources.memTotalMB) * 100 > RESOURCE_THRESHOLD
-    return { cpuOver, memOver, over: cpuOver || memOver }
-  }
-
-  /**
-   * What a person picking one of this agent's devices would meet, summarised for the Mac card. The same reading
-   * `handleSessionStart` applies, with its memory exemption: a person rejoining a device the relay has up
-   * (`readySent`) is not held to memory, so memory alone blocks the Mac only when there is no such device.
-   */
-  private macAdmission(group: Session[]): MacAdmission {
-    const load = this.resourceLoad(group[0]!)
-    const memOver = load?.memOver ?? false
-    return {
-      booting: this.bootGate.isBooting(hostKeyOf(group[0]!)),
-      overloaded: (load?.cpuOver ?? false) || (memOver && !group.some((s) => s.readySent)),
-      memoryRefuses: memOver ? group.filter((s) => !s.readySent).map((s) => s.deviceId) : [],
-    }
-  }
-
-  private gateEvent(ev: GateEvent): void {
-    this.applyGate(this.bootGate.onEvent(ev))
-  }
-
-  /** Carry out what the boot gate decided, then wake it at its next deadline. */
-  private applyGate(effects: Effect<HeldBoot>[]): void {
-    for (const fx of effects) {
-      switch (fx.kind) {
-        case 'deliver':
-          this.forwardBoot(fx.message)
-          break
-        case 'refuse':
-          sendTo(fx.message.ws, {
-            type: 'device:boot-error', sessionId: fx.sessionId, requestId: fx.requestId, reason: fx.reason,
-            message: BOOT_REFUSAL_MESSAGES[fx.reason],
-          })
-          break
-        case 'waiting':
-          sendTo(fx.message.ws, { type: 'device:boot-waiting', sessionId: fx.sessionId, requestId: fx.requestId, until: fx.until, reason: fx.reason })
-          break
-        case 'withdraw':
-          sendTo(fx.message.ws, {
-            type: 'device:boot-error', sessionId: fx.sessionId, requestId: fx.requestId,
-            message: fx.why === 'replaced'
-              ? 'Replaced by a newer boot request for this session'
-              : 'The viewer left while this boot was waiting its turn on this Mac',
-          })
-          break
-        case 'log':
-          logger.info(`boot gate: ${fx.event} on ${fx.hostKey}${fx.sessionId ? ` (session ${fx.sessionId})` : ''}`)
-          break
-        default: {
-          const never: never = fx
-          throw new Error(`unhandled boot gate effect ${JSON.stringify(never)}`)
-        }
-      }
-    }
-    if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
-    const next = this.bootGate.nextDeadline()
-    if (next !== null && !this.stopping) {
-      this.bootGateTimer = setTimeout(() => {
-        this.bootGateTimer = null
-        this.applyGate(this.bootGate.tick())
-      }, Math.max(0, next - Date.now()))
-    }
-  }
-
-  /**
-   * Send a boot the gate let through. **Resolved again here** even when the gate answered at once: a held boot can
-   * have outlived its holder's ownership or its agent, and one path for both keeps the two from drifting. A boot
-   * that can no longer go is answered, and the gate is told so the slot it was given is not held for nothing.
-   */
-  private forwardBoot({ ws, msg, cost, booterClass }: HeldBoot): void {
-    const boot = this.dispatchTarget(ws, msg.sessionId)
-    if (!boot.ok) {
-      sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: boot.message })
-      this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
-      return
-    }
-    if (cost === 'cold') {
-      noteColdBoot(boot.session, msg.requestId, booterClass, Date.now())
-    }
-    // Tracked by the socket it actually goes to (#885): a rebind invalidates only the boots
-    // tied to the replaced socket, so a boot dispatched after the rebind stays answerable.
-    this.pendingBoots.remember(msg.sessionId, msg.requestId, boot.session.agentSocket)
-    this.sessions.noteBootSent(msg.sessionId)
-    // `=== 'full-erase'`, never truthy: the dashboard sends `app-only` on every boot, which erases nothing.
-    if (msg.payload.resetMode === 'full-erase' || msg.payload.runReset) this.installs.forget(boot.session, 'The device is being reset')
-    // A person's boot that waited at the gate goes to whoever holds the device now: an MCP holder that took it meanwhile
-    // decides by its own arming, not by the recording the boot was received under (CodeRabbit, #1243).
-    if (boot.session.holderKind === 'mcp') (msg.payload as Record<string, unknown>)['observed'] = this.captureRelay.mcpArmed(boot.session)
-    this.captureRelay.bootSent(boot.session, msg.requestId, (msg.payload as Record<string, unknown>)['observed'] === true)
-    // The parse product, so a key a viewer appended from devtools is gone before the agent sees it.
-    boot.session.agentSocket.send(JSON.stringify(msg))
   }
 
   /**
@@ -1753,7 +1632,7 @@ export class RelayServer {
           if (!device) continue
           this.sessions.rebind(s.id, ws, device, agent)
           this.installs.rebound(s.id, ws)
-          this.gateEvent({ kind: 'rebound', sessionId: s.id })
+          this.boots.event({ kind: 'rebound', sessionId: s.id })
           rebound.set(s.deviceId, s.id)
           reboundOldSockets.add(old)
         }
@@ -1924,92 +1803,15 @@ export class RelayServer {
     }
   }
 
-  /** `device:boot`, and the boot a lease sends for the device it chose. */
-  private handleBoot(ws: WebSocket, msg: Inbound<'device:boot'>): void {
-    const boot = this.dispatchTarget(ws, msg.sessionId)
-    if (!boot.ok) {
-      sendTo(ws, {
-        type: 'device:boot-error',
-        sessionId: msg.sessionId,
-        requestId: msg.requestId,
-        message: boot.message,
-      })
-      return
-    }
-    // The device is the session's, never the frame's: `dispatchTarget` judges `sessionId` alone and the agent boots, or
-    // with `full-erase` wipes, the `payload.deviceId` it receives. Same rule as `device:shutdown`.
-    if (msg.payload.deviceId !== boot.session.deviceId) {
-      sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: DEVICE_NOT_SESSIONS })
-      return
-    }
-    // Tag the boot with whether the viewer is external (public IP) so the agent can pick the
-    // downscale tier. The browser already reports secureContext in the payload.
-    //
-    // **Mutating the parse product, not the frame that arrived**, which is what makes this safe as
-    // well as correct: `payload` is a fresh object the parser built, so `raw` is untouched. The
-    // presence check the old line carried is gone because the schema requires the payload — and
-    // `external` is deliberately not declared on `DeviceBoot`, since the browser never sends it.
-    (msg.payload as Record<string, unknown>)['external'] = this.wsExternal.get(ws) ?? false
-    // Whether an automation client (flow runner, MCP) is booting, so the iOS agent can start its UI-tree runner
-    // now instead of inside the first selector step's timeout. Only the holder can boot (`dispatchTarget`), so the
-    // holder's kind is the booter's. A person's boot warms nothing: their keyboard and field reads come from inside the
-    // app (ios-agent AGENTS.md, "App observer"), and an attached runner made a busy app lag.
-    ;(msg.payload as Record<string, unknown>)['automation'] = isAiClientKind(boot.session.holderKind)
-    // This relay keeps what an agent observes a recorded touch hit (`capture:touched`): an agent sends them only when
-    // told so, since an older relay logs every message type it does not know.
-    ;(msg.payload as Record<string, unknown>)['touchObservations'] = true
-    // Whether Flow Capture records the person: the iOS agent turns record-time observation and app accessibility on by
-    // it. Ungated by memory: neither starts anything on the Mac (app accessibility measured at 13–21 MB an app), and a
-    // gate here turned every touch observation off for a boot on a busy Mac.
-    ;(msg.payload as Record<string, unknown>)['observed'] = this.captures.isRecording(boot.session.id, captureHolder(boot.session))
-      // An MCP holder that armed observation keeps it across its own boots: without this, the `boot_device` an MCP
-      // client sends after arming would turn it off on both agents (design review 2 of L6a).
-      || this.captureRelay.mcpArmed(boot.session)
-    if (boot.session.keyboardResetOwed && hasCapability(boot.session.agentCapabilities, 'keyboard-reset')) {
-      // Ahead of the boot, which the agent then finishes before it resets (it waits for the boot's keyboard sync).
-      sendTo(boot.session.agentSocket, { type: 'device:keyboard-reset', sessionId: boot.session.id })
-      boot.session.keyboardResetOwed = false
-    }
-    const cost = classifyBoot(boot.session.deviceStatus, msg.payload, boot.session.deviceServiceTier)
-    const booterClass: BooterClass = isAiClientKind(boot.session.holderKind) ? 'automated' : 'interactive'
-    // The automation cap is decided before the gate and acted on after it: an idle device is shut down to make
-    // room only if this boot actually goes, so a boot the gate refuses costs nobody their device.
-    const capacity = cost === 'cold' && booterClass === 'automated' ? this.capacity.planFor(boot.session) : { ok: true as const, evict: [] }
-    if (!capacity.ok) {
-      sendTo(ws, {
-        type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId,
-        reason: 'host-at-capacity', message: BOOT_REFUSAL_MESSAGES['host-at-capacity'],
-      })
-      return
-    }
-    // The boot gate decides whether this goes now, waits (a person), or is refused (automation).
-    const effects = this.bootGate.admit({
-      hostKey: hostKeyOf(boot.session),
-      sessionId: msg.sessionId,
-      requestId: msg.requestId,
-      cost,
-      booterClass,
-      message: { ws, msg, cost, booterClass },
-    })
-    const goes = effects.some((fx) => fx.kind === 'deliver' && fx.requestId === msg.requestId)
-    const critical = effects.some((fx) => fx.kind === 'refuse' && fx.requestId === msg.requestId && fx.reason === 'host-memory-critical')
-    this.applyGate(effects)
-    if (goes) for (const id of capacity.evict) this.capacity.evict(id)
-    // Idle automation devices are what fills a Mac this way, and while it is critical no boot gets far enough to
-    // shut one down for the cap. So the refusal itself frees one — the oldest idle, never one in use, and not
-    // while an earlier one on this Mac is still shutting down.
-    else if (critical) this.capacity.freeOneForMemory(boot.session)
-  }
-
   /**
    * `device:lease`: choose a device, make this client its holder and boot it, in this one call. Nothing here is
    * awaited, so no other message can take the device between the choice and the join — that is what makes the lease
    * atomic, and why the two steps are not two messages.
    *
    * Every check the join and the boot will make is asked first, without recording anything (`wouldRefuseAutomated`,
-   * `DeviceCapacity.planFor`, `resourceLoad`), so the device chosen is one both will let through and nothing is undone
-   * on a Mac passed over. Then the ordinary join and the ordinary boot run, so a lease is held to exactly what a client
-   * naming the device would be.
+   * `DeviceCapacity.planFor`, `BootAdmission.loadOf`), so the device chosen is one both will let through and nothing is
+   * undone on a Mac passed over. Then the ordinary join and the ordinary boot run, so a lease is held to exactly what a
+   * client naming the device would be.
    */
   private handleLease(ws: WebSocket, msg: Inbound<'device:lease'>): void {
     const { requestId } = msg
@@ -2072,7 +1874,7 @@ export class RelayServer {
     this.handleSessionStart(ws, { type: 'session:start', sessionId: session.id, clientKind: 'flow-runner', ...(payload.stream === false ? { stream: false } : {}) })
     // The checks above are the join's own, so this holds; if it ever does not, the join has answered the client.
     if (!this.ownsSession(ws, session)) return
-    this.handleBoot(ws, {
+    this.boots.request(ws, {
       type: 'device:boot', sessionId: session.id, requestId,
       payload: {
         deviceId: session.deviceId,
@@ -2086,11 +1888,11 @@ export class RelayServer {
   /** What the join and the boot would refuse an AI client taking this device for, asked without recording anything.
    *  The join's CPU and memory checks, then for a cold boot the automation cap and the boot gate, in their order. */
   private leaseRefusal(s: Session, pool: boolean): AdmissionRefusal | null {
-    const load = this.resourceLoad(s)
+    const load = this.boots.loadOf(s)
     if (load && (load.cpuOver || load.memOver)) return 'agent-resources-exhausted'
     if (pool) return null
     if (!this.capacity.planFor(s).ok) return 'host-at-capacity'
-    return this.bootGate.wouldRefuseAutomated(hostKeyOf(s))
+    return this.boots.wouldRefuseAutomated(s)
   }
 
   /** Each candidate Mac's room, from its agents' latest report. Not corrected for a boot the report does not show
@@ -2169,7 +1971,7 @@ export class RelayServer {
     // memory on a device already up. The CPU half applies to every join — a join usually starts a stream, and a
     // stream's encoding is the load #107 is about.
     const agentAway = session.agentSocket.readyState !== WebSocket.OPEN
-    const load = this.resourceLoad(session)
+    const load = this.boots.loadOf(session)
     if (load) {
       const memSpent = session.readySent && !isAiClientKind(msg.clientKind)
       if (load.cpuOver || (load.memOver && !memSpent)) {
