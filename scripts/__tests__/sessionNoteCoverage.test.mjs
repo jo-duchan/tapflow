@@ -67,8 +67,10 @@ const SELF_DESCRIBING = new Set([
   'LeaseRefusedError',
 ])
 
-/** What counts as reaching the cause. `failed()` appends the note; the other two *are* the record. */
-const CAUSE = /this\.(failed|sessionNote|lifecycle)\b/
+/** What counts as reaching the cause. `failed()` appends the note; the others *are* the record. Reached on the class
+ *  itself or through what it was given (`this.sessions.failed`), so the rule follows a method out of its file. */
+const CAUSE = /this\.(?:\w+\.)*(failed|sessionNote|lifecycle|terminatedReason)\b/
+const FAILED_CALL = /this\.(?:\w+\.)*failed\(/g
 
 /** The message has to *carry* something, not merely sit near a cause call. Reading the record and then
  *  throwing a constant is the shape the second surviving mutation had — `ui-tree query failed` with the
@@ -78,23 +80,27 @@ const INTERPOLATES = /\$\{/
 
 const FILES = [
   {
+    // Every source of the package, not `client.ts` alone: the client is being split into modules, and a small one could
+    // not meet floors of its own. The rules below are asked of each file; the floors, of them all together.
     pkg: '@tapflowio/mcp-server',
-    path: 'packages/mcp-server/src/client.ts',
+    paths: sources('packages/mcp-server/src'),
     // Measured, and the floor is the measurement rather than a round number: this program's parser failures
     // were all *partial* losses, every one of which left a non-empty result behind.
     //
-    // 10 rather than 11: `connectDevice` builds its note inline instead of through `failed()`, because
+    // `connectDevice` is missing from the `failed()` count on purpose: it builds its note inline, because
     // `sessionNote` ranks `away` and `needsReboot` above `terminated` and only `terminated` can be true of
     // a session this client no longer holds — which is the only state a *refused* join can be in. Same
     // shape as `flow-runner`'s `queryUITree` and for the same class of reason.
-    failedCalls: 10,
+    failedCalls: 33,
+    constructions: 38,
+    sessionScoped: 26,
     exempt: [],
   },
   {
     // The session half of the client: waiters, inputs, the lifecycle record. Split out of `RelayClient` so a
     // browser can run it (#1125); the waiter paths and the input-ack wrapper moved with it.
     pkg: '@tapflowio/flow-runner (session channel)',
-    path: 'packages/flow-runner/src/sessionChannel.ts',
+    paths: ['packages/flow-runner/src/sessionChannel.ts'],
     failedCalls: 8,
     // Every construction here is session-scoped: the connection failures that had no session to name stayed in
     // `RelayClient` with the socket. The other half of the split is held by that file's entry instead.
@@ -110,12 +116,28 @@ const FILES = [
     // What stays on the Node side: the connection, join, boot, lease and the REST reads. Its waits go through the
     // channel's `waitFor`, so the two settle-without-an-answer paths are judged there, not here.
     pkg: '@tapflowio/flow-runner (relay client)',
-    path: 'packages/flow-runner/src/RelayClient.ts',
+    paths: ['packages/flow-runner/src/RelayClient.ts'],
     failedCalls: 3,
     exempt: [],
     ownsWaiters: false,
   },
 ]
+
+// Failures whose text mentions a session and that owe it no note, each with why. Any other is either judged by the rules
+// below or, in a file no entry names, an offender. An entry here that no longer exists fails too.
+const NOT_THE_SESSIONS = [
+  // The caller named no build: the run's configuration, before the session is asked anything.
+  "packages/mcp-server/src/tools.ts: throw new EnvironmentStepError('this flow uses launchApp — pass buildId (see list_builds)')",
+  "packages/flow-runner/src/SocketFlowDriver.ts: throw new EnvironmentStepError('launchApp needs a build under test — pass --build <id> (CLI) or buildId (run_flow)')",
+  // The channel has no such method, whatever the session's state.
+  "packages/flow-runner/src/SocketFlowDriver.ts: if (!ask) return Promise.reject(new EnvironmentStepError('this channel cannot switch the device\\'s network'))",
+  // Rewraps the client's own failure, whose message already carries the note.
+  'packages/mcp-server/src/tools.ts: throw new EnvironmentStepError(e.message, { cause: e })',
+  // The device answered and refused the press; the original stays on `cause`.
+  'packages/flow-runner/src/capture/replay.ts: throw selectAllRefused(e) ? new Error(SELECT_ALL_REFUSED, { cause: e }) : e',
+]
+
+const named = (b) => `${b.path}: ${b.message.split('\n')[0].trim()}`
 
 /** Source with comments blanked. Prose in this repo quotes identifiers constantly — `sessionNote` appears
  *  in a dozen comments — so a check that read them would pass on the strength of a sentence.
@@ -131,6 +153,18 @@ function code(path) {
     .map((l) => l.replace(/(^|[^:])\/\/.*$/, '$1'))
     .join('\n')
 }
+
+/** Import and re-export lists blanked, for the check that reads wording: a name passing through a module is no message. */
+const withoutImports = (src) => src.replace(
+  /^(?:import|export)(?: type)?\s+(?:\w+,\s*)?\{[^}]*\}\s*from '[^']*'/gm, (m) => m.replace(/[^\n]/g, ' '))
+
+/** A session-scoped failure whose message says nothing of what the client knows about the session. */
+const bare = (b) => b.sessionScoped
+  && !SELF_DESCRIBING.has(b.cls)
+  && !(CAUSE.test(b.context) && INTERPOLATES.test(b.message))
+  // `failed()` builds the decorated error itself, so its own construction is the one place a bare one is the point.
+  // Recognised by the note being read two lines up, which it is.
+  && !/return new \w*Error\(note \?/.test(b.context)
 
 /**
  * The innermost function containing `at`, as a `[start, end]` line range, found by brace depth.
@@ -184,7 +218,7 @@ function enclosingFn(lines, at) {
  * that continues onto the next line, which is how both `awaitInputAck` wrappers are written. A first
  * version looked backwards only and reported one of them as an offender.
  */
-function constructions(src) {
+function constructions(src, path) {
   const lines = src.split('\n')
   const out = []
   for (let i = 0; i < lines.length; i++) {
@@ -192,6 +226,7 @@ function constructions(src) {
       const fn = enclosingFn(lines, i)
       const body = lines.slice(fn.start, fn.end + 1).join('\n')
       out.push({
+        path,
         line: i + 1,
         cls: m[1],
         // The function up to and just past the construction. Everything after is a different failure.
@@ -209,36 +244,32 @@ function constructions(src) {
 }
 
 describe('a session-scoped failure carries what the client knows about the session', () => {
-  for (const { pkg, path, failedCalls, exempt, ownsWaiters = true, unscoped = true } of FILES) {
+  for (const { pkg, paths, failedCalls, constructions: least = 6, sessionScoped = 4, exempt, ownsWaiters = true, unscoped = true } of FILES) {
     describe(pkg, () => {
-      const src = code(path)
-      const built = constructions(src)
+      const files = paths.map((path) => ({ path, src: code(path) }))
+      const built = files.flatMap(({ path, src }) => constructions(src, path))
 
       it('the parser found the constructions it is meant to judge', () => {
         // Anti-vacuity, and pinned from the measurement. A parser that quietly finds fewer would report
         // full coverage of a subset — the failure this repo has now shipped four times.
-        expect(built.length, 'the construction parser found nothing like the measured count').toBeGreaterThanOrEqual(6)
+        expect(built.length, 'the construction parser found nothing like the measured count').toBeGreaterThanOrEqual(least)
         // Secondary now, and worth saying so: review measured this floor — not the offender test — as the
         // thing catching a deleted `failed()` call, because the scope window had collapsed and most
         // constructions were judged by nothing. With that fixed the offender test does the work and this
         // is back to being what it says it is.
-        expect((src.match(/this\.failed\(/g) ?? []).length).toBeGreaterThanOrEqual(failedCalls)
+        expect(files.flatMap(({ src }) => src.match(FAILED_CALL) ?? []).length).toBeGreaterThanOrEqual(failedCalls)
         // Both halves of the scope split have to be non-empty, or the filter above is doing nothing and
         // every offender disappears into "not session-scoped". Measured: each file has both.
-        expect(built.filter((b) => b.sessionScoped).length, 'nothing was judged session-scoped').toBeGreaterThanOrEqual(4)
+        expect(built.filter((b) => b.sessionScoped).length, 'too little was judged session-scoped').toBeGreaterThanOrEqual(sessionScoped)
         if (unscoped) expect(built.filter((b) => !b.sessionScoped).length, 'everything was judged session-scoped').toBeGreaterThanOrEqual(1)
       })
 
       it('every bare Error construction reaches a cause', () => {
         const offenders = built
-          .filter((b) => b.sessionScoped)
-          .filter((b) => !SELF_DESCRIBING.has(b.cls))
-          .filter((b) => !(CAUSE.test(b.context) && INTERPOLATES.test(b.message)))
+          .filter(bare)
           .filter((b) => !exempt.some((e) => b.context.includes(e)))
-          // `failed()` builds the decorated error itself, so its own construction is the one place a bare
-          // one is the point. Recognised by the note being read two lines up, which it is.
-          .filter((b) => !/return new \w*Error\(note \?/.test(b.context))
-          .map((b) => `${path}:${b.line} — new ${b.cls}(…) with no session note in reach`)
+          .filter((b) => !NOT_THE_SESSIONS.includes(named(b)))
+          .map((b) => `${b.path}:${b.line} — new ${b.cls}(…) with no session note in reach`)
         expect(offenders).toEqual([])
       })
 
@@ -249,22 +280,26 @@ describe('a session-scoped failure carries what the client knows about the sessi
       // nothing else will ever say why, and there are exactly two of them, so naming them costs nothing
       // and does not depend on inferring anything.
       it.runIf(ownsWaiters)('the two paths that settle a waiter without an answer read the record', () => {
-        const lines = src.split('\n')
         for (const cls of ['RequestTimeoutError', 'RelayClosedError']) {
-          const at = lines.findIndex((l) => l.includes(`new ${cls}(`))
-          expect(at, `${cls} is no longer constructed in ${path}`).toBeGreaterThan(-1)
-          const fn = enclosingFn(lines, at)
-          // The construction itself has to carry the note. Reading it two lines up and then dropping it from the
-          // message left an unused variable — a lint *warning*, which fails nothing — and passed the check below.
-          expect(
-            /\bnote\b|sessionNote\(/.test(lines.slice(at, at + 2).join('\n')),
-            `${path}:${at + 1} — ${cls} is built without the session note in its message`,
-          ).toBe(true)
-          expect(
-            CAUSE.test(lines.slice(fn.start, at + 1).join('\n')),
-            `${path}:${at + 1} — ${cls} is built without reading what the relay said about the session, ` +
-            'so a wait that ended for a known reason reports only that it ended',
-          ).toBe(true)
+          const sites = files.flatMap(({ path, src }) => {
+            const lines = src.split('\n')
+            return lines.flatMap((l, at) => (l.includes(`new ${cls}(`) ? [{ path, lines, at }] : []))
+          })
+          expect(sites.length, `${cls} is no longer constructed in ${pkg}`).toBeGreaterThan(0)
+          for (const { path, lines, at } of sites) {
+            const fn = enclosingFn(lines, at)
+            // The construction itself has to carry the note. Reading it two lines up and then dropping it from the
+            // message left an unused variable — a lint *warning*, which fails nothing — and passed the check below.
+            expect(
+              /\bnote\b|sessionNote\(/.test(lines.slice(at, at + 2).join('\n')),
+              `${path}:${at + 1} — ${cls} is built without the session note in its message`,
+            ).toBe(true)
+            expect(
+              CAUSE.test(lines.slice(fn.start, at + 1).join('\n')),
+              `${path}:${at + 1} — ${cls} is built without reading what the relay said about the session, ` +
+              'so a wait that ended for a known reason reports only that it ended',
+            ).toBe(true)
+          }
         }
       })
 
@@ -277,29 +312,33 @@ describe('a session-scoped failure carries what the client knows about the sessi
       // for it, so a wait it settled here would be judged by nothing.
       it.runIf(!ownsWaiters)('settles no waiter of its own', () => {
         for (const cls of ['RequestTimeoutError', 'RelayClosedError']) {
-          expect(src.includes(`new ${cls}(`), `${path} constructs ${cls}; judge it with ownsWaiters`).toBe(false)
+          for (const { path, src } of files) {
+            expect(src.includes(`new ${cls}(`), `${path} constructs ${cls}; judge it with ownsWaiters`).toBe(false)
+          }
         }
       })
 
       it.runIf(ownsWaiters)('the input-ack wrapper reads the record', () => {
-        const lines = src.split('\n')
         // Every place that builds one, not the first: the first used to be the wrapper by position alone, and a
         // helper written above it (#1222's `droppedDuring`) became the only one judged. Comments are not messages, and
         // neither is the module constant naming the prefix (#1398's follow-up); a message built from that constant is.
         // Any use of the constant counts, not only `${…}` in a template: `PREFIX + ': …'` builds one just the same.
-        const sites = lines.flatMap((l, i) => (
+        const sites = files.flatMap(({ path, src }) => {
+          // Asking whether a message starts with it is reading one, not building one (`tools.ts` classifies by it).
+          const lines = withoutImports(src).replace(/\.startsWith\(UNCONFIRMED_INPUT_PREFIX\)/g, '').split('\n')
+          return lines.flatMap((l, i) => (
           /(Could not confirm|was not confirmed|\bUNCONFIRMED_INPUT_PREFIX\b)/.test(l)
           && !/^\s*(\/\*\*?|\*|\/\/)/.test(l)
-          && !/^\s*import\b/.test(l)
-          && !/^\s*(export\s+)?const\s+UNCONFIRMED_INPUT_PREFIX\s*=/.test(l) ? [i] : []))
-        expect(sites.length, `${path} no longer builds an unconfirmed-input message`).toBeGreaterThan(0)
-        for (const at of sites) {
+          && !/^\s*(export\s+)?const\s+UNCONFIRMED_INPUT_PREFIX\s*=/.test(l) ? [{ path, lines, at: i }] : []))
+        })
+        expect(sites.length, `${pkg} no longer builds an unconfirmed-input message`).toBeGreaterThan(0)
+        for (const { path, lines, at } of sites) {
           const fn = enclosingFn(lines, at)
           expect(
             // It reads the record itself (`sessionNote`, or `failed`, which appends it — `mcp-server`), or it
             // interpolates the wrapped error's own message, which already carries the note from whichever rejection
             // source produced it (`flow-runner`, which declines to append a second copy and says so beside the code).
-            /this\.sessionNote\(|this\.failed\(|\$\{[^}]*\bmessage\b/.test(lines.slice(fn.start, at + 3).join('\n')),
+            /this\.(?:\w+\.)*(?:sessionNote|failed)\(|\$\{[^}]*\bmessage\b/.test(lines.slice(fn.start, at + 3).join('\n')),
             `${path}:${at + 1} — the unconfirmed-input message neither reads the record nor carries the ` +
             'wrapped error that already did, so what the relay said about the session reaches nobody',
           ).toBe(true)
@@ -309,13 +348,15 @@ describe('a session-scoped failure carries what the client knows about the sessi
       it('the self-describing list is not a way to opt out quietly', () => {
         // Every class named above must exist in the repo as a class, so the list cannot be padded with a
         // name that makes an offender disappear. Checked against the file that declares them.
-        const declared = new Set([...src.matchAll(/class (\w*Error)\b/g)].map((m) => m[1]))
-        const used = new Set(built.map((b) => b.cls).filter((c) => SELF_DESCRIBING.has(c)))
-        for (const cls of used) {
-          expect(
-            declared.has(cls) || src.includes(`${cls},`) || src.includes(`${cls} }`),
-            `${cls} is treated as self-describing but is not declared or imported in ${path}`,
-          ).toBe(true)
+        for (const { path, src } of files) {
+          const declared = new Set([...src.matchAll(/class (\w*Error)\b/g)].map((m) => m[1]))
+          const used = new Set(built.filter((b) => b.path === path).map((b) => b.cls).filter((c) => SELF_DESCRIBING.has(c)))
+          for (const cls of used) {
+            expect(
+              declared.has(cls) || src.includes(`${cls},`) || src.includes(`${cls} }`),
+              `${cls} is treated as self-describing but is not declared or imported in ${path}`,
+            ).toBe(true)
+          }
         }
       })
     })
@@ -324,31 +365,20 @@ describe('a session-scoped failure carries what the client knows about the sessi
   // `FILES` is a list, and the counts above are floors, so a method moved to a new file with its bare `Error`
   // would leave both as they are. Every other source of the two packages is read too, and what it builds is
   // either judged by being in `FILES` or named here with why the session has nothing to add.
-  const NOT_THE_SESSIONS = [
-    // The caller named no build: the run's configuration, before the session is asked anything.
-    "packages/mcp-server/src/tools.ts: throw new EnvironmentStepError('this flow uses launchApp — pass buildId (see list_builds)')",
-    "packages/flow-runner/src/SocketFlowDriver.ts: throw new EnvironmentStepError('launchApp needs a build under test — pass --build <id> (CLI) or buildId (run_flow)')",
-    // The channel has no such method, whatever the session's state.
-    "packages/flow-runner/src/SocketFlowDriver.ts: if (!ask) return Promise.reject(new EnvironmentStepError('this channel cannot switch the device\\'s network'))",
-    // Rewraps the client's own failure, whose message already carries the note.
-    'packages/mcp-server/src/tools.ts: throw new EnvironmentStepError(e.message, { cause: e })',
-    // The device answered and refused the press; the original stays on `cause`.
-    'packages/flow-runner/src/capture/replay.ts: throw selectAllRefused(e) ? new Error(SELECT_ALL_REFUSED, { cause: e }) : e',
-  ]
   it('no other file in either package builds a session-scoped failure this check does not judge', () => {
-    const listed = new Set(FILES.map((f) => f.path))
+    const listed = new Set(FILES.flatMap((f) => f.paths))
     const all = ['packages/mcp-server/src', 'packages/flow-runner/src'].flatMap((d) => sources(d))
     for (const path of listed) expect(all).toContain(path)
-    const elsewhere = all.filter((f) => !listed.has(f)).flatMap((f) => constructions(code(f))
-      .filter((b) => b.sessionScoped && !SELF_DESCRIBING.has(b.cls))
-      .map((b) => `${f}: ${b.message.split('\n')[0].trim()}`))
-    expect(elsewhere.sort()).toEqual([...NOT_THE_SESSIONS].sort())
+    const owing = all.flatMap((f) => constructions(code(f), f)
+      .filter((b) => (listed.has(f) ? bare(b) : b.sessionScoped && !SELF_DESCRIBING.has(b.cls)))
+      .map(named))
+    expect(owing.sort()).toEqual([...NOT_THE_SESSIONS].sort())
   })
 
   // Not covered by the test above, which knows a session by the word `sessionId`: a waiter that lost its note lost
   // that word with it. For the same reason a parameter named anything else (`id`) is not seen there.
   it('no other file in either package settles a waiter', () => {
-    const listed = new Set(FILES.map((f) => f.path))
+    const listed = new Set(FILES.flatMap((f) => f.paths))
     const settling = ['packages/mcp-server/src', 'packages/flow-runner/src'].flatMap((d) => sources(d))
       .filter((f) => /new (?:RequestTimeoutError|RelayClosedError)\(/.test(code(f)))
     expect(settling.filter((f) => !listed.has(f)), 'add it to FILES, so its message is judged').toEqual([])
