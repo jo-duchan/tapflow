@@ -240,7 +240,7 @@ describe('browser-inbound routing matches the protocol union', () => {
     // 32 with `app:log` and `app:log:run`, whose forward is in `AppLogRelay.pass`.
     expect(forwarded.size).toBe(32)
     const sends = (relaySrc.match(/browserSocket\.send\(JSON\.stringify\(raw\)\)/g) ?? []).length
-    // 7 single-label blocks + the 11-label block + the owner-gated block + `InputRelay.answered` + the two in
+    // 7 single-label blocks + the 13-label block + the owner-gated block + `InputRelay.answered` + the two in
     // `AppLogRelay.pass`: a launch's stream and a watch's.
     expect(sends).toBe(12)
   })

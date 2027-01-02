@@ -1012,7 +1012,7 @@ export class RelayServer {
         // and no reply. That is the whole of the claim: an agent- or stream-role socket whose token also
         // carries `view` (or a local one) sending a malformed browser request passes the gate and *is*
         // answered — without `view` it was already closed above. Harmless, and worth stating rather than implying
-        // otherwise — such a socket already gets an answer on the well-formed path (`refuseInput` tells
+        // otherwise — such a socket already gets an answer on the well-formed path (`InputRelay` tells
         // it `not-session-owner`), and this reply says strictly less than that one.
         if (inbound.reason === 'bad-payload') refuseMalformed(ws, inbound)
         return

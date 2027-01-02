@@ -80,7 +80,7 @@ export class InputRelay {
     // A request that cannot be dispatched. Two situations reach here and only one is the agent's fault:
     // the session may be held with a socket that is no longer open, or there may be no such session —
     // evicted after the reconnect grace, or never valid. In the second the agent can be perfectly healthy,
-    // so `agent offline` is a wrong diagnosis, and it is the same pair `device:boot` tells apart above for
+    // so `agent offline` is a wrong diagnosis, and it is the same pair `device:boot` tells apart for
     // the same reason. Same two strings as there.
     //
     // The reason is `channel-unavailable` either way, and that is the point rather than an approximation:
