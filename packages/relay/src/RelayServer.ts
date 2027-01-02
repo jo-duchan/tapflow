@@ -138,6 +138,7 @@ import { FlowCapturePreference } from './capture/preference.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
+import { ResourceHistory } from './ResourceHistory.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
@@ -276,15 +277,13 @@ export class RelayServer {
   private readonly staticFiles: StaticFiles
   private uploadsDir: string
   private router: Router
-  private resourceBuffers = new Map<string, { cpu: number[]; mem: number[] }>()
+  private readonly resourceHistory = new ResourceHistory()
   private logBuffer: string[] = []
   private recordingsDir: string = ''
   private runScreenshotsDir: string = ''
   private runVideosDir: string = ''
   private purgeRecordingsTimer: ReturnType<typeof setInterval> | null = null
-  private purgeOldResourcesTimer: ReturnType<typeof setInterval> | null = null
   private purgeBuildsTimer: ReturnType<typeof setInterval> | null = null
-  private flushResourcesTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** When the last heartbeat sweep ran, by the same clock `isAlive` judges with. */
   private lastSweepAt = 0
@@ -789,13 +788,7 @@ export class RelayServer {
     this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.recordingsDir), 24 * 60 * 60 * 1000)
     this.purgeRecordingsTimer.unref()
 
-    const purgeOldResources = () => {
-      getDb().prepare(`DELETE FROM agent_resources WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`).run()
-    }
-    purgeOldResources()
-    // periodic: relay-purge
-    this.purgeOldResourcesTimer = setInterval(purgeOldResources, 24 * 60 * 60 * 1000)
-    this.purgeOldResourcesTimer.unref()
+    this.resourceHistory.start()
 
     // Runs ride the builds' daily tick rather than a timer of their own: a build's runs go with it, and the
     // runs left over (no build) expire on the same clock.
@@ -812,10 +805,6 @@ export class RelayServer {
     // periodic: relay-purge
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
-
-    // periodic: relay-flush-resources
-    this.flushResourcesTimer = setInterval(() => this.flushResourceBuffers(), 60_000)
-    this.flushResourcesTimer.unref()
 
     this.lastSweepAt = Date.now()
     // periodic: relay-heartbeat
@@ -872,9 +861,8 @@ export class RelayServer {
 
   stop(): Promise<void> {
     if (this.purgeRecordingsTimer) { clearInterval(this.purgeRecordingsTimer); this.purgeRecordingsTimer = null }
-    if (this.purgeOldResourcesTimer) { clearInterval(this.purgeOldResourcesTimer); this.purgeOldResourcesTimer = null }
     if (this.purgeBuildsTimer) { clearInterval(this.purgeBuildsTimer); this.purgeBuildsTimer = null }
-    if (this.flushResourcesTimer) { clearInterval(this.flushResourcesTimer); this.flushResourcesTimer = null }
+    this.resourceHistory.stop()
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
     this.releaseStallWatch?.(); this.releaseStallWatch = null
     // `unref()` would not do: the test runner's process outlives the server, so an un-cleared hold
@@ -2333,12 +2321,7 @@ export class RelayServer {
       if (pressure !== undefined) this.gateEvent({ kind: 'pressure', hostKey: hostKeyOf(first), critical: pressure === 'critical' })
     }
     const agentName = first?.agentName
-    if (agentName) {
-      const buf = this.resourceBuffers.get(agentName) ?? { cpu: [], mem: [] }
-      buf.cpu.push(msg.resources.cpuPercent)
-      buf.mem.push((msg.resources.memUsedMB / msg.resources.memTotalMB) * 100)
-      this.resourceBuffers.set(agentName, buf)
-    }
+    if (agentName) this.resourceHistory.add(agentName, msg.resources)
   }
 
   // Removes an agent socket's sessions + resources and rejects its in-flight
@@ -4657,21 +4640,6 @@ export class RelayServer {
     if (!pending) return
     // `||` for the reason `handleUITreeError` gives.
     pending.reject(new Error(msg.message || 'Screenshot failed'))
-  }
-
-  private flushResourceBuffers(): void {
-    if (this.resourceBuffers.size === 0) return
-    const db = getDb()
-    const insert = db.prepare('INSERT INTO agent_resources (agent_name, cpu_percent, mem_percent) VALUES (?, ?, ?)')
-    db.transaction(() => {
-      for (const [agentName, buf] of this.resourceBuffers.entries()) {
-        if (buf.cpu.length === 0) continue
-        const avgCpu = buf.cpu.reduce((a, b) => a + b, 0) / buf.cpu.length
-        const avgMem = buf.mem.reduce((a, b) => a + b, 0) / buf.mem.length
-        insert.run(agentName, avgCpu, avgMem)
-      }
-    })()
-    this.resourceBuffers.clear()
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
