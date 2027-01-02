@@ -296,7 +296,7 @@ describe('browser-inbound routing matches the protocol union', () => {
     expect(held.sort()).toEqual([
       // An error message.
       'never',
-      // `forwardToWatchers`: one text for every watcher, of the agent's frame as it arrived.
+      // `Watchers.forward`: one text for every watcher, of the agent's frame as it arrived.
       'raw',
       // An HTTP body: the relay's status.
       '{…}',
