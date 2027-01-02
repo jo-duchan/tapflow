@@ -234,6 +234,38 @@ describe('session watchers', () => {
     expect(fromAgent.filter((m) => m['type'] === 'stream:request-idr').length).toBeGreaterThan(0)
   })
 
+  it('asks the agent for a keyframe when a watch begins on a live device', async () => {
+    const { agent, sessionId, fromAgent } = await registerAgent()
+    agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'dev0' } }))
+    await barrier(agent)
+    // A holder that takes no stream asks for none, so the one below is the watcher's.
+    const mcp = await socket('mcp1')
+    await joinWithoutStream(mcp, sessionId)
+    const viewer = await socket(undefined, 1)
+    expect(await watch(viewer, sessionId)).toBeNull()
+    await settle(viewer, agent)
+    expect(fromAgent.filter((m) => m['type'] === 'stream:request-idr')).toHaveLength(1)
+  })
+
+  // Whether a slow link is waiting for a keyframe is kept per watcher. Kept past the watch, the next one would begin
+  // by waiting.
+  it.each<[string, (w: { viewer: WebSocket; mcp: WebSocket; sessionId: string }) => void]>([
+    ['it stops watching', ({ viewer, sessionId }) => viewer.send(JSON.stringify({ type: 'watch:stop', sessionId }))],
+    ['its socket closes', ({ viewer }) => viewer.close()],
+    ['the holder leaves', ({ mcp, sessionId }) => mcp.send(JSON.stringify({ type: 'session:leave', sessionId }))],
+  ])('keeps nothing of a watcher once %s', async (_how, end) => {
+    const { stream, sessionId } = await registerAgent()
+    const mcp = await socket('mcp1')
+    await join(mcp, sessionId, 'mcp')
+    const viewer = await socket(undefined, 1)
+    await watch(viewer, sessionId)
+    await frame(stream, jpeg(), viewer)
+    const kept = (server as unknown as { streams: { watcherDroppers: Map<unknown, unknown> } }).streams.watcherDroppers
+    expect(kept.size).toBe(1)
+    end({ viewer, mcp, sessionId })
+    await vi.waitFor(() => expect(kept.size).toBe(0))
+  })
+
   // ── A2: what the holder does, told to its watchers ──────────────────────────────────────────────────
   /** A watched MCP session, and every frame its watcher receives, raw. */
   async function watched(capabilities?: string[], kind: 'mcp' | 'flow-runner' = 'mcp') {
