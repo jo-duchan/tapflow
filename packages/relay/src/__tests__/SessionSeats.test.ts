@@ -248,7 +248,9 @@ describe('SessionSeats', () => {
     order.length = 0
     vi.clearAllMocks()
     session.idleResumeOnLeave = true
-    const cleared = vi.spyOn(sessions, 'clearBrowser')
+    const asCleared: boolean[] = []
+    const clear = sessions.clearBrowser.bind(sessions)
+    const cleared = vi.spyOn(sessions, 'clearBrowser').mockImplementation((id, onIdle) => { asCleared.push(sessions.get(id)!.idleResumeOnLeave); clear(id, onIdle) })
     seats.disconnected(bob)
     expect(order).toEqual([])
     seats.disconnected(ann)
@@ -260,5 +262,8 @@ describe('SessionSeats', () => {
     for (const [, run] of cleared.mock.calls) run!()
     expect(deps.lifecycle.idleShutdown.mock.calls).toEqual(ids.map((id) => [id]))
     expect([session.browserSocket, sessions.get(other!)!.browserSocket, session.idleResumeOnLeave]).toEqual([null, null, false])
+    // Still raised while the countdown's owner is being recorded.
+    expect(asCleared).toEqual([true, false])
+    for (const id of ids) clearTimeout(sessions.get(id)!.idleTimer!)
   })
 })

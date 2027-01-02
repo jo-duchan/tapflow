@@ -936,8 +936,8 @@ export class RelayServer {
       // Browser socket disconnected → its sessions are released.
       //
       // The `stopping` guard is `holdAgentSocket`'s, for its stated reason: `stop()` terminates every
-      // client, and a timer armed on the way out survives the promise `stop()` resolves. That was one
-      // stray timer per relay before this loop and is one per held session after it.
+      // client, and a timer armed on the way out survives the promise `stop()` resolves. That would be
+      // one stray timer per held session.
       if (this.stopping) return
       this.seats.disconnected(ws)
       // A run is its runner's socket: the flow runner does not reconnect, so the last socket with its key

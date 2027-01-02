@@ -417,7 +417,7 @@ make, together with the reply's shape.
 
 L5d ended a contradiction that sat in this file and in `index.ts` at once for two months. `GenericError`'s doc
 claimed *"the escape hatch for a failure the relay cannot correlate to a session"*, while
-`SessionStartFailure`'s claimed the reason has **a single producer inside `handleSessionStart`**. Both cannot
+`SessionStartFailure`'s claimed the reason has **a single producer inside `SessionSeats.start`**. Both cannot
 be true, and the program plan recorded that they were both in HEAD.
 
 L5c settled it by removing the general role rather than the specific one. A request whose schema declares a

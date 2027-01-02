@@ -403,7 +403,7 @@ export class RelayClient extends SessionChannel {
     if (msg['type'] !== 'error') return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']) }
     // `reason` is what #506 added this field for: the dashboard was branching on the free prose, handled two
     // of the three wordings, and dropped `Session busy` silently. This client was still reading the prose.
-    // It is **required** on `GenericError` — single producer, three sites in the relay's `SessionSeats.start`
+    // It is **required** on `GenericError` — single producer, the relay's `SessionSeats.start`
     // — so `unknown` here means a relay predating it, not a legitimate absence.
     const reason = msg['reason']
     throw new SessionJoinError(

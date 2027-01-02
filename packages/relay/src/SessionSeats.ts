@@ -229,7 +229,6 @@ export class SessionSeats {
     }
   }
 
-
   // `end` and `leave` are gated, and not answered.
   //
   // Both destroy state a viewer depends on, and until L5c both acted on the strength of the session

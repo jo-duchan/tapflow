@@ -212,8 +212,7 @@ export class DeviceLifecycle {
     target.session.agentSocket.send(JSON.stringify(msg))
   }
 
-  /** Shut the device down because nobody is watching it any more. The idle timer's payload, hoisted out
-   *  of the close handler so the release loop there reads as one line per session. */
+  /** Shut the device down because nobody is watching it any more. What the idle timer runs. */
   idleShutdown(sessionId: string): void {
     // The person did not come back in time: before the early return, since a capture outlives an agent that is away.
     this.deps.captures.seal(sessionId)

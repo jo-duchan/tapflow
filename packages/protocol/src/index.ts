@@ -1625,7 +1625,7 @@ export interface SessionRebound {
  *
  * **Required, unlike `InputErrorReason`.** That one is permanently optional because its producer set is
  * open by design — a third-party platform registers through `AgentRegistry.register()` and may predate
- * the field. This one has a single producer: the relay, at three sites in `SessionSeats.start`. So the
+ * the field. This one has a single producer: the relay, in `SessionSeats.start`. So the
  * compiler can insist, and it does — `sendTo` takes `RelayOutbound`.
  */
 export type SessionStartFailure =
