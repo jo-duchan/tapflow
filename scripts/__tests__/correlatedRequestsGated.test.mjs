@@ -254,7 +254,7 @@ describe('every correlated browser request is gated at the relay door', () => {
    * exists to prevent, reintroduced inside it.
    */
   function repliesByCase(src) {
-    const body = src.match(/private refuseMalformed\([\s\S]*?\n  \}/)
+    const body = src.match(/export function refuseMalformed\([\s\S]*?\n\}/)
     expect(body, 'refuseMalformed is gone from the relay').not.toBeNull()
     const out = new Map()
     let pending = []
@@ -278,7 +278,7 @@ describe('every correlated browser request is gated at the relay door', () => {
   })
 
   it('each request is refused with the reply its own waiter reads', () => {
-    const replies = repliesByCase(read('packages/relay/src/RelayServer.ts'))
+    const replies = repliesByCase(read('packages/relay/src/refusals.ts'))
     // The `default` arm covers whatever has no case of its own; it must be the input reply, since that
     // is the only one shared by more than one request without being named.
     expect(replies.get('*'), 'refuseMalformed has no default arm').toBe('input:error')

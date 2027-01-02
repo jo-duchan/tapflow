@@ -50,10 +50,10 @@ interface Options {
  * How long to wait for a report before calling the state unreadable.
  *
  * Derived rather than picked. The relay asks the agent on every re-join, but through a *coalescing*
- * requester whose window is `NETWORK_STATE_REQUEST_THROTTLE_MS` (500ms in `RelayServer.ts`) — so a
- * report can legitimately be one full window late before the agent has even been asked. The agent
- * then makes one adb round trip: milliseconds on a healthy device, and seconds on a Mac that is busy
- * running the emulator it is asking about.
+ * requester whose window is `NETWORK_STATE_REQUEST_THROTTLE_MS` (500ms in the relay's
+ * `NetworkStateRequests.ts`) — so a report can legitimately be one full window late before the agent
+ * has even been asked. The agent then makes one adb round trip: milliseconds on a healthy device, and
+ * seconds on a Mac that is busy running the emulator it is asking about.
  *
  * 3s is that window plus room for the slow case. Being generous costs nothing — a report that arrives
  * after the deadline is still applied, and `unknown` is a position the control works from rather than
