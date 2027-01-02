@@ -17,8 +17,6 @@ import { initDb, getDb, closeDb } from '../db'
 import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
 import { UploadedFiles } from '../UploadedFiles'
 
-/** The warn tests need a directory but never start a server, so they get their own. */
-
 function get(port: number, urlPath: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method: 'GET', headers }, (res) => {

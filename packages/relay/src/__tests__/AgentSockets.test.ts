@@ -191,6 +191,15 @@ describe('AgentSockets', () => {
     })
   })
 
+  it('keeps a session it took back, and another agent\'s dead one for the same device', () => {
+    const [old, dead] = [socket('old'), socket('dead')]
+    const kept = register(old)['a']!
+    const [other] = sessions.create(dead, [device('a')] as never, 'mac2', 'ios', 'mac-2', [])
+    close(dead)
+    expect(register(socket('new'))['a']).toBe(kept)
+    expect(sessions.all().map((s) => s.id).sort()).toEqual([kept, other!].sort())
+  })
+
   describe('a socket that went away', () => {
     let ws: Fake
     let browser: Fake
