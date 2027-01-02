@@ -456,8 +456,8 @@ describe('a request still waiting when something goes away', () => {
       agent.ws.send(JSON.stringify({ type: 'device:ready', sessionId: agent.sessionId, payload: { deviceId: DEVICE.id } }))
       await barrier(agent.ws)
       const { networkStates } = server as unknown as { networkStates: NetworkStateRequests }
-      holdTime()
-      // Back to back: the window is measured on the real clock.
+      // The clock too, which the window is measured on: a slow machine must not use some of it up between the two.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       networkStates.request(agent.sessionId)
       networkStates.request(agent.sessionId)
       await waitForType(agent.ws, 'network:request-state')
