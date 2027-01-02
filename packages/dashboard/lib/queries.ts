@@ -1,4 +1,4 @@
-import type { ApiToken, App, Build, Comment, Recording, ReleaseGroup, ResourcePoint, RunDetail, RunListItem, TeamMember, WorkspaceSettings } from '@/lib/types'
+import type { ApiToken, App, Build, Comment, Recording, ReleaseGroup, ResourcePoint, RunDetail, RunListItem, PendingInvitation, TeamMember, WorkspaceSettings } from '@/lib/types'
 import { VIDEO_FORMAT_VERSION, type VideoIndex } from './runVideo'
 import { api } from '@/lib/api'
 import type { AuthUser } from '@/hooks/useAuth'
@@ -17,6 +17,7 @@ export const queryKeys = {
   settings: ['settings'] as const,
   tokens: ['tokens'] as const,
   teamMembers: ['team', 'members'] as const,
+  teamInvitations: ['team', 'invitations'] as const,
   /** Every build's recordings — what an upload invalidates, since it may be for any build on screen. */
   comments: (buildId: number) => ['comments', buildId] as const,
   allRecordings: ['recordings'] as const,
@@ -87,6 +88,7 @@ async function getJson<T>(path: string): Promise<T> {
 export const getSettings = () => getJson<WorkspaceSettings>('/api/v1/settings')
 export const getTokens = () => getJson<ApiToken[]>('/api/v1/tokens')
 export const getTeamMembers = () => getJson<TeamMember[]>('/api/v1/team/members')
+export const getPendingInvitations = () => getJson<PendingInvitation[]>('/api/v1/team/invitations')
 export const getComments = (buildId: number) => getJson<Comment[]>(`/api/v1/comments?build_id=${buildId}`)
 export const getRecordings = (buildId: number) => getJson<Recording[]>(`/api/v1/recordings?buildId=${buildId}`)
 export const getKnownAgents = () => getJson<string[]>('/api/v1/agents')

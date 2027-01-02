@@ -902,6 +902,41 @@ SMTP가 설정되지 않았거나 `email`을 생략했거나 전송에 실패하
 
 `inviteUrl`은 초대 이메일에 담긴 링크입니다. 다만 팀원이 열 수 있는 주소가 없으면 이메일은 `localhost` 링크로 대신 보내고 `inviteUrl`은 `null`입니다. 터널의 `publicUrl`로 만들며 그 값이 없으면 `relay.url`(`TAPFLOW_RELAY_URL`)을 사용합니다. `tapflow start`나 `tapflow relay start`로 터널을 실행하면 터널이 받은 주소를 `publicUrl`로 사용합니다. Tailscale이 감지한 주소도 포함됩니다. 독립 실행형 릴레이는 설정된 값을 사용합니다. 릴레이가 HTTPS를 제공하면 `http://` 터널 주소는 사용하지 않습니다. 사용할 주소가 없거나 유일한 주소가 `localhost`처럼 팀원이 열 수 없는 주소이면 `inviteUrl`은 `null`입니다.
 
+### `GET /api/v1/team/invitations`
+
+대기 중인 초대를 만료가 가까운 순서로 반환합니다. 대기 중인 초대는 아직 사용되지 않았고 폐기되거나 만료되지 않은 초대입니다.
+
+**인증:** 쿠키 · **역할:** Admin
+
+**응답 `200`**
+
+```json
+[
+  {
+    "id": 1,
+    "email": "qa@example.com",
+    "role": "QA",
+    "created_at": "2026-12-06T09:30:00.000Z",
+    "expires_at": "2026-12-13T09:30:00.000Z",
+    "invited_by": 1,
+    "inviter_email": "admin@example.com",
+    "inviter_display_name": "Admin"
+  }
+]
+```
+
+토큰은 반환하지 않습니다. 이메일 없이 만든 초대는 `email`이 `null`입니다. 릴레이가 초대자를 기록하기 전에 만든 초대는 `created_at`, `invited_by`, `inviter_email`, `inviter_display_name`이 `null`입니다.
+
+### `DELETE /api/v1/team/invitations/:id`
+
+대기 중인 초대를 폐기합니다. 초대 링크는 즉시 동작을 멈춥니다.
+
+**인증:** 쿠키 · **역할:** Admin
+
+**응답 `204`** (본문 없음)
+
+이미 사용되었거나 폐기되었거나 만료된 초대, 또는 없는 초대에는 `404`를 반환합니다.
+
 ### `PATCH /api/v1/team/members/:id`
 
 팀원의 역할을 변경합니다.
@@ -919,7 +954,7 @@ Body (JSON):
 { "ok": true }
 ```
 
-`role`이 네 가지 중 하나가 아니면 `400`을, 팀원이 없으면 `404`를 반환합니다.
+`role`이 네 가지 중 하나가 아니면 `400`을, 팀원이 없으면 `404`를 반환합니다. 팀원의 역할을 Admin이 아닌 역할로 바꾸면 그 팀원이 보낸 것으로 기록된 대기 중인 초대가 폐기됩니다. 초대자가 기록되지 않은 오래된 초대(`invited_by`가 `null`)는 이렇게 폐기되지 않으므로 Admin이 대기 중인 초대 목록에서 직접 폐기해야 합니다.
 
 ### `DELETE /api/v1/team/members/:id`
 
@@ -929,7 +964,7 @@ Body (JSON):
 
 **응답 `204`** (본문 없음)
 
-팀원을 삭제하면 그 팀원의 PAT도 폐기되고 열려 있는 연결도 닫힙니다. 에이전트 연결도 포함됩니다. 자기 자신을 삭제하면 `400`을 반환합니다. 알 수 없는 팀원에는 `404`를 반환합니다.
+팀원을 삭제하면 그 팀원의 PAT와 그 팀원이 보낸 것으로 기록된 대기 중인 초대가 폐기되고 열려 있는 연결도 닫힙니다. 에이전트 연결도 포함됩니다. 초대자가 기록되지 않은 오래된 초대(`invited_by`가 `null`)는 이렇게 폐기되지 않으므로 Admin이 대기 중인 초대 목록에서 직접 폐기해야 합니다. 자기 자신을 삭제하면 `400`을 반환합니다. 알 수 없는 팀원에는 `404`를 반환합니다.
 
 ## 토큰(개인 액세스 토큰) {#tokens-personal-access-tokens}
 

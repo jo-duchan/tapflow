@@ -28,11 +28,11 @@ import { joinPath, loadTeammateBases, type PublicUrlWarningReason } from '@/lib/
 import { PublicUrlWarning } from '@/components/PublicUrlWarning'
 import { publicUrlWarningAnnouncement } from '@/components/relayUrlWarningCopy'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getTeamMembers, queryKeys } from '@/lib/queries'
+import { getPendingInvitations, getTeamMembers, queryKeys } from '@/lib/queries'
 import { ListStateRow } from '@/components/ListStateRow'
 import { listView } from '@/lib/list-view'
 import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
-import type { TeamMember } from '@/lib/types'
+import type { PendingInvitation, TeamMember } from '@/lib/types'
 
 type Member = TeamMember
 
@@ -83,8 +83,12 @@ export function TeamSettings() {
   const membersQuery = useQuery({ queryKey: queryKeys.teamMembers, queryFn: getTeamMembers })
   const members: Member[] = membersQuery.data ?? []
   const view = listView(membersQuery)
+  const invitationsQuery = useQuery({ queryKey: queryKeys.teamInvitations, queryFn: getPendingInvitations })
+  const invitations: PendingInvitation[] = invitationsQuery.data ?? []
+  const invitationsView = listView(invitationsQuery)
   const inviteButtonRef = useRef<HTMLButtonElement>(null)
   const listRegion = useFocusAfterSwap<HTMLTableSectionElement>(view, inviteButtonRef)
+  const invitationsRegion = useFocusAfterSwap<HTMLTableSectionElement>(invitationsView, inviteButtonRef)
   const [issuedReset, setIssuedReset] = useState<IssuedReset | null>(null)
   // Open is its own state so closing leaves `issuedReset` in place while the dialog animates out — clearing it
   // there showed "Email could not be sent to ." for the length of the fade.
@@ -100,6 +104,9 @@ export function TeamSettings() {
   const inviteWarningId = useId()
   const inviteMountedRef = useRef(true)
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
+  const [pendingRevoke, setPendingRevoke] = useState<PendingInvitation | null>(null)
+  // As with removal: the row's Revoke button, or Invite member once revoking is confirmed.
+  const revokeReturnRef = useRef<HTMLButtonElement | null>(null)
   // As above: the row's Remove button, or Invite member once removal is confirmed and the row is leaving.
   const removeReturnRef = useRef<HTMLButtonElement | null>(null)
 
@@ -114,7 +121,11 @@ export function TeamSettings() {
     defaultValues: { email: '', role: 'QA' },
   })
 
-  const load = () => { void queryClient.invalidateQueries({ queryKey: queryKeys.teamMembers }) }
+  // A role change or a removal can revoke pending invitations too, so both lists are re-read.
+  const load = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.teamMembers })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitations })
+  }
 
   async function onInvite(data: InviteData) {
     // Cleared first, so a retry that fails the same way is announced again.
@@ -134,6 +145,7 @@ export function TeamSettings() {
       }
       if (!res.ok) throw new Error(`Server error: ${res.status}`)
       const json = inviteResponseSchema.parse(await res.json())
+      void queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitations })
       // The relay returns the link it mailed (#788). It has none to offer when its only address is one a
       // teammate cannot open, and then the link is built from the teammate base.
       const link = json.inviteUrl ?? joinPath((await loadTeammateBases()).linkBase, `/invite?token=${json.token}`)
@@ -234,6 +246,17 @@ export function TeamSettings() {
     load()
   }
 
+  async function handleRevoke(invitation: PendingInvitation) {
+    try {
+      const res = await fetch(`/api/v1/team/invitations/${invitation.id}`, { method: 'DELETE', credentials: 'include' })
+      if (!res.ok) toast.error(await failureMessage(res, 'Failed to revoke invitation'))
+      else toast.success(invitation.email ? `Invitation for ${invitation.email} revoked` : 'Invitation revoked')
+    } catch {
+      toast.error('Failed to revoke invitation')
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitations })
+  }
+
   return (
     <div className="flex flex-col gap-6 max-w-[900px] mx-auto w-full p-6">
       <AlertDialog open={pendingDeleteId !== null} onOpenChange={(open) => { if (!open) setPendingDeleteId(null) }}>
@@ -247,7 +270,9 @@ export function TeamSettings() {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove this member?</AlertDialogTitle>
             <AlertDialogDescription>
-              This member will lose access to the team immediately.
+              This member will lose access to the team immediately. Pending invitations recorded
+              as sent by them will be revoked. Older invitations with no recorded sender must be
+              revoked from the pending invitations list.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -262,6 +287,38 @@ export function TeamSettings() {
               }}
             >
               Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={pendingRevoke !== null} onOpenChange={(open) => { if (!open) setPendingRevoke(null) }}>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            const target = revokeReturnRef.current
+            ;(target?.isConnected ? target : inviteButtonRef.current)?.focus()
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke this invitation?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingRevoke?.email
+                ? `The invitation link for ${pendingRevoke.email} will stop working immediately.`
+                : 'This invitation link will stop working immediately.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive/10 text-destructive hover:bg-destructive/20 border-0"
+              onClick={() => {
+                if (pendingRevoke === null) return
+                // The dialog closes now, before the row leaves, so its button cannot be the target.
+                revokeReturnRef.current = inviteButtonRef.current
+                void handleRevoke(pendingRevoke)
+              }}
+            >
+              Revoke
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -396,6 +453,54 @@ export function TeamSettings() {
                         Remove
                       </Button>
                     </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Pending invitations{invitationsQuery.data ? ` (${invitations.length})` : ''}</CardTitle></CardHeader>
+        <CardContent className="px-4 pt-0 pb-2">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Email</TableHead>
+                <TableHead>Role</TableHead>
+                <TableHead>Invited by</TableHead>
+                <TableHead>Expires</TableHead>
+                <TableHead className="w-10" />
+              </TableRow>
+            </TableHeader>
+            <TableBody {...invitationsRegion}>
+              <ListStateRow
+                view={invitationsView}
+                colSpan={5}
+                noun="pending invitations"
+                emptyText="No pending invitations."
+                onRetry={() => { void invitationsQuery.refetch() }}
+              />
+              {invitations.map((invitation) => (
+                <TableRow key={invitation.id} className="hover:bg-transparent">
+                  <TableCell className="font-medium">{invitation.email ?? 'No email address'}</TableCell>
+                  <TableCell className="text-muted-foreground text-sm">{invitation.role}</TableCell>
+                  <TableCell className="text-muted-foreground text-sm">
+                    {invitation.inviter_display_name?.trim() || invitation.inviter_email || 'Not recorded'}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground text-sm">
+                    {new Date(invitation.expires_at).toLocaleDateString()}
+                  </TableCell>
+                  <TableCell>
+                    <Button
+                      variant="destructive"
+                      size="nav"
+                      aria-label={invitation.email ? `Revoke invitation for ${invitation.email}` : 'Revoke invitation with no email address'}
+                      onClick={(e) => { revokeReturnRef.current = e.currentTarget; setPendingRevoke(invitation) }}
+                    >
+                      Revoke
+                    </Button>
                   </TableCell>
                 </TableRow>
               ))}

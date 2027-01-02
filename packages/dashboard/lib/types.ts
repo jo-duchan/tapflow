@@ -103,6 +103,19 @@ export interface TeamMember {
   joined_at: string
 }
 
+/** A row of `GET /api/v1/team/invitations`: one pending invitation, never its token. The inviter
+ * fields are null for invitations made before the relay recorded who sent them. */
+export interface PendingInvitation {
+  id: number
+  email: string | null
+  role: string
+  created_at: string | null
+  expires_at: string
+  invited_by: number | null
+  inviter_email: string | null
+  inviter_display_name: string | null
+}
+
 /** `GET /api/v1/settings`: the workspace the sidebar and settings both show. */
 export interface WorkspaceSettings {
   team_name: string

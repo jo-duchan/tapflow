@@ -140,7 +140,7 @@ import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, hand
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
 import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
 import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
-import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
+import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember, handleListPendingInvitations, handleRevokeInvitation } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
 import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
 import { handleUpdateProfile } from './api/profile.js'
@@ -773,6 +773,8 @@ export class RelayServer {
     // team
     this.router.get('/api/v1/team/members', handleListMembers)
     this.router.post('/api/v1/team/invite', (req, res) => handleInvite(req, res, this.options.tunnel))
+    this.router.get('/api/v1/team/invitations', handleListPendingInvitations)
+    this.router.delete('/api/v1/team/invitations/:id', handleRevokeInvitation)
     this.router.patch('/api/v1/team/members/:id', (req, res, params) => handleUpdateMember(req, res, params, this.onAuthChanged))
     this.router.delete('/api/v1/team/members/:id', (req, res, params) => handleDeleteMember(req, res, params, (change) => {
       this.onAuthChanged(change)

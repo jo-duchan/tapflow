@@ -70,14 +70,14 @@ describe('a list that could not be loaded says so', () => {
   })
 
   it('Team shows the failure instead of an empty table with "Members (0)"', async () => {
-    route = (url) => (url === '/api/v1/team/members' ? json({ error: 'boom' }, 500) : json({}, 404))
+    route = (url) => (url === '/api/v1/team/members' ? json({ error: 'boom' }, 500) : url === '/api/v1/team/invitations' ? json([]) : json({}, 404))
     renderWith(<TeamSettings />)
     expect(await screen.findByText("Couldn't load team members.")).toBeInTheDocument()
     expect(screen.queryByText('Members (0)')).toBeNull()
   })
 
   it('Team still counts its members once they arrive', async () => {
-    route = (url) => (url === '/api/v1/team/members' ? json([member]) : json({}, 404))
+    route = (url) => (url === '/api/v1/team/members' ? json([member]) : url === '/api/v1/team/invitations' ? json([]) : json({}, 404))
     renderWith(<TeamSettings />)
     expect(await screen.findByText('Members (1)')).toBeInTheDocument()
   })

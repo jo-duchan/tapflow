@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import type Database from 'better-sqlite3'
+import { revokePendingInvitationsFrom } from './pendingInvitations.js'
 
 /**
  * The row a removed member's comments are handed to (#1327). `comments.author_id` is NOT NULL and
@@ -25,7 +26,8 @@ export function removedMemberId(db: Database.Database): number {
 
 /**
  * Remove a member and keep what they made: builds and recordings stay with no uploader, comments move to the
- * removed-member row (created only when there is a comment to move). One transaction, so a failure leaves the
+ * removed-member row (created only when there is a comment to move), and the pending invitations they sent
+ * are revoked (#1252; see lib/pendingInvitations.ts). One transaction, so a failure leaves the
  * member and everything that pointed at them as they were. Returns false when no member has that id.
  */
 export function removeMember(db: Database.Database, userId: number): boolean {
@@ -36,6 +38,7 @@ export function removeMember(db: Database.Database, userId: number): boolean {
     if (db.prepare('SELECT 1 FROM comments WHERE author_id = ? LIMIT 1').get(userId)) {
       db.prepare('UPDATE comments SET author_id = ? WHERE author_id = ?').run(removedMemberId(db), userId)
     }
+    revokePendingInvitationsFrom(db, userId)
     db.prepare('DELETE FROM users WHERE id = ?').run(userId)
     return true
   })()

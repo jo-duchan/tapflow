@@ -22,6 +22,8 @@ import { config } from '../lib/config'
 // - `sessionCookie` removed from change-password → "keeps this browser signed in"
 // - the token DELETE removed from `handleDoReset` → "a reset revokes every personal access token"
 // - the `pwv` comparison removed from `getAuth` → the three "password change" cases
+// - `revoked_at` dropped from verify or accept: "revoking turns the link off"
+// - the revoke-on-demote or revoke-on-remove call dropped: the demotion and removal cases below
 // The socket half (`revalidatePrincipal`, `onAuthChanged` on reset and change) is in authRevalidation.test.ts.
 
 const mail = vi.hoisted(() => ({ result: true }))
@@ -162,6 +164,104 @@ describe('team accounts', () => {
       expect(accepted.setCookie).toBeUndefined()
       expect(getDb().prepare("SELECT role, password_hash FROM users WHERE email = 'Carol@test.local'").get()).toEqual({ role: 'Viewer', password_hash: 'h' })
       expect(getDb().prepare('SELECT used_at FROM invitations').get()).toEqual({ used_at: null })
+    })
+  })
+
+  describe('pending invitations (#1252)', () => {
+    const secondAdmin = () => {
+      getDb().prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (3, 'root@test.local', 'Root', 'Admin', 'h')").run()
+      return `tapflow_token=${signJwt({ userId: 3, email: 'root@test.local', role: 'Admin' })}`
+    }
+    const qa = () => `tapflow_token=${signJwt({ userId: 2, email: 'alice@test.local', role: 'QA' })}`
+    const list = async (cookie?: string) => {
+      const r = await request(port, 'GET', '/api/v1/team/invitations', undefined, cookie)
+      return { status: r.status, rows: r.body as unknown as Array<Record<string, unknown>> }
+    }
+    const verify = (token: string) => request(port, 'GET', `/api/v1/invitations/verify?token=${token}`)
+
+    it('records the inviter and lists the invitation without its token', async () => {
+      const r = await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'Developer' }, admin())
+      expect(r.status).toBe(201)
+      const { status, rows } = await list(admin())
+      expect(status).toBe(200)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        email: 'bob@test.local', role: 'Developer', invited_by: 1,
+        inviter_email: 'admin@test.local', inviter_display_name: 'Admin',
+      })
+      expect(typeof rows[0].created_at).toBe('string')
+      expect(typeof rows[0].expires_at).toBe('string')
+      expect(rows[0]).not.toHaveProperty('token')
+      expect(JSON.stringify(rows)).not.toContain(r.body.token as string)
+    })
+
+    it('lists only pending invitations, including one made before the inviter was recorded', async () => {
+      const seed = getDb().prepare(
+        'INSERT INTO invitations (token, email, role, expires_at, used_at, revoked_at, invited_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      const future = new Date(Date.now() + 3600_000).toISOString()
+      const past = new Date(Date.now() - 3600_000).toISOString()
+      seed.run('legacy', 'legacy@test.local', 'QA', future, null, null, null)
+      seed.run('used', 'used@test.local', 'QA', future, '2026-01-01 00:00:00', null, 1)
+      seed.run('expired', 'expired@test.local', 'QA', past, null, null, 1)
+      seed.run('revoked', 'revoked@test.local', 'QA', future, null, '2026-01-01 00:00:00', 1)
+      const { rows } = await list(admin())
+      expect(rows.map((row) => row.email)).toEqual(['legacy@test.local'])
+      expect(rows[0]).toMatchObject({ invited_by: null, inviter_email: null, inviter_display_name: null, created_at: null })
+    })
+
+    it('listing and revoking are Admin-only', async () => {
+      await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'QA' }, admin())
+      const id = (await list(admin())).rows[0].id as number
+      expect((await list(qa())).status).toBe(403)
+      expect((await list()).status).toBe(401)
+      expect((await request(port, 'DELETE', `/api/v1/team/invitations/${id}`, undefined, qa())).status).toBe(403)
+      expect((await list(admin())).rows).toHaveLength(1)
+    })
+
+    it('revoking turns the link off, and a second revoke answers 404', async () => {
+      const r = await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'Admin' }, admin())
+      const token = r.body.token as string
+      const id = (await list(admin())).rows[0].id as number
+      expect((await verify(token)).status).toBe(200)
+      expect((await request(port, 'DELETE', `/api/v1/team/invitations/${id}`, undefined, admin())).status).toBe(204)
+      expect((await list(admin())).rows).toEqual([])
+      expect((await verify(token)).status).toBe(410)
+      expect((await acceptInvite(port, token)).status).toBe(410)
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get('bob@test.local')).toEqual({ n: 0 })
+      expect((await request(port, 'DELETE', `/api/v1/team/invitations/${id}`, undefined, admin())).status).toBe(404)
+      expect((await request(port, 'DELETE', '/api/v1/team/invitations/not-an-id', undefined, admin())).status).toBe(404)
+    })
+
+    it('demoting the inviter revokes their pending invitations, not another Admin\'s, and re-promoting does not revive them', async () => {
+      const root = secondAdmin()
+      const mine = await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'Admin' }, admin())
+      const theirs = await request(port, 'POST', '/api/v1/team/invite', { email: 'carol@test.local', role: 'QA' }, root)
+      expect((await request(port, 'PATCH', '/api/v1/team/members/1', { role: 'QA' }, root)).status).toBe(200)
+      expect((await list(root)).rows.map((row) => row.email)).toEqual(['carol@test.local'])
+      expect((await verify(mine.body.token as string)).status).toBe(410)
+      expect((await verify(theirs.body.token as string)).status).toBe(200)
+      expect((await request(port, 'PATCH', '/api/v1/team/members/1', { role: 'Admin' }, root)).status).toBe(200)
+      expect((await verify(mine.body.token as string)).status).toBe(410)
+    })
+
+    it('a role update that keeps Admin keeps the pending invitations', async () => {
+      const r = await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'QA' }, admin())
+      expect((await request(port, 'PATCH', '/api/v1/team/members/1', { role: 'Admin' }, admin())).status).toBe(200)
+      expect((await verify(r.body.token as string)).status).toBe(200)
+      expect((await list(admin())).rows).toHaveLength(1)
+    })
+
+    it('removing the inviter revokes their pending invitations, not another Admin\'s', async () => {
+      const root = secondAdmin()
+      const mine = await request(port, 'POST', '/api/v1/team/invite', { email: 'bob@test.local', role: 'Admin' }, admin())
+      const theirs = await request(port, 'POST', '/api/v1/team/invite', { email: 'carol@test.local', role: 'QA' }, root)
+      expect((await request(port, 'DELETE', '/api/v1/team/members/1', undefined, root)).status).toBe(204)
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM users WHERE id = 1').get()).toEqual({ n: 0 })
+      expect((await list(root)).rows.map((row) => row.email)).toEqual(['carol@test.local'])
+      expect((await verify(mine.body.token as string)).status).toBe(410)
+      expect((await acceptInvite(port, mine.body.token as string)).status).toBe(410)
+      expect((await verify(theirs.body.token as string)).status).toBe(200)
     })
   })
 

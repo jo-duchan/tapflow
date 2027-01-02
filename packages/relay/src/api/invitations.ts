@@ -22,7 +22,7 @@ export function handleVerify(req: http.IncomingMessage, res: http.ServerResponse
   const db = getDb()
   const inv = db.prepare(`
     SELECT role FROM invitations
-    WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
+    WHERE token = ? AND used_at IS NULL AND revoked_at IS NULL AND datetime(expires_at) > datetime('now')
   `).get(hashToken(token)) as { role: string } | undefined
 
   if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })
@@ -81,7 +81,7 @@ export function handleAccept(
     const db = getDb()
     const inv = db.prepare(`
       SELECT id, email, role FROM invitations
-      WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
+      WHERE token = ? AND used_at IS NULL AND revoked_at IS NULL AND datetime(expires_at) > datetime('now')
     `).get(hashToken(token)) as { id: number; email: string | null; role: string } | undefined
 
     if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })

@@ -20,6 +20,7 @@ function renderMembers() {
       return new Response('{}', { status: 200 })
     }
     if (url === '/api/v1/team/members') return new Response(JSON.stringify(members), { status: 200 })
+    if (url === '/api/v1/team/invitations') return new Response(JSON.stringify([]), { status: 200 })
     throw new Error(`Unexpected request: ${url}`)
   }))
   render(withQuery(<TeamSettings />))

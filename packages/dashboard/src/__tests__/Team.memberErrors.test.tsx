@@ -22,6 +22,7 @@ function renderMembers(mutation: () => Response | Promise<Response>) {
       counts.list += 1
       return new Response(JSON.stringify([member]), { status: 200 })
     }
+    if (url === '/api/v1/team/invitations') return new Response(JSON.stringify([]), { status: 200 })
     throw new Error(`Unexpected request: ${url}`)
   }))
   render(withQuery(<TeamSettings />))

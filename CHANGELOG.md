@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Admins can see and revoke pending invitations.** Settings, Team lists each invitation that has not been used or expired, with the role it grants, who sent it and when it expires, and Revoke turns its link off at once. Demoting an Admin or removing them from the team revokes the pending invitations they sent, so a link never outlives the authority that issued it. Invitations sent before this change have no recorded sender and stay pending until they expire, but any Admin can now see and revoke them.
+
 ### Fixed
 
 - **A malformed video parameter set no longer freezes the dashboard.** A 12-byte SPS could stop a viewer's browser tab for about 18 seconds, and a larger one could take gigabytes of the browser's memory. The dashboard now stops reading a malformed SPS at once, and the stream comes back when a valid one arrives, also after the browser's decoder rejected the bad one. Reported by @nicholaswilliamsons09.
