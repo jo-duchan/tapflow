@@ -23,6 +23,7 @@ vi.mock('../emulator/EmulatorGrpcClient', () => ({
 import { AndroidAgent } from '../AndroidAgent'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { SessionBoots } from '../SessionBoots'
+import type { RunReset } from '../RunReset'
 import type { NetworkRequests } from '../NetworkRequests'
 import type { SessionAppLogs } from '../SessionAppLogs'
 import type { DeviceRotation, RotatedDevice } from '../DeviceRotation'
@@ -64,17 +65,19 @@ function setup(at?: Step) {
   const clearAtBoot = vi.spyOn(network, 'clearAtBoot').mockImplementation(() => step('network', undefined))
   const stubs = {
     pickFreeGrpcPort: vi.fn(() => step('port', 18600)), openStreamWs: vi.fn(() => step('socket', streamWs)), startVideoStream: vi.fn(() => step('stream', undefined)),
-    resetForRun: vi.fn(() => step('reset', { done: [], failed: [] })), dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
+    dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn(), stop: vi.fn() },
   }
   Object.assign(internals, stubs)
+  const runReset = (internals as unknown as { runReset: RunReset }).runReset
+  const reset = vi.spyOn(runReset, 'reset').mockImplementation(() => step('reset', { done: [], failed: [] }))
   const postures = (internals as unknown as { postures: Record<string, unknown> }).postures
   postures['report'] = vi.fn(async () => {})
   internals.initDeviceStates!(...[[SESSION]] as never[])
   const state = internals.deviceStates.get('s1')!
   const sendChrome = vi.spyOn(state.screen, 'sendChrome').mockImplementation(() => {})
   const boot = () => internals.handleDeviceBoot!(...['s1', SESSION.deviceId, true, undefined, 'b1', { uninstall: [], clear: [] }] as never[]) as Promise<void>
-  return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
+  return { agent, internals, postures, adb: adb as Record<string, ReturnType<typeof vi.fn>>, state, stubs, runReset, reset, sendChrome, clearAtBoot, streamWs, trace, sent, hold, boot,
     answers: () => sent.filter((m) => m.type === 'device:ready' || m.type === 'device:boot-error') }
 }
 type Setup = ReturnType<typeof setup>
@@ -129,7 +132,7 @@ describe('AndroidAgent: work that waits on a device', () => {
     void s.boot()
     await vi.waitFor(() => expect(s.trace.at(-1)).toBe('reset'))
     const owns = (s.stubs.startVideoStream.mock.calls as unknown as Array<[unknown, unknown, () => boolean]>)[0]![2]
-    const isStale = (s.stubs.resetForRun.mock.calls as unknown as Array<[unknown, unknown, () => boolean]>)[0]![2]
+    const isStale = s.reset.mock.calls[0]![2]
     expect([owns(), isStale()]).toEqual([true, false])
     retire(s, 'shut-down')
     expect([owns(), isStale()]).toEqual([false, true])
@@ -198,7 +201,7 @@ describe('AndroidAgent: work that waits on a device', () => {
 
   it('a held reset whose session went is an error, not a report', async () => {
     const s = setup('reset')
-    const reset = call(s, 'runResetHeld', 's1', [])
+    const reset = s.runReset.resetHeld('s1', [])
     s.internals.deviceStates.delete('s1')
     s.hold.open()
     expect(await reset).toMatchObject({ type: 'device:run-reset-error' })
