@@ -88,9 +88,7 @@ export class Installs {
     // someone else was testing, with the reply going to that session's browser rather than to it.
     if (!this.deps.ownsSession(ws, session)) return fail(ownershipRefusal(session))
 
-    // The schema already refused a non-integer `buildId`, so this is now belt-and-braces rather than
-    // the only guard. Kept because it is also the *answer*: the parser drops a bad frame silently and
-    // No `Number.isInteger` guard here any more: `buildId` is `z.number().int()` at the door, and a bad
+    // No `Number.isInteger` guard here: `buildId` is `z.number().int()` at the door, and a bad
     // one is answered there by `refuseMalformed` with a diagnosis this branch could not give — "not
     // found" describes a lookup, and for a malformed id no lookup ran. The guard existed because
     // better-sqlite3 binds a missing value as NULL but **throws** on an object or array, and that
