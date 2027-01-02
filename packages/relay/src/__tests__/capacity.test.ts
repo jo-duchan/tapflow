@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { RelayServer } from '../RelayServer.js'
+import { automatedCapOverride } from '../admission/DeviceCapacity.js'
 import { planCapacity, defaultCap, idleToFree, type CapacityDevice } from '../admission/capacity.js'
 
 const dev = (sessionId: string, over: Partial<CapacityDevice> = {}): CapacityDevice => ({
@@ -76,7 +76,7 @@ describe('TAPFLOW_MAX_AUTOMATED_DEVICES', () => {
     else process.env['TAPFLOW_MAX_AUTOMATED_DEVICES'] = value
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const cap = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { automatedCapOverride: number | null }).automatedCapOverride
+      const cap = automatedCapOverride()
       return { cap, warned: warn.mock.calls.map((c) => c.join(' ')).join('\n') }
     } finally {
       warn.mockRestore()

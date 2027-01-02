@@ -200,7 +200,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
   it('refuses an acked input from a socket that does not hold the session', async () => {
     // `session:start` is exclusive, so a second socket cannot *join* — but until L5c it could still drive
     // the device, because the input branch resolved the session and forwarded without asking who was
-    // asking. `clipboard:data` asks the mirror question one branch up. The agent's ack went to the session
+    // asking. `clipboard:data` asks the mirror question. The agent's ack went to the session
     // holder, never to the injector, so the tester watching the screen saw input they did not send.
     const { agent, browser, sessionId } = await live()
     const other = await outsider()
@@ -283,7 +283,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
 
   it('drops an outsider frame that no ack answers, without inventing a reply', async () => {
     // The asymmetry the split clause exists for: refusing means answering, and a move frame has no waiter
-    // to answer. `clipboard:data`'s silent break is the precedent that fits here and not above.
+    // to answer. `clipboard:data`'s silent drop is the precedent that fits here and not above.
     const { agent, browser, sessionId } = await live()
     const other = await outsider()
 

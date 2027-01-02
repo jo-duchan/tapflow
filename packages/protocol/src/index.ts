@@ -593,8 +593,8 @@ export interface NetworkRequestState {
   sessionId: string
 }
 
-// Optional, unlike every other correlated request, because **the relay originates this one** — the
-// idle timer at `RelayServer.ts` shuts a device down with no browser behind it. This is one interface
+// Optional, unlike every other correlated request, because **the relay originates this one** — its
+// idle timer shuts a device down with no browser behind it. This is one interface
 // serving both `BrowserToRelay` and `RelayToAgent`, so required here would be unsatisfiable there.
 // See 「Lifecycle correlation」 in AGENTS.md.
 export interface DeviceShutdown {
@@ -1231,7 +1231,7 @@ export interface AppClearStateError extends SessionScoped {
  *
  * **Measured before flipping it: all six in-repo producers already send a reason**, two of them with
  * `satisfies InputErrorReason` on the literal — ios-agent's `SessionInput.ts` (three sites), android-agent's (two) and
- * `RelayServer.refuseInput`. The prerequisite was the relay, which used to send prose alone (#492, closed).
+ * `InputRelay.refuse`. The prerequisite was the relay, which used to send prose alone (#492, closed).
  * So this costs no in-repo change; what it buys is that an agent outside this repo cannot omit it, and that
  * a consumer written tomorrow cannot be handed an unanswerable failure.
  *
