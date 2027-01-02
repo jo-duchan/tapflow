@@ -61,10 +61,12 @@ describe('a request still waiting when something goes away', () => {
   }
 
   /** The same agent each time it is called, so a second call is that agent coming back. */
-  async function register(agentId = 'mac-1', device = DEVICE) {
+  async function register(agentId = 'mac-1', ...devices: Array<typeof DEVICE>) {
+    if (devices.length === 0) devices = [DEVICE]
     const ws = await open()
-    ws.send(JSON.stringify({ type: 'agent:register', agentId, agentName: agentId, platform: 'ios', devices: [device], capabilities: CAPABILITIES }))
-    return { ws, sessionId: (await waitForType<AgentRegistered>(ws, 'agent:registered')).registeredSessions[0]!.sessionId }
+    ws.send(JSON.stringify({ type: 'agent:register', agentId, agentName: agentId, platform: 'ios', devices, capabilities: CAPABILITIES }))
+    const sessionIds = (await waitForType<AgentRegistered>(ws, 'agent:registered')).registeredSessions.map((s) => s.sessionId)
+    return { ws, sessionId: sessionIds[0]!, sessionIds }
   }
 
   async function join(sessionId: string, headers: Record<string, string> = {}) {
@@ -330,6 +332,61 @@ describe('a request still waiting when something goes away', () => {
       await vi.advanceTimersByTimeAsync(34_999)
       await done()
       expect(await none(caller, 'device:shutdown-done')).toBe(false)
+    })
+
+    it('is answered once, however often the agent says so', async () => {
+      const { caller, done } = await asked()
+      await done()
+      expect(await none(caller, 'device:shutdown-done')).toBe(false)
+      await done()
+      expect(await none(caller, 'device:shutdown-done')).toBe(true)
+    })
+
+    it('has its full time again when it is asked again', async () => {
+      const { agent, caller, done } = await asked()
+      await vi.advanceTimersByTimeAsync(20_000)
+      caller.send(JSON.stringify({ type: 'device:shutdown', sessionId: agent.sessionId, requestId: 'rq-down', payload: { deviceId: DEVICE.id } }))
+      await barrier(caller)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await done()
+      expect(await none(caller, 'device:shutdown-done')).toBe(false)
+    })
+
+    it('is forgotten when the one who asked has gone', async () => {
+      const { agent, caller } = await asked()
+      expect(vi.getTimerCount()).toBe(1)
+      caller.close()
+      await vi.waitFor(async () => { await barrier(agent.ws); expect(vi.getTimerCount()).toBe(0) })
+    })
+
+    it('tells the one who asked when its device leaves the Mac, and nobody who asked about another', async () => {
+      const agent = await register('mac-1', DEVICE, { ...DEVICE, id: 'devB' })
+      const [first, second] = [await open(), await open()]
+      const ask = async (ws: WebSocket, sessionId: string, deviceId: string) => {
+        ws.send(JSON.stringify({ type: 'device:shutdown', sessionId, requestId: 'rq-down', payload: { deviceId } }))
+        await barrier(ws)
+      }
+      await ask(first, agent.sessionId, DEVICE.id)
+      await ask(second, agent.sessionIds[1]!, 'devB')
+      agent.ws.send(JSON.stringify({ type: 'agent:devices', devices: [{ ...DEVICE, id: 'devB' }] }))
+      await waitForType(agent.ws, 'agent:devices-applied')
+      expect(await none(first, 'device:shutdown-error')).toBe(false)
+      expect(await none(second, 'device:shutdown-error')).toBe(true)
+    })
+
+    it('tells the one who asked when the session goes later, once the holder of a device that left has gone too', async () => {
+      const agent = await register()
+      const holder = await join(agent.sessionId)
+      const caller = await open()
+      caller.send(JSON.stringify({ type: 'device:shutdown', sessionId: agent.sessionId, requestId: 'rq-down', payload: { deviceId: DEVICE.id } }))
+      await barrier(caller)
+      agent.ws.send(JSON.stringify({ type: 'agent:devices', devices: [] }))
+      await waitForType(agent.ws, 'agent:devices-applied')
+      expect(await none(caller, 'device:shutdown-error')).toBe(true)
+      holder.send(JSON.stringify({ type: 'session:leave', sessionId: agent.sessionId }))
+      await barrier(holder)
+      ;(server as unknown as { runHeartbeat(): void }).runHeartbeat()
+      expect(await none(caller, 'device:shutdown-error')).toBe(false)
     })
 
     it('is forgotten after 35 seconds, and nobody is told', async () => {

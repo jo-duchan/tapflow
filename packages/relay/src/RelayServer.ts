@@ -119,6 +119,7 @@ import { DeviceReads } from './DeviceReads.js'
 import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
+import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
@@ -209,8 +210,6 @@ const CONNECTION_REJECT_LOG_INTERVAL_MS = 60_000
 /** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
 type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
 
-/** Just past `mcp-server`'s 30s shutdown deadline, so an entry outlives every caller still waiting on it. */
-const SHUTDOWN_REQUESTER_TTL_MS = 35_000
 /**
  * How long a tracked boot lives without an answer. The same horizon as both clients'
  * `BOOT_DEADLINE_MS`: past it the caller has already timed out, so the entry is pure
@@ -221,10 +220,6 @@ const SHUTDOWN_REQUESTER_TTL_MS = 35_000
 const PENDING_BOOT_TTL_MS = 180_000
 /** The requests a rebind strands and the relay answers (#885, #1139): each with the reply its waiter reads. */
 type PendingErrorType = 'device:boot-error' | 'device:keyboard-set-error' | 'device:run-reset-error'
-/** Said when a session ends with a shutdown unanswered — which is not the same as the shutdown failing. */
-const SHUTDOWN_OUTCOME_LOST =
-  'The session ended before its agent confirmed the shutdown, so whether the device shut down is unknown.'
-const shutdownRequesterKey = (sessionId: string, requestId: string): string => `${sessionId}\n${requestId}`
 
 export class RelayServer {
   private httpServer: http.Server | https.Server
@@ -366,6 +361,7 @@ export class RelayServer {
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
+  private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
   private readonly flowCapturePref = new FlowCapturePreference()
   private readonly captures = new CaptureStore({
@@ -375,25 +371,6 @@ export class RelayServer {
     readField: (sessionId) => this.fieldReads.readField(sessionId),
     readKeyboard: (sessionId) => this.fieldReads.readKeyboard(sessionId),
   })
-  /**
-   * Who asked for each correlated `device:shutdown` still waiting on its agent (#567). The agent's answer
-   * goes to the session's `browserSocket`, and a caller that never joined — an MCP client shutting down a
-   * session nobody holds, which `mayShutDown` permits — has no socket there, so it waited out its 30s for a
-   * shutdown that had happened. Keyed by session **and** id, because the id is chosen by the client and
-   * would alone let one session's answer reach another session's caller.
-   *
-   * **Settled when the session is removed, never when the agent socket drops — the opposite of a boot.**
-   * Both agents reconnect without restarting, and a shutdown that finishes after the reconnect is answered
-   * on the new socket, so an agent going away or being rebound is not evidence that the answer is lost.
-   * For a boot it is (#885): the binding a boot creates is exactly what a rebind loses. Folding the two
-   * into one rule would tell a caller its shutdown failed for a device that then powered off.
-   */
-  private readonly shutdownRequesters = new Map<string, {
-    sessionId: string
-    requestId: string
-    ws: WebSocket
-    timer: ReturnType<typeof setTimeout>
-  }>()
 
   /**
    * In-flight `device:boot` requests, keyed by session and correlator (#885).
@@ -792,7 +769,6 @@ export class RelayServer {
     // already stopped.
     for (const requester of this.networkStateRequesters.values()) requester.dispose()
     this.networkStateRequesters.clear()
-    for (const entry of this.shutdownRequesters.values()) clearTimeout(entry.timer)
     this.shutdownRequesters.clear()
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
@@ -1335,7 +1311,7 @@ export class RelayServer {
       }
       this.wsRoles.delete(ws)
       this.wsExternal.delete(ws)
-      this.forgetShutdownRequesters(ws)
+      this.shutdownRequesters.forget(ws)
       // Agent main socket disconnected → hold its sessions open for a moment in case the agent is
       // coming back (#426), rather than ending them where they stand.
       if (this.holdAgentSocket(ws)) return
@@ -1552,7 +1528,7 @@ export class RelayServer {
         if (this.ownsSession(ws, ended)) {
           // Silently: the holder ended it, and the shutdown may still complete on the device — saying it
           // failed would be a guess. The caller keeps its own deadline, as it did before #567.
-          if (ended) this.settleShutdownRequesters(ended, null)
+          if (ended) this.shutdownRequesters.settle(ended, null)
           this.removeSession(msg.sessionId)
         }
         break
@@ -1687,7 +1663,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.answerShutdownRequester(session, msg.requestId, raw)
+        this.shutdownRequesters.answer(session, msg.requestId, raw)
         break
       }
       case 'device:shutdown-error': {
@@ -1705,7 +1681,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.answerShutdownRequester(session, msg.requestId, raw)
+        this.shutdownRequesters.answer(session, msg.requestId, raw)
         break
       }
       case 'device:ready': {
@@ -1963,7 +1939,7 @@ export class RelayServer {
           })
           break
         }
-        this.rememberShutdownRequester(ws, target.session.id, msg.requestId)
+        this.shutdownRequesters.remember(ws, target.session.id, msg.requestId)
         // Here and not at the top: a refused shutdown ends nobody's wait (#1087).
         this.sessions.noteShutdown(target.session.id, { user: this.userOf(ws), label: this.holderLabel(ws), name: this.personName(ws) })
         // The dashboard shuts the device down on Back and when it unmounts, and that cancels the countdown the wait would
@@ -2210,65 +2186,6 @@ export class RelayServer {
     }
     const agentName = first?.agentName
     if (agentName) this.resourceHistory.add(agentName, msg.resources)
-  }
-
-  // Removes an agent socket's sessions + resources and rejects its in-flight
-  // screenshot / ui-tree requests. Shared by socket close and re-register
-  // eviction. Returns true if `ws` had agent sessions.
-  /**
-   * Every message the relay *originates* goes through here. The union checks the shape where the
-   * literal is written — a mistyped `type`, a missing field or one that does not belong are all
-   * compile errors — and the readyState guard replaces the check that was repeated (and sometimes
-   * omitted) at each call site.
-   *
-   * Messages the relay merely *forwards* do not use this: they are re-serialised unchanged, so
-   * they keep their inbound type and there is nothing new to check.
-   */
-  private rememberShutdownRequester(ws: WebSocket, sessionId: string, requestId: string | undefined): void {
-    // The idle timer's shutdown and the dashboard's teardown carry no id, and nobody waits on either.
-    if (requestId === undefined) return
-    const key = shutdownRequesterKey(sessionId, requestId)
-    const prior = this.shutdownRequesters.get(key)
-    if (prior) clearTimeout(prior.timer)
-    // Bounds an entry an older agent will never answer — it has no failure reply to send.
-    const timer = setTimeout(() => this.shutdownRequesters.delete(key), SHUTDOWN_REQUESTER_TTL_MS)
-    this.shutdownRequesters.set(key, { sessionId, requestId, ws, timer })
-  }
-
-  /** Hands the agent's answer to whoever asked for it, when that is not the holder — who already has it. */
-  private answerShutdownRequester(session: Session, requestId: string | undefined, raw: Readonly<Record<string, unknown>>): void {
-    if (requestId === undefined) return
-    const key = shutdownRequesterKey(session.id, requestId)
-    const entry = this.shutdownRequesters.get(key)
-    if (!entry) return
-    clearTimeout(entry.timer)
-    this.shutdownRequesters.delete(key)
-    // Compared now rather than at dispatch: a caller that has joined since holds the session, and was sent
-    // this a line ago.
-    if (entry.ws === session.browserSocket) return
-    if (entry.ws.readyState === WebSocket.OPEN) entry.ws.send(JSON.stringify(raw))
-  }
-
-  /**
-   * The session is being removed, so an answer from its agent — if one ever comes — is dropped at
-   * `sessions.get`. `message` null settles in silence; otherwise a caller that never joined is told.
-   */
-  private settleShutdownRequesters(session: Session, message: string | null): void {
-    for (const [key, entry] of this.shutdownRequesters) {
-      if (entry.sessionId !== session.id) continue
-      clearTimeout(entry.timer)
-      this.shutdownRequesters.delete(key)
-      if (message === null || entry.ws === session.browserSocket) continue
-      sendTo(entry.ws, { type: 'device:shutdown-error', sessionId: session.id, requestId: entry.requestId, message })
-    }
-  }
-
-  private forgetShutdownRequesters(ws: WebSocket): void {
-    for (const [key, entry] of this.shutdownRequesters) {
-      if (entry.ws !== ws) continue
-      clearTimeout(entry.timer)
-      this.shutdownRequesters.delete(key)
-    }
   }
 
   /**
@@ -2553,6 +2470,10 @@ export class RelayServer {
   }
 
   /**
+   * Removes an agent socket's sessions + resources and rejects its in-flight
+   * screenshot / ui-tree requests. Shared by socket close and re-register
+   * eviction. Returns true if `ws` had agent sessions.
+   *
    * @param cause  `'disconnect'` — the socket closed. `'replaced'` — the same agent re-registered
    *   and this is its previous socket. Only affects the log line: a restart otherwise reads as a
    *   crash followed by a recovery, which is not what happened.
@@ -2583,9 +2504,9 @@ export class RelayServer {
       }
     }
     // After `session:terminated`, so a caller that holds the session is settled by that — it carries the
-    // better diagnosis — and only a caller that never joined hears from `settleShutdownRequesters`.
+    // better diagnosis — and only a caller that never joined hears from `shutdownRequesters.settle`.
     for (const s of agentSessions) {
-      this.settleShutdownRequesters(s, SHUTDOWN_OUTCOME_LOST)
+      this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
       this.removeSession(s.id)
     }
     this.sessions.removeResources(ws)
@@ -2669,7 +2590,7 @@ export class RelayServer {
         if (s.browserSocket) {
           sendTo(s.browserSocket, { type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected' })
         }
-        this.settleShutdownRequesters(s, SHUTDOWN_OUTCOME_LOST)
+        this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
         this.removeSession(s.id)
       }
     }
@@ -2780,7 +2701,7 @@ export class RelayServer {
       s.deviceGone = true
       if (this.sessions.goneAndVacant(s)) {
         removed.push({ deviceId: s.deviceId, sessionId: s.id })
-        this.settleShutdownRequesters(s, SHUTDOWN_OUTCOME_LOST)
+        this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
         this.removeSession(s.id)
       } else {
         kept++
@@ -2807,7 +2728,7 @@ export class RelayServer {
       const list = byAgent.get(s.agentSocket) ?? []
       list.push({ deviceId: s.deviceId, sessionId: s.id })
       byAgent.set(s.agentSocket, list)
-      this.settleShutdownRequesters(s, SHUTDOWN_OUTCOME_LOST)
+      this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
       this.removeSession(s.id)
     }
     for (const [ws, removed] of byAgent) {
