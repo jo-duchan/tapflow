@@ -1616,7 +1616,13 @@ export class TapflowClient {
         && chromeOrientation(m['payload'] as ChromePayload) === orientation,
       timeoutMs, sessionId,
     )
-    this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
+    try {
+      this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
+    } catch (e) {
+      // Nobody is left to hear it: a rejection nothing handles ends the process.
+      turned.catch(() => {})
+      throw e
+    }
     try {
       await this.answered(sessionId, turned)
     } catch (e) {
@@ -1651,7 +1657,12 @@ export class TapflowClient {
       (m) => m['type'] === 'device:postures' && m['sessionId'] === sessionId && isPostures(m['payload']) && m['payload'].currentId === target,
       timeoutMs, sessionId,
     )
-    this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
+    try {
+      this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
+    } catch (e) {
+      arrived.catch(() => {})
+      throw e
+    }
     try {
       await this.answered(sessionId, arrived)
     } catch (e) {

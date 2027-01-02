@@ -856,7 +856,13 @@ export abstract class SessionChannel {
         && chromeOrientation(m['payload'] as ChromePayload) === orientation,
       timeoutMs, `turn to ${orientation}`, sessionId,
     )
-    this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
+    try {
+      this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
+    } catch (e) {
+      // Nobody is left to hear it: a rejection nothing handles ends the process.
+      turned.catch(() => {})
+      throw e
+    }
     try {
       await turned
     } catch (e) {
@@ -897,7 +903,12 @@ export abstract class SessionChannel {
       (m) => m['type'] === 'device:postures' && m['sessionId'] === sessionId && isPostures(m['payload']) && m['payload'].currentId === target,
       timeoutMs, `posture ${posture}`, sessionId,
     )
-    this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
+    try {
+      this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
+    } catch (e) {
+      arrived.catch(() => {})
+      throw e
+    }
     try {
       await arrived
     } catch (e) {

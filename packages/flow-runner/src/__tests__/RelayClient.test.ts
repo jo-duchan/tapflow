@@ -2287,6 +2287,25 @@ describe('RelayClient.setOrientation / setPosture — wait for the state, not th
     expect((err as Error).message).toMatch(/offers 3 postures/)
     expect(err).not.toBeInstanceOf(DeviceLacksError)
   })
+
+  // The wait is registered before the send. Left behind by a send that threw, it used to reject later with nobody
+  // listening, which ends the process: at its own deadline, or sooner when the session ends.
+  it.each(['deadline', 'session end'] as const)('leaves no wait behind when the request could not be sent (%s)', async (ending) => {
+    const { client } = await relay([{ type: 'session:chrome', payload: iosChrome(0) }, two('closed')], () => [])
+    client.disconnect()
+    const unhandled: unknown[] = []
+    const note = (e: unknown) => { unhandled.push(e) }
+    process.on('unhandledRejection', note)
+    try {
+      await expect(client.setOrientation('s1', 'landscape', 30)).rejects.toThrow('not connected to relay')
+      await expect(client.setPosture('s1', 'unfolded', 30)).rejects.toThrow('not connected to relay')
+      if (ending === 'session end') client['dispatch']({ type: 'session:terminated', sessionId: 's1', reason: 'agent-disconnected' })
+      await new Promise((r) => setTimeout(r, ending === 'deadline' ? 80 : 10))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', note)
+    }
+  })
 })
 
 describe('RelayClient.screenshot — the format it asks for', () => {
