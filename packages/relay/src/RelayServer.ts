@@ -33,7 +33,7 @@ import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
-import { mergeLaunch, unmatchedLaunchKeys } from './lib/launchDefaults.js'
+import { mergeLaunch } from './lib/launchDefaults.js'
 import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
 import { createTrailingRequester, systemTimerScheduler, type TrailingRequester } from './lib/trailingRequester.js'
 import { getDb } from './db.js'
@@ -118,7 +118,6 @@ function sniffImageFormat(buf: Buffer): 'png' | 'jpeg' | null {
   return null
 }
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
-import { EMAIL_KEY_SQL } from './lib/email.js'
 import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
@@ -140,6 +139,7 @@ import { FlowCapturePreference } from './capture/preference.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
+import { runStartupChecks } from './startupChecks.js'
 import { sendTo, trySendTo, type Acked, type Inbound, type Unacked } from './wire.js'
 
 /**
@@ -815,9 +815,7 @@ export class RelayServer {
     // Creates this install's JWT secret if it has none. Here rather than at import, so commands
     // that never run a relay stop leaving one behind — and a write failure is still a boot failure.
     getJwtSecret()
-    this.warnOrphanedAgentTokens()
-    this.warnDuplicateEmails()
-    this.warnUnmatchedLaunchDefaults()
+    runStartupChecks(this.options.launchDefaults)
     purgeExpiredRecordings(this.recordingsDir)
     // periodic: relay-purge
     this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.recordingsDir), 24 * 60 * 60 * 1000)
@@ -970,45 +968,6 @@ export class RelayServer {
     logger.warn(dropped === 'all'
       ? `${bundleId}: launched without its launch defaults — the device's tapflow agent is too old to pass them`
       : `${bundleId}: launched without its env defaults — the device's tapflow agent cannot set an app's environment (Android, or an older agent)`)
-  }
-
-  private warnUnmatchedLaunchDefaults(): void {
-    const keys = this.options.launchDefaults?.keys()
-    if (!keys) return
-    const uploaded = (getDb().prepare('SELECT DISTINCT bundle_id FROM builds WHERE bundle_id IS NOT NULL').all() as { bundle_id: string }[]).map((r) => r.bundle_id)
-    for (const warning of unmatchedLaunchKeys(keys, uploaded)) logger.warn(warning)
-  }
-
-  /**
-   * Migration 014 normalizes stored addresses but leaves alone any two that normalize to the same one —
-   * rewriting them would break `UNIQUE(email)` and the migration with it. Each still signs in by its
-   * exact address; name them so an Admin can remove the duplicate.
-   */
-  private warnDuplicateEmails(): void {
-    const groups = getDb().prepare(`
-      SELECT ${EMAIL_KEY_SQL} AS email, GROUP_CONCAT(id) AS ids FROM users
-      GROUP BY ${EMAIL_KEY_SQL} HAVING COUNT(*) > 1
-    `).all() as { email: string; ids: string }[]
-    for (const g of groups) {
-      logger.warn(`Accounts ${g.ids} differ only in letter case or spaces (${g.email}). Each signs in only with its exact address; remove the duplicate in Dashboard → Settings → Team.`)
-    }
-  }
-
-  /**
-   * An install upgrading to a relay that checks an agent token's owner stops connecting agents whose
-   * token belongs to a since-demoted Admin. Say how many at boot, with the fix, rather than leaving the
-   * operator to read 1008s off each agent.
-   */
-  private warnOrphanedAgentTokens(): void {
-    const row = getDb().prepare(`
-      SELECT COUNT(*) AS n FROM personal_access_tokens pat JOIN users u ON u.id = pat.user_id
-      WHERE u.role <> 'Admin'
-        AND (',' || REPLACE(pat.scope, ' ', '') || ',') LIKE '%,${AGENT_SCOPE},%'
-        AND (pat.expires_at IS NULL OR datetime(pat.expires_at) > datetime('now'))
-    `).get() as { n: number }
-    if (row.n > 0) {
-      logger.warn(`${row.n} agent token(s) belong to a member who is no longer an Admin and will be refused. An Admin must issue a new agent token (Dashboard → Settings → Tokens) for each agent that uses one.`)
-    }
   }
 
   // Terminate sockets that missed the previous pong; ping the rest. Covers all roles via wss.clients.
