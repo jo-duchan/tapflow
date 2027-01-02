@@ -571,6 +571,44 @@ describe('session watchers', () => {
     expect(await waitForTypeOrNull(viewer, 'input:done', 100)).toBeNull()
   })
 
+  it('passes on what the agent says of the device while it is watched', async () => {
+    const { sessionId, agent, raw, settled } = await watched()
+    const said = [
+      { type: 'session:chrome', sessionId, payload: { bezel: 'chrome' } },
+      { type: 'session:deviceInfo', sessionId, payload: { model: 'info' } },
+      { type: 'device:postures', sessionId, payload: { current: 'flat', postures: [] } },
+    ]
+    for (const m of said) agent.send(JSON.stringify(m))
+    await settled()
+    expect(raw.map((r) => JSON.parse(r) as unknown).filter((m) => said.some((s) => s.type === (m as { type: string }).type))).toEqual(said)
+  })
+
+  it('tells a watcher the agent came back', async () => {
+    const { sessionId, agent, viewer } = await watched()
+    const away = waitForType(viewer, 'session:agent-away')
+    agent.close()
+    await away
+    const back = waitForType(viewer, 'session:rebound')
+    await registerAgent()
+    expect(await back).toMatchObject({ sessionId, capabilities: [] })
+  })
+
+  it('tells the apps the holder cleared, installed and launched', async () => {
+    const w = await watched(['run-reset'])
+    const file = path.join(tmpDir, 'app.apk')
+    fs.writeFileSync(file, 'x')
+    const appId = getDb().prepare("INSERT INTO apps (name, platform) VALUES ('Watched', 'ios')").run().lastInsertRowid
+    const buildId = Number(getDb().prepare("INSERT INTO builds (app_id, bundle_id, file_path, platform) VALUES (?, 'com.x', ?, 'ios')").run(appId, file).lastInsertRowid)
+    w.send({ type: 'app:clear-state', requestId: 'r1', payload: { bundleId: 'com.x' } })
+    w.send({ type: 'device:run-reset', requestId: 'r2', payload: { apps: [] } })
+    w.send({ type: 'device:run-reset', requestId: 'r3', payload: { apps: ['com.x'] } })
+    w.send({ type: 'app:install', requestId: 'r4', buildId })
+    w.send({ type: 'app:launch', requestId: 'r5', buildId })
+    await w.settled()
+    await vi.waitFor(() => expect(w.actions()).toHaveLength(4))
+    expect(w.actions()).toEqual([{ kind: 'clear-state' }, { kind: 'clear-state' }, { kind: 'install' }, { kind: 'launch' }])
+  })
+
   // The holder's reconnect grace: the session is unheld, `mayShutDown` would pass anyone, and a watch page
   // that sent `session:start` would take the device.
   it('refuses a watcher\'s shutdown and join while the holder is away, and the holder comes back', async () => {

@@ -11,8 +11,7 @@ import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
 import type { RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
-import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
-import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
+import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, RelayOutbound, PosturesPayload } from '@tapflowio/protocol'
 import { expireLastBoot, forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
@@ -99,6 +98,7 @@ import { mayHaveLanded } from './inputErrors.js'
 import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
 import { StreamRelay } from './StreamRelay.js'
 import { NetworkStateRequests } from './NetworkStateRequests.js'
+import { Watchers } from './Watchers.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
@@ -254,12 +254,6 @@ export class RelayServer {
   /** Each session's app log watch, for an agent naming `app-log-watch`: which app, under which id. Forwarded output
    *  naming another id is dropped. */
   private readonly appLogWatches = new Map<string, { watchId: string; bundleId: string; onDrop: () => void }>()
-  /**
-   * Whether this connection may watch: a cookie, or a remote PAT with `view` — decided once at the
-   * handshake, from the credential. **Not** an unauthenticated loopback socket: a page in any browser on
-   * the relay's Mac reaches loopback without a credential, and watching shows a device's screen.
-   */
-  private mayWatch = new WeakMap<WebSocket, boolean>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
   private readonly liveness = new SocketLiveness()
@@ -314,6 +308,7 @@ export class RelayServer {
   private readonly fieldReads: FieldReads
   private readonly streams: StreamRelay
   private readonly networkStates: NetworkStateRequests
+  private readonly watchers: Watchers
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -384,17 +379,13 @@ export class RelayServer {
     this.sessions = new SessionManager({
       idleTimeoutMs: options.idleTimeoutMs,
       // Before the sockets are forgotten, so each one is told why its picture stopped.
-      onWatchersEvicted: (sessionId, sockets, reason) => {
-        for (const w of sockets) {
-          this.streams.forgetWatcher(w, sessionId)
-          sendTo(w, { type: 'watch:ended', sessionId, reason })
-        }
-      },
+      onWatchersEvicted: (sessionId, sockets, reason) => this.watchers.evicted(sessionId, sockets, reason),
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
     this.streams = new StreamRelay(this.sessions, options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES)
     this.networkStates = new NetworkStateRequests(this.sessions)
+    this.watchers = new Watchers(this.sessions, this.streams, (ws, session) => this.ownsSession(ws, session))
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -977,7 +968,7 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
+      this.watchers.setMayWatch(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
       // A cookie is re-judged on loopback too: a browser there gets no loopback trust (`fromBrowser`), so its
       // sign-in is all it stands on, and a removed member or an expired session ends its socket as it would
       // remotely. A local tool with no credential has nothing to re-judge.
@@ -1094,8 +1085,7 @@ export class RelayServer {
       if (streamSession) this.sessions.clearStreamSocket(streamSession.id)
 
       // A watcher leaving changes nothing for the session it watched — no release, no timer, no IDR.
-      this.sessions.removeWatcherSocket(ws)
-      this.streams.forgetWatcherSocket(ws)
+      this.watchers.forgetSocket(ws)
 
       // Browser socket disconnected → release **every** session it held, each with its own idle timer.
       //
@@ -1113,7 +1103,7 @@ export class RelayServer {
         this.sessions.clearBrowser(held.id, () => this.idleShutdown(held.id))
         // Spent, as on a leave: the countdown just started is the one it would have handed back.
         held.idleResumeOnLeave = false
-        this.tellWatchers(held.id, { type: 'watch:holder-left', sessionId: held.id })
+        this.watchers.tell(held.id, { type: 'watch:holder-left', sessionId: held.id })
         this.gateEvent({ kind: 'browser-closed', sessionId: held.id })
       }
       // A run is its runner's socket: the flow runner does not reconnect, so the last socket with its key
@@ -1255,7 +1245,7 @@ export class RelayServer {
         // and a holder that broke it could show no more than it already can on the screen its watchers see.
         const session = this.sessions.get(msg.sessionId)
         const label = msg.label.trim()
-        if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
+        if (session && label && this.ownsSession(ws, session)) this.watchers.tellAction(session.id, { kind: 'label', label })
         break
       }
       case 'session:capture-phase': {
@@ -1264,16 +1254,13 @@ export class RelayServer {
         // Like a label, its content is the sender's word; the YAML is logged nowhere.
         const session = this.sessions.get(msg.sessionId)
         if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
-          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+          this.watchers.tell(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
         }
         break
       }
-      case 'watch:start':      this.handleWatchStart(ws, msg); break
+      case 'watch:start':      this.watchers.start(ws, msg.sessionId); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
-      case 'watch:stop': {
-        if (this.sessions.removeWatcher(msg.sessionId, ws)) this.streams.forgetWatcher(ws, msg.sessionId)
-        break
-      }
+      case 'watch:stop':       this.watchers.stop(ws, msg.sessionId); break
       // ── the two session commands, gated but not answered ───────────────────────────────────────
       //
       // Both destroy state a viewer depends on, and until L5c both acted on the strength of the session
@@ -1354,7 +1341,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.forwardToWatchers(session.id, raw)
+        this.watchers.forward(session.id, raw)
         break
       }
       case 'device:postures': {
@@ -1368,7 +1355,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.forwardToWatchers(session.id, raw)
+        this.watchers.forward(session.id, raw)
         break
       }
       case 'session:deviceInfo': {
@@ -1379,7 +1366,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.forwardToWatchers(session.id, raw)
+        this.watchers.forward(session.id, raw)
         break
       }
       case 'device:booting': {
@@ -1391,7 +1378,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.forwardToWatchers(session.id, raw)
+        this.watchers.forward(session.id, raw)
         break
       }
       case 'device:boot-error': {
@@ -1493,7 +1480,7 @@ export class RelayServer {
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
-        this.forwardToWatchers(session.id, raw)
+        this.watchers.forward(session.id, raw)
         break
       }
       case 'app:log:run':
@@ -1743,7 +1730,7 @@ export class RelayServer {
           target.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
           // No URL: a deep link can carry a token, and watchers are the whole team.
-          this.tellWatchersAction(msg.sessionId, { kind: 'open-url' })
+          this.watchers.tellAction(msg.sessionId, { kind: 'open-url' })
         } else {
           sendTo(ws, {
             type: 'open-url:error',
@@ -1762,7 +1749,7 @@ export class RelayServer {
           this.appLogLaunches.delete(target.session.id)
           target.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
-          this.tellWatchersAction(msg.sessionId, { kind: 'clear-state' })
+          this.watchers.tellAction(msg.sessionId, { kind: 'clear-state' })
         } else {
           sendTo(ws, {
             type: 'app:clear-state-error',
@@ -1802,7 +1789,7 @@ export class RelayServer {
           // not answer the next install as already done, as a run reset's boot does not (pre-PR review of #1139).
           if (msg.payload.apps.length > 0) this.forgetInstall(target.session, 'The device is being reset')
           target.session.agentSocket.send(JSON.stringify(msg))
-          if (msg.payload.apps.length > 0) this.tellWatchersAction(msg.sessionId, { kind: 'clear-state' })
+          if (msg.payload.apps.length > 0) this.watchers.tellAction(msg.sessionId, { kind: 'clear-state' })
         } else {
           sendTo(ws, {
             type: 'device:run-reset-error',
@@ -2130,7 +2117,7 @@ export class RelayServer {
 
     for (const s of sessions) {
       if (s.browserSocket) sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
-      this.tellWatchers(s.id, { type: 'session:agent-away', sessionId: s.id })
+      this.watchers.tell(s.id, { type: 'session:agent-away', sessionId: s.id })
     }
     const timer = setTimeout(() => {
       this.agentHolds.delete(ws)
@@ -2304,7 +2291,7 @@ export class RelayServer {
       if (s?.browserSocket) {
         sendTo(s.browserSocket, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
       }
-      this.tellWatchers(sessionId, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
+      this.watchers.tell(sessionId, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
     }
     // After the rebound frames, so the client records `needsReboot` before the error below
     // arrives and classifies it with the cause attached. Only boots tied to the replaced
@@ -2793,101 +2780,6 @@ export class RelayServer {
     }
   }
 
-  /**
-   * Admit `ws` as a read-only watcher, or say why not. The order of the refusals is the order a viewer
-   * can act on them: a connection that may never watch is told so before it learns anything about the
-   * session.
-   */
-  private handleWatchStart(ws: WebSocket, msg: Inbound<'watch:start'>): void {
-    const refuse = (reason: WatchRefusal, message: string) =>
-      sendTo(ws, { type: 'watch:refused', sessionId: msg.sessionId, reason, message })
-    if (!this.mayWatch.get(ws)) return refuse('not-permitted', 'Sign in to watch a session.')
-    const session = this.sessions.get(msg.sessionId)
-    if (!session) return refuse('session-not-found', 'Session not found')
-    if (session.owner === null || !isAiClientKind(session.holderKind)) {
-      return refuse('not-watchable', 'Only a session an AI client is driving can be watched.')
-    }
-    // The holder already receives everything. Watching too would deliver each frame twice to one socket,
-    // and the watcher gates would then refuse the holder's own shutdown and re-join.
-    if (this.ownsSession(ws, session)) return refuse('not-watchable', 'This connection already holds the session.')
-    if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
-      return refuse('watchers-full', 'This session already has as many watchers as it allows.')
-    }
-    sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
-    // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
-    if (session.agentSocket.readyState !== WebSocket.OPEN) {
-      sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
-      return
-    }
-    if (session.chromeData) sendTo(ws, { type: 'session:chrome', sessionId: session.id, payload: session.chromeData })
-    if (session.deviceInfo) sendTo(ws, { type: 'session:deviceInfo', sessionId: session.id, payload: session.deviceInfo })
-    if (session.postures) sendTo(ws, { type: 'device:postures', sessionId: session.id, payload: session.postures })
-    if (session.readySent) {
-      sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
-      // Through the session's throttled requester, as the re-join does: a watcher arriving mid-GOP needs
-      // a keyframe, and a socket starting watches repeatedly must not turn into a stream of IDRs.
-      this.streams.requestIdr(session.id)
-    }
-  }
-
-  /**
-   * Forward an agent's frame to the session's watchers. **Only the messages that describe the device**
-   * call this — chrome, device info, postures, booting, ready — never a reply to something the holder
-   * asked. An ack, a clipboard payload or a network state is the holder's, and a watcher shown one would
-   * learn what the agent is doing on a channel it was never admitted to.
-   */
-  private forwardToWatchers(sessionId: string, raw: Readonly<Record<string, unknown>>): void {
-    const watchers = this.sessions.watchersOf(sessionId)
-    if (watchers.length === 0) return
-    const frame = JSON.stringify(raw)
-    for (const w of watchers) if (w.readyState === WebSocket.OPEN) w.send(frame)
-  }
-
-  /**
-   * What the holder just did, as its watchers are told it (A2): only for an input the relay passed on to the agent,
-   * so a refused one is never shown. **Built, never forwarded**: the raw `input:type` carries the text typed, and a
-   * watcher gets a count.
-   */
-  private tellWatchersInput(session: Session, msg: Acked): void {
-    let action: WatchActionKind | null = null
-    switch (msg.type) {
-      case 'input:touch:end': {
-        const g = session.gesture
-        session.gesture = null
-        // The end a leaving client sends after its cancel. An agent that announced `touch-cancel` lifted the touch
-        // on the cancel and injects nothing for this end, so there is nothing to show; one that did not completes
-        // the gesture with this end, and the watcher is told the tap it was. The capability is per agent, not per
-        // device: where that agent can only lift with an up (a Duo's guest helper, iOS's mouse path, an Android 10
-        // or older image), the cancel was a tap the watcher is not shown — the device does what it did before.
-        if (session.touchCancelled) { session.touchCancelled = false; break }
-        action = gestureAction(g?.start ?? null, msg.payload ?? g?.last ?? null, g ? { ms: Date.now() - g.at, space: g.space } : {})
-        break
-      }
-      case 'input:pinch:end': {
-        const p = session.pinch
-        session.pinch = null
-        action = pinchAction(p, Date.now())
-        break
-      }
-      case 'input:key': action = { kind: 'key', key: keyForWatchers(msg.payload.code) }; break
-      // One press is a down and an up from a client that sends both; told once, on the up.
-      case 'input:button': action = msg.payload.phase === 'down' ? null : { kind: 'button', button: msg.payload.name }; break
-      case 'input:type': action = { kind: 'type', chars: [...msg.payload.text].length }; break
-    }
-    if (action) this.tellWatchersAction(session.id, action)
-  }
-
-  private tellWatchersAction(sessionId: string, action: WatchActionKind): void {
-    const watchers = this.sessions.watchersOf(sessionId)
-    if (watchers.length === 0) return
-    for (const w of watchers) sendTo(w, { type: 'watch:action', sessionId, at: Date.now(), action })
-  }
-
-  /** The relay-originated half of what watchers hear: holder left, agent away, agent rebound. */
-  private tellWatchers(sessionId: string, msg: RelayOutbound): void {
-    for (const w of this.sessions.watchersOf(sessionId)) sendTo(w, msg)
-  }
-
   /** What to call a person to their teammates (#1087): their display name, else the part of the email before `@` —
    *  the rule `/auth/me` uses. `local` for a loopback client with no credential, as `holderLabel`. */
   private personName(ws: WebSocket): string {
@@ -3145,22 +3037,7 @@ export class RelayServer {
     if (session?.agentSocket.readyState === WebSocket.OPEN) {
       session.agentSocket.send(JSON.stringify(msg))
       this.captures.recordInput(session.id, captureHolder(session), msg)
-      // Where a touch began and last was, for its end to be told to watchers (A2). Moves are not sent on: one
-      // action per gesture, at its end.
-      if (msg.type === 'input:touch:start') {
-        session.gesture = { start: msg.payload, last: msg.payload, at: Date.now(), ...(msg.payload.space ? { space: msg.payload.space } : {}) }
-        session.touchCancelled = false
-      } else if (msg.type === 'input:touch:move' && session.gesture) session.gesture.last = msg.payload
-      else if (msg.type === 'input:pinch:start') {
-        const { f0, f1, space } = msg.payload
-        session.pinch = { start: [f0, f1], last: [f0, f1], at: Date.now(), ...(space ? { space } : {}) }
-      } else if (msg.type === 'input:pinch:move' && session.pinch) session.pinch.last = [msg.payload.f0, msg.payload.f1]
-      else if (msg.type === 'input:touch:cancel') {
-        // An agent without the capability ignores the cancel and completes the touch with the end that follows, so
-        // the gesture is kept for that end to describe.
-        session.touchCancelled = hasCapability(session.agentCapabilities, 'touch-cancel')
-        if (session.touchCancelled) session.gesture = null
-      }
+      this.watchers.noteGesture(session, msg)
     }
   }
 
@@ -3195,7 +3072,7 @@ export class RelayServer {
       const out: Acked | RelayedTouchEnd = msg.type === 'input:touch:end' && isAiClientKind(session.holderKind) ? { ...msg, machine: true } : msg
       session.agentSocket.send(JSON.stringify(out))
       this.captures.recordInput(session.id, captureHolder(session), msg)
-      this.tellWatchersInput(session, msg)
+      this.watchers.tellInput(session, msg)
       if ((msg.type === 'input:touch:end' || msg.type === 'input:pinch:end') && session.observe && session.observe.owner === session.owner) {
         session.observe.sent.push(msg.requestId)
         // An observation comes within seconds of its touch (iOS's late `acted` included): older ones are not waited for.
@@ -3411,7 +3288,7 @@ export class RelayServer {
     }
     // What the person asked for, not what the relay made of it: the build id is what a flow can name.
     this.captures.recordInput(sessionId, captureHolder(session), msg)
-    this.tellWatchersAction(sessionId, { kind: 'install' })
+    this.watchers.tellAction(sessionId, { kind: 'install' })
   }
 
   /**
@@ -3690,7 +3567,7 @@ export class RelayServer {
       })
     }
     this.captures.recordInput(sessionId, captureHolder(session), msg)
-    this.tellWatchersAction(sessionId, { kind: 'launch' })
+    this.watchers.tellAction(sessionId, { kind: 'launch' })
   }
 
   /** What a recorded touch hit, from inside the app (record-time observation). Only the session's own agent says so. */
@@ -3737,7 +3614,7 @@ export class RelayServer {
     const was = session.observe !== undefined
     session.observe = observe
     if (was !== (observe !== undefined)) {
-      this.tellWatchers(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
+      this.watchers.tell(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
     }
   }
 
