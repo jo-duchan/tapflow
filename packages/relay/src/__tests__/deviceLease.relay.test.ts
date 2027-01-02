@@ -167,7 +167,6 @@ describe('the relay leases a device to an automation client', () => {
     expect(await refused(runner, 'L1')).toMatchObject({ reason: 'all-held', retryable: true })
   })
 
-  // E2: automation booted it, a person picked it up warm and closed the tab; their idle countdown is running.
   // What a run started ends with the device: whoever starts it next, in Simulator.app or by hand, is not automation.
   it('never takes a device a run left up once it has been shut down and started again outside tapflow', async () => {
     await start()
@@ -182,6 +181,7 @@ describe('the relay leases a device to an automation client', () => {
     expect(await refused(second, 'L2')).toMatchObject({ reason: 'all-held', retryable: true })
   })
 
+  // E2: automation booted it, a person picked it up warm and closed the tab; their idle countdown is running.
   it('never takes a device in a person\'s idle countdown', async () => {
     await start()
     const mac = await agent('mac-1', ['a'])

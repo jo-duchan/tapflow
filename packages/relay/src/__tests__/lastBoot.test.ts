@@ -135,7 +135,9 @@ describe('who started a device', () => {
   it('is kept when a boot went out after the shutdown that is only now answered', () => {
     const s = session()
     noteColdBoot(s, 'rq-1', 'automated', 10)
+    expireLastBoot(s, 110, 100)
+    noteColdBoot(s, 'rq-2', 'automated', 120)
     forgetLastBoot(s)
-    expect(s.lastBoot).toEqual({ booterClass: 'automated', at: 10 })
+    expect(record(s)).toEqual({ last: { booterClass: 'automated', at: 120 }, pending: { requestId: 'rq-2', prev: undefined }, expired: undefined })
   })
 })

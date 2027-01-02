@@ -2,7 +2,7 @@ import { isAiClientKind, type Session } from '../SessionManager.js'
 import type { BooterClass } from './HostBootGate.js'
 
 // Who cold-booted a session's device (`Session.lastBoot`), which the per-Mac cap on automation's devices counts. Every
-// write of it and of the two fields beside it is here; `capacity.ts` and the lease only read. It is kept on the session,
+// write of it and of the two fields beside it is here; everything else only reads. It is kept on the session,
 // so unlike a request waiting on an agent it stays when the agent's socket goes.
 
 /** A cold boot is on its way to the agent. */
@@ -41,8 +41,8 @@ export function undoLastBoot(session: Session, requestId: string | undefined): v
 }
 
 /**
- * A boot nobody has answered within `ttlMs`, the correlator's, is taken as not having happened. Checked where the record
- * is read rather than on that timer, which a leave or an end clears with the session's other state while the record stays;
+ * A boot nobody has answered within `ttlMs`, the correlator's, is taken as not having happened. Checked when the cap
+ * counts the Mac's devices rather than on that timer, which a leave or an end clears with the session's other state while the record stays;
  * a late ready still records the boot again (`settleLastBoot` on `cold: true`).
  */
 export function expireLastBoot(session: Session, now: number, ttlMs: number): void {
