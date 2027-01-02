@@ -297,6 +297,83 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
     expect(await waitForTypeOrNull(mac.ws, 'device:boot', 150)).toBeNull()
   })
 
+  describe('a person\'s boot still waiting its turn', () => {
+    /** An automated boot holds the Mac and a person's boot of `b` waits behind it. */
+    async function held(opts: Parameters<typeof start>[0] = {}) {
+      await start(opts)
+      const mac = await agent('mac-1', ['a', 'b'])
+      const a = mac.session.get('a')!, b = mac.session.get('b')!
+      boot(await join(a, 'flow-runner'), a, 'a')
+      await waitForType<DeviceBoot>(mac.ws, 'device:boot')
+      const person = await join(b)
+      boot(person, b, 'b')
+      await waitForType<DeviceBootWaiting>(person, 'device:boot-waiting')
+      return { mac, a, b, person }
+    }
+
+    it('fails when its turn comes while the agent is away', async () => {
+      // Only the relay's clock: sockets keep their own. The session outlives the wait, so the boot meets an absent agent.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        const { mac, b, person } = await held({ agentGraceMs: 120_000 })
+        mac.ws.close()
+        await waitForType(person, 'session:agent-away')
+        await vi.advanceTimersByTimeAsync(59_000)
+        await barrier(person)
+        const early = waitForTypeOrNull(person, 'device:boot-error', 0)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(await early).toBeNull()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(await waitForType<DeviceBootError>(person, 'device:boot-error')).toMatchObject({ sessionId: b, requestId: `${b}-boot`, message: 'agent offline' })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('goes to the new agent when the old one restarted meanwhile', async () => {
+      const { mac, a, b, person } = await held()
+      const back = await agent('mac-1', ['a', 'b'])
+      await waitForType(person, 'session:rebound')
+      // A boot the rebind did strand is answered after that message.
+      await barrier(person)
+      expect(await waitForTypeOrNull(person, 'device:boot-error', 0)).toBeNull()
+      back.ws.send(JSON.stringify({ type: 'device:ready', sessionId: a, payload: { deviceId: 'a', cold: false } }))
+      expect(await waitForType<DeviceBoot>(back.ws, 'device:boot')).toMatchObject({ sessionId: b, requestId: `${b}-boot` })
+      expect(await waitForTypeOrNull(mac.ws, 'device:boot', 0)).toBeNull()
+    })
+
+    it('is answered when its session ends, and never sent', async () => {
+      const { mac, a, b, person } = await held()
+      person.send(JSON.stringify({ type: 'session:end', sessionId: b }))
+      expect((await waitForType<DeviceBootError>(person, 'device:boot-error')).requestId).toBe(`${b}-boot`)
+      mac.ws.send(JSON.stringify({ type: 'device:ready', sessionId: a, payload: { deviceId: 'a', cold: false } }))
+      await barrier(mac.ws)
+      expect(await waitForTypeOrNull(mac.ws, 'device:boot', 0)).toBeNull()
+    })
+
+    it('is replaced by a newer one from the same person, and the older is answered', async () => {
+      const { mac, a, b, person } = await held()
+      boot(person, b, 'b', 'newer')
+      expect(await waitForType<DeviceBootError>(person, 'device:boot-error')).toMatchObject({ requestId: `${b}-boot`, message: 'Replaced by a newer boot request for this session' })
+      mac.ws.send(JSON.stringify({ type: 'device:ready', sessionId: a, payload: { deviceId: 'a', cold: false } }))
+      expect((await waitForType<DeviceBoot>(mac.ws, 'device:boot')).requestId).toBe('newer')
+    })
+
+    it('leaves no timer for its turn when the relay stops', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await held()
+        expect(vi.getTimerCount()).toBeGreaterThan(0)
+        await server.stop()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+      // For `afterEach`, which stops one.
+      await start()
+    })
+  })
+
   it('lets a person join an up device at high CPU while a boot holds the Mac, and not otherwise', async () => {
     await start()
     const mac = await agent('mac-1', ['a', 'b'])

@@ -684,6 +684,36 @@ describe('DELETE /api/v1/builds/:id', () => {
     expect((after.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['session-active'])
   })
 
+  // Not a rule anyone chose: an agent drops a reply it cannot send, so an install that finishes while its agent is away
+  // is never answered, and nothing else ends it. Pinned so that moving this code changes it on purpose or not at all.
+  it('keeps the build of an install whose answer was lost with the connection, until the session ends', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'lost.app.zip')
+    const name = `agent-lost-${++seq}`
+    const device = { id: `dev-lost-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const first = await registerNamed(name, device)
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+    sendInstall(browser, first.sessionId, buildId, rid())
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+    first.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    const second = await registerNamed(name, device)
+    expect(second.sessionId).toBe(first.sessionId)
+
+    const blockers = async () => {
+      const answer = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })
+      return answer.status === 409 ? (answer.body.blockers as { reason: string }[]).map((b) => b.reason) : answer.status
+    }
+    second.ws.send(JSON.stringify({ type: 'device:ready', sessionId: first.sessionId, payload: { deviceId: device.id, cold: false } }))
+    await barrier(second.ws)
+    expect(await blockers()).toContain('install-pending')
+    await barrier(browser)
+    expect(await waitForTypeOrNull(browser, 'app:install-error', 0)).toBeNull()
+
+    browser.send(JSON.stringify({ type: 'session:end', sessionId: first.sessionId }))
+    await barrier(browser)
+    expect(await blockers()).toBe(204)
+  })
+
   it('releases a reconnected install that fails, and records nothing for one a later install replaced', async () => {
     const failed = insertBuildDirect(uploadsDir, 'carry-fail.app.zip')
     const replaced = insertBuildDirect(uploadsDir, 'carry-old.app.zip')
