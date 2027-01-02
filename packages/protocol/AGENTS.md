@@ -362,7 +362,7 @@ truth for "which inputs are answered" is the thing this package exists to remove
 
 Not an input-only rule, though it was found there. The relay resolved the session and forwarded **every**
 browser→agent command without asking whether the socket asking was the one the session is bound to —
-`clipboard:data` asks the mirror-image question one branch up, with the reason beside it, and the browser
+`clipboard:data` asks the mirror-image question (`DeviceRequests.answeredByOwnAgent`), with the reason beside it, and the browser
 direction had no equivalent anywhere. So any authenticated client that knew a session id could drive a device
 another tester was looking at, and the reply routed to that session's browser rather than to whoever asked.
 
@@ -417,7 +417,7 @@ make, together with the reply's shape.
 
 L5d ended a contradiction that sat in this file and in `index.ts` at once for two months. `GenericError`'s doc
 claimed *"the escape hatch for a failure the relay cannot correlate to a session"*, while
-`SessionStartFailure`'s claimed the reason has **a single producer inside `handleSessionStart`**. Both cannot
+`SessionStartFailure`'s claimed the reason has **a single producer inside `SessionSeats.start`**. Both cannot
 be true, and the program plan recorded that they were both in HEAD.
 
 L5c settled it by removing the general role rather than the specific one. A request whose schema declares a

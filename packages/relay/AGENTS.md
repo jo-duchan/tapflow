@@ -81,7 +81,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
 
 - The agent connects to the relay via outbound WebSocket first (the key to NAT traversal).
 - **Auth boundary**: connections from `localhost` **on the relay port** are unauthenticated; every other connection must authenticate — browsers by JWT cookie or a PAT with the `view` scope, agents by a PAT with the `agent` scope whose owner is currently an Admin (`Authorization: Bearer`).
-  **Every credential is re-read from the database, at the handshake and for as long as the socket is open.** `getAuth` checks the users row on every call, which is the one place every cookie path passes; a remote socket's principal (cookie user + JWT `exp`, or PAT id) is kept in a `WeakMap` and re-judged by `revalidatePrincipal` on the heartbeat and from `onAuthChanged()`, which the team, token and invitation handlers call after their write. A new handler whose write can take access away gets that hook too; the heartbeat still catches it within 30 s if it does not. Host-only doors (`auth/init`, `auth/status`, `/api/v1/logs`) share `resolveRequestClient` with the same trusted-proxy list as the socket path. **Loopback on the tunnel port is not local.** A tunnel client (rathole, `tailscale serve`) connects from loopback on someone else's behalf, and rathole adds no header, so the listener is the only fact that tells it apart from `tapflow start`'s own agent. `resolveClientAddress` takes a required `viaTunnel` for that, and requests are marked by the tunnel server before anything reads them. The role (browser / agent / stream) is decided in `classifyConnection` (`lib/connectionAuth.ts`); a `browser`-role socket that sends an agent-only message (`directionOf` from `@tapflowio/protocol/validate`, which counts `stream:register` as its own direction) is closed with 1008, and so is an `agent`/`stream`-role socket on a token without `view` that sends a browser-direction one (agents' own sends are `AgentToRelay | AgentToBrowser`, none browser-direction). That set used to be `AGENT_MSG_TYPES`, a hand-copied array of 29 literals held against the protocol by two type assertions; it is derived now, and the derived set was verified member for member against the array it replaced.
+  **Every credential is re-read from the database, at the handshake and for as long as the socket is open.** `getAuth` checks the users row on every call, which is the one place every cookie path passes; a socket's principal (cookie user + JWT `exp`, or PAT id) is kept in `SocketCredentials` and re-judged by `revalidatePrincipal` on the heartbeat and from `onAuthChanged()`, which the team, token and invitation handlers call after their write. A new handler whose write can take access away gets that hook too; the heartbeat still catches it within 30 s if it does not. Host-only doors (`auth/init`, `auth/status`, `/api/v1/logs`) share `resolveRequestClient` with the same trusted-proxy list as the socket path. **Loopback on the tunnel port is not local.** A tunnel client (rathole, `tailscale serve`) connects from loopback on someone else's behalf, and rathole adds no header, so the listener is the only fact that tells it apart from `tapflow start`'s own agent. `resolveClientAddress` takes a required `viaTunnel` for that, and requests are marked by the tunnel server before anything reads them. The role (browser / agent / stream) is decided in `classifyConnection` (`lib/connectionAuth.ts`); a `browser`-role socket that sends an agent-only message (`directionOf` from `@tapflowio/protocol/validate`, which counts `stream:register` as its own direction) is closed with 1008, and so is an `agent`/`stream`-role socket on a token without `view` that sends a browser-direction one (agents' own sends are `AgentToRelay | AgentToBrowser`, none browser-direction). That set used to be `AGENT_MSG_TYPES`, a hand-copied array of 29 literals held against the protocol by two type assertions; it is derived now, and the derived set was verified member for member against the array it replaced.
 
   **The role and direction are settled before the shape is, and the order is load-bearing.** A malformed frame is dropped, but an agent-only type a browser spoofed *badly* must still close the socket — gating after shape validation lets such a spoofer keep its connection. The direction is a fact about the `type` alone, which is known even when the payload is not. A failed handshake is the one exception: it confers no role, so an agent whose `agent:register` does not parse gets its frame dropped rather than a `Forbidden` close, and its next attempt still introduces it.
 - JSON messages and binary frames share the same WebSocket connection, branched by the `isBinary` flag.
@@ -168,7 +168,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
   would move `agent offline` ahead of `Build not found`, changing which of two simultaneous problems the
   caller is told about.
 - **The relay keeps a record of the build on each device, so a viewer coming back does not wipe it** (#1087).
-  An install clears the app's data first, and a reconnecting viewer sends one per `device:ready`. An
+  `Installs` holds it. An install clears the app's data first, and a reconnecting viewer sends one per `device:ready`. An
   `app:install` with `keepIfInstalled` is answered here when `Session.installed` names the same build (id and
   stored path), or joins `Session.pendingInstall` when that build is already on its way. The record is
   dropped wherever the app may have gone without the relay installing over it — a shutdown, a ready that is
@@ -222,7 +222,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
   - **`watchUrl` follows the invite rule**: sent only when `forTeammates(resolvePublicBaseUrl(…))` gives an
     address; otherwise omitted and the client builds the link from the address it dialled.
   - **An unauthenticated loopback socket may hold a session but never watch** — any browser on the relay's Mac
-    reaches loopback without a credential. `mayWatch` is decided once at the handshake.
+    reaches loopback without a credential. Decided once, at the handshake, and kept by `Watchers.setMayWatch`.
 - JWTs are issued based on team invite links.
 - **Every address handed to someone else is decided in `lib/publicUrl.ts`** — invite mail, the link the dashboard copies, CORS, and what `/api/v1/relay/host` reports. Never from the `Host` header (#6). A tunnel's `publicUrl` is for teammates' browsers and `relay.url` is where agents connect, so the endpoint reports them separately. **What a tunnel actually did beats what config says**: config names a tunnel but not whether it came up or at which address (Tailscale's is detected, #794), so an entry point that starts one passes the outcome as the `RelayServer` `tunnel` option, and the CLI starts the tunnel before the relay for that reason. No option means no entry point manages a tunnel, and config is trusted — the standalone `server.ts` case. `scripts/__tests__/teammateUrlsSingleSource.test.mjs` holds that only `publicUrl.ts` and `config.ts` read those two settings.
 - Serves the `public/` directory as HTTP static files (dashboard build output).
@@ -278,9 +278,9 @@ from the listing**: an MCP client and the lease read the same one, and a hidden 
 ### App log routing (#153)
 
 `app:log` is accepted only from the session's own agent socket and is sent only to its current holder. It is not
-cached or sent through `forwardToWatchers`: app logs belong to the active QA holder, and an unrelated agent must not
+cached or sent through `Watchers.forward`: app logs belong to the active QA holder, and an unrelated agent must not
 be able to address another session's viewer with them. **A chunk is forwarded only for the launch the relay last
-sent** (`appLogLaunches`), and only while the holder that sent it still holds the session: an install, a
+sent** (`AppLogRelay.launched`), and only while the holder that sent it still holds the session: an install, a
 clear-state, a shutdown or the session's end forgets the launch, and a stream that outlives its holder reaches
 nobody. Each `app:log.launchId` is that launch's request id, which the viewer also uses to discard late chunks from
 an earlier launch. Above `APP_LOG_BACKPRESSURE_BYTES` buffered on the holder's socket a chunk is dropped, with a
@@ -316,7 +316,7 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
   dashboard — the person's own `flow run` or MCP client borrowing the device included, since the record would otherwise
   have a hole in it; a `device:shutdown` forwarded to the agent (the dashboard sends one on Back and on unmount, and
   `settleShutdown` then cancels the countdown, so hanging the seal on the countdown alone left it alive for days); a
-  cold `device:ready`; `idleShutdown`; a member removed under Settings → Team; `removeSession` — **not** `forgetSessionState`, which `session:leave` also runs, so
+  cold `device:ready`; `DeviceLifecycle.idleShutdown`; a member removed under Settings → Team; `removeSession` — **not** `forgetSessionState`, which `session:leave` also runs, so
   a borrowing MCP client leaving would take the person's record with it. A reload or a dropped socket keeps it.
 - **Read back with the browser cookie only** (`api/captures.ts`, `requireAuth`). `requireViewAuth` would take the
   person's own `view` PAT, which is what their MCP server and CI hold, and hand typed passwords to a model. Anyone but the
@@ -494,10 +494,10 @@ JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServ
 
 **When**: relaying WebSocket binary messages from the Agent to the Browser
 
-**How**: the binary branch of the `ws.on('message')` handler in `RelayServer.ts` — a per-session `createKeyframeAwareSender` (`@tapflowio/agent-core` `utils/stream.ts`) handles backpressure. Core call: `dropper.send(browserSocket, frame, threshold, isKeyframe, onDrop, requestIdr)`. `isKeyframe` comes from `readEnvelopeFlags(frame)` (JPEG, or H.264 IDR).
+**How**: `StreamRelay.forward`, which the binary branch of the `ws.on('message')` handler in `RelayServer.ts` calls — a per-session `createKeyframeAwareSender` (`@tapflowio/agent-core` `utils/stream.ts`) handles backpressure. Core call: `dropper.send(browserSocket, frame, threshold, isKeyframe, onDrop, requestIdr)`. `isKeyframe` comes from `readEnvelopeFlags(frame)` (JPEG, or H.264 IDR).
 
 **Why** (not obvious from the code):
 - Omitting `{ binary: true }` makes `ws` send the Buffer as UTF-8 text → `e.data` becomes a string in the browser. The relay must be content-agnostic, with zero parsing cost.
 - **drop-to-keyframe**: a dropped H.264 P-frame tears the stream until the next IDR, so once it drops under backpressure it keeps dropping until a keyframe can be sent — the decoder never receives a P referencing a dropped frame. JPEG / no-envelope frames pass `isKeyframe=true`, reproducing drop-to-latest exactly.
 - On a drop with no sendable keyframe, `requestIdr` sends a throttled `stream:request-idr` for an on-demand IDR (unsupported agents ignore it) → fast resync instead of waiting for the periodic IDR.
-- Threshold default 1 MB (`TAPFLOW_WS_BACKPRESSURE_BYTES`). Per-session dropper / drop-warn (one warn/sec) / IDR-requester must be cleared on `session:end`.
+- Threshold default 1 MB (`TAPFLOW_WS_BACKPRESSURE_BYTES`). Per-session dropper / drop-warn (one warn/sec) / IDR-requester must be cleared however the session ends (`StreamRelay.forget`).
