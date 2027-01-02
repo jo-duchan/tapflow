@@ -565,7 +565,7 @@ describe('SessionManager', () => {
     })
 
     it('does nothing for a session id that no longer exists', () => {
-      // `handleAgentRegister` reads the sessions before it rebinds them, so a removal in between
+      // `AgentSockets.register` reads the sessions before it rebinds them, so a removal in between
       // would otherwise index into undefined.
       const sm = new SessionManager()
       const ws = mockSocket()

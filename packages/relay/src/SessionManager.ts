@@ -89,7 +89,7 @@ export interface Session {
    * MCP Flow Capture (L6a): the MCP holder that armed record-time observation with `capture:observe`, keyed by its
    * owner key, and the touches it has sent since (`input:touch:end`/`input:pinch:end` requestIds, newest last), whose
    * observations go back to it and to nobody else. Kept by the relay, never stored elsewhere; cleared when that holder
-   * goes (`RelayServer.disarmObserve`).
+   * goes (`CaptureRelay.disarm`).
    */
   observe?: { owner: string; sent: string[] }
   /** The boot last sent to the agent: the `observed` it carried, and the last `capture:observe` an MCP holder's
@@ -301,7 +301,7 @@ export class SessionManager {
   /**
    * What a later list (`agent:devices`) may change about a device the relay already has a session for. Narrower than
    * a register on purpose: `deviceServiceTier` is tracked from `device:ready` and shutdowns, and `deviceStatus` is
-   * taken from the list only when the relay is not tracking the device itself (`RelayServer.applyListedStatus`, #1410). A version the list no longer carries is
+   * taken from the list only when the relay is not tracking the device itself (`AgentDeviceLists.applyListedStatus`, #1410). A version the list no longer carries is
    * kept — an Android emulator that was shut down outside tapflow reports none, and it has not changed.
    */
   refreshDevice(sessionId: string, device: DeviceReport): void {
@@ -650,7 +650,7 @@ export class SessionManager {
     // `clearStreamSocket` returns early when there is no stream socket, and a session that was
     // never streamed has none — so this cannot be left to it.
     session.readySent = false
-    // Same argument as `readySent`, two fields over: `handleSessionStart` replays both to a browser
+    // Same argument as `readySent`, two fields over: `SessionSeats.start` replays both to a browser
     // that joins now, and both were measured by the process that just died. A viewer's own
     // `device:boot` would clear them a moment later via `device:booting`, but an MCP-attached
     // session never boots on its own and would keep them for as long as it lives.
@@ -666,7 +666,7 @@ export class SessionManager {
 
     // Not a carry-over guard — resources are keyed by socket, so re-pointing the session at a new
     // one already leaves the old reading behind, and every reader goes through
-    // `session.agentSocket`. This is the leak: `evictAgentSocket` drops the entry, but it returns
+    // `session.agentSocket`. This is the leak: `AgentSockets.evict` drops the entry, but it returns
     // early when the socket has no sessions left, which is precisely the case where every one of
     // them was rebound. Without this line the map keeps a dead socket per restart, forever.
     this.agentResources.delete(old)

@@ -257,7 +257,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
 
   it('drops tracked boots when the session ends without an eviction', async () => {
     // Review finding: `session:end`, `session:leave` and the cross-identity removal bypass
-    // `evictAgentSocket`, so without a sweep here the entry outlives the session it names.
+    // `AgentSockets.evict`, so without a sweep here the entry outlives the session it names.
     // No misfire either way — a late correlated reply still clears via `settle`, and a
     // rebind can never address a removed session — but the map must stay bounded.
     const first = await register([DEV_A])
