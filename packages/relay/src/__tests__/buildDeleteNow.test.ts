@@ -6,6 +6,7 @@ import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
 import { RelayServer } from '../RelayServer'
+import type { Installs } from '../Installs'
 import { initDb, getDb, closeDb } from '../db'
 import { makePasswordHash } from '../api/auth'
 import { signJwt, hashPat } from '../middleware/auth'
@@ -814,8 +815,8 @@ describe('DELETE /api/v1/builds/:id', () => {
 
   it('answers 204 when the work after the delete throws, since the build is already gone', async () => {
     const { buildId } = insertBuildDirect(uploadsDir, 'throws.app.zip')
-    const internals = server as unknown as { cancelInstallsForDeletedBuild: (id: number) => void }
-    const spy = vi.spyOn(internals, 'cancelInstallsForDeletedBuild').mockImplementation(() => { throw new Error('boom') })
+    const { installs } = server as unknown as { installs: Installs }
+    const spy = vi.spyOn(installs, 'buildDeleted').mockImplementation(() => { throw new Error('boom') })
     try {
       expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })).status).toBe(204)
       expect(spy).toHaveBeenCalledWith(buildId)

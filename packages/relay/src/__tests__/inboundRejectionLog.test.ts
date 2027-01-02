@@ -21,7 +21,7 @@ afterAll(() => {
 
 describe('the rejection log is throttled per socket', () => {
   // **A first draft wrote one line per rejected frame.** That is the unbounded, attacker-driven log
-  // volume this relay already refuses at `forwardUnacked`, with the reason written beside it — a
+  // volume this relay already refuses at `InputRelay.pass`, with the reason written beside it — a
   // viewer with devtools open can send malformed frames at gesture rate.
   //
   // The obvious fix is a module-level timestamp, and it breaks the thing the log is for: one noisy

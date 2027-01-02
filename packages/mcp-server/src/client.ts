@@ -879,7 +879,7 @@ export class TapflowClient {
       }
     }
     // `input:done` only, and that is load-bearing: the **relay** originates `input:error` to this very
-    // socket for a terminal input it cannot dispatch (`RelayServer.ts`, `'agent offline'` /
+    // socket for a terminal input it cannot dispatch (`InputRelay.ts`, `'agent offline'` /
     // `'Session not found'`, both `channel-unavailable`). Counting those would let one agent-offline
     // blip — or an input for a session this client never joined — mark a session as acking when its
     // agent may never have answered anything, and every later input would then be reported as
