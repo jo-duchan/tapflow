@@ -72,7 +72,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
    *  This does NOT prove the relay has processed the close — that is a different event on a
    *  different socket object, and measuring it shows the hold is not armed yet when this resolves.
    *  Anything that depends on the relay having held the sessions must wait for `session:agent-away`
-   *  instead, which `holdAgentSocket` is the only sender of. Relying on this alone is what let the
+   *  instead, which `AgentSockets.disconnected` is the only sender of. Relying on this alone is what let the
    *  previous stage ship with a trigger that never fired. */
   async function closeAndSettle(ws: WebSocket) {
     const closed = new Promise<void>((r) => ws.on('close', () => r()))
@@ -93,7 +93,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   /** The hold map is private, and it is the only place the release is observable — the timers
    *  themselves are no-ops by the time they fire. Reaching in beats leaving the release untested. */
   const holdsOf = (s: RelayServer) =>
-    (s as unknown as { agentHolds: Map<unknown, unknown> }).agentHolds
+    (s as unknown as { agents: { holds: Map<unknown, unknown> } }).agents.holds
 
   async function devices(ws: WebSocket) {
     ws.send(JSON.stringify({ type: 'agents:list' }))
@@ -189,7 +189,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   })
 
   it('does not replay the gone agent\'s state to a viewer joining inside the window', async () => {
-    // `handleSessionStart` replays chrome, device info and `device:ready`. All three describe the
+    // `SessionSeats.start` replays chrome, device info and `device:ready`. All three describe the
     // process that just died, and nothing clears them during the hold.
     const first = await register()
     const sessionId = first.byDevice.get('devA')!
@@ -388,7 +388,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
       try {
         // The window is private and has no observable short of waiting one out, which is the whole
         // problem with these values — a broken one expires before anything can watch for it.
-        const ms = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { agentGraceMs: number }).agentGraceMs
+        const ms = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { agents: { graceMs: number } }).agents.graceMs
         const warned = warn.mock.calls.map((c) => c.join(' ')).join('\n')
         return { ms, warned }
       } finally {

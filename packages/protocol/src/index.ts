@@ -593,8 +593,8 @@ export interface NetworkRequestState {
   sessionId: string
 }
 
-// Optional, unlike every other correlated request, because **the relay originates this one** — the
-// idle timer at `RelayServer.ts` shuts a device down with no browser behind it. This is one interface
+// Optional, unlike every other correlated request, because **the relay originates this one** — its
+// idle timer shuts a device down with no browser behind it. This is one interface
 // serving both `BrowserToRelay` and `RelayToAgent`, so required here would be unsatisfiable there.
 // See 「Lifecycle correlation」 in AGENTS.md.
 export interface DeviceShutdown {
@@ -1231,7 +1231,7 @@ export interface AppClearStateError extends SessionScoped {
  *
  * **Measured before flipping it: all six in-repo producers already send a reason**, two of them with
  * `satisfies InputErrorReason` on the literal — ios-agent's `SessionInput.ts` (three sites), android-agent's (two) and
- * `RelayServer.refuseInput`. The prerequisite was the relay, which used to send prose alone (#492, closed).
+ * `InputRelay.refuse`. The prerequisite was the relay, which used to send prose alone (#492, closed).
  * So this costs no in-repo change; what it buys is that an agent outside this repo cannot omit it, and that
  * a consumer written tomorrow cannot be handed an unanswerable failure.
  *
@@ -1625,7 +1625,7 @@ export interface SessionRebound {
  *
  * **Required, unlike `InputErrorReason`.** That one is permanently optional because its producer set is
  * open by design — a third-party platform registers through `AgentRegistry.register()` and may predate
- * the field. This one has a single producer: the relay, at three sites in `handleSessionStart`. So the
+ * the field. This one has a single producer: the relay, in `SessionSeats.start`. So the
  * compiler can insist, and it does — `sendTo` takes `RelayOutbound`.
  */
 export type SessionStartFailure =
@@ -1639,7 +1639,7 @@ export type SessionStartFailure =
 /**
  * The answer to a `session:start` the relay refused. **Not a general escape hatch**, which is what this
  * comment used to claim — and the claim could not coexist with `SessionStartFailure`'s, one screen up, that
- * the reason has a single producer inside `handleSessionStart`. Both were in HEAD at once for two months.
+ * the reason has a single producer inside `SessionSeats.start`. Both were in HEAD at once for two months.
  *
  * L5c settled it by removing the general role rather than the specific one: a request that names no session
  * is now **dropped at the relay's door** — by the inbound schema since #444 — because answering it would ship a frame whose own
