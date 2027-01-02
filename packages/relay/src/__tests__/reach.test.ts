@@ -8,6 +8,7 @@ import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { signJwt } from '../middleware/auth'
 import { waitForOpen, waitForType } from '@tapflowio/test-utils'
+import { REACH_BODY_MAX_BYTES } from '../lib/reach'
 import type { AgentRegistered, ReachResult, ReachTarget, UiReachRequest } from '@tapflowio/protocol'
 
 // #1125: where a touch meant for an element lands, judged by the session's agent. The engine taps there instead of at
@@ -131,6 +132,13 @@ describe('POST /api/v1/sessions/:sessionId/reach', () => {
   it('needs view access', async () => {
     const { agent, sessionId } = await agentWith(['reach'])
     expect((await post(port, `/api/v1/sessions/${sessionId}/reach`, { targets: [ROW] }, false)).status).toBe(401)
+    agent.close()
+  })
+
+  it('refuses a body over the limit', async () => {
+    const { agent, sessionId } = await agentWith(['reach'])
+    const res = await post(port, `/api/v1/sessions/${sessionId}/reach`, 'x'.repeat(REACH_BODY_MAX_BYTES + 1))
+    expect(res).toEqual({ status: 413, body: { error: 'Body too large' } })
     agent.close()
   })
 
