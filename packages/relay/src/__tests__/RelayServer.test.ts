@@ -1630,18 +1630,15 @@ describe('RelayServer', () => {
       await stopServer.start()
     })
 
-    it('clears all interval timers', async () => {
+    // The timers of the modules it starts are theirs to clear: `resourceHistory.test.ts`.
+    it('clears its own interval timers', async () => {
       await stopServer.stop()
       const s = stopServer as unknown as {
         purgeRecordingsTimer: ReturnType<typeof setInterval> | null
-        purgeOldResourcesTimer: ReturnType<typeof setInterval> | null
         purgeBuildsTimer: ReturnType<typeof setInterval> | null
-        flushResourcesTimer: ReturnType<typeof setInterval> | null
       }
       expect(s.purgeRecordingsTimer).toBeNull()
-      expect(s.purgeOldResourcesTimer).toBeNull()
       expect(s.purgeBuildsTimer).toBeNull()
-      expect(s.flushResourcesTimer).toBeNull()
     })
   })
 })
