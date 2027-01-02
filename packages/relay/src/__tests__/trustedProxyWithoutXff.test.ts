@@ -20,12 +20,13 @@ function get(port: number, headers: Record<string, string>): Promise<void> {
 }
 
 function upgrade(port: number, headers: Record<string, string>): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers })
-    const done = () => resolve()
-    ws.on('close', done)
-    ws.on('error', done)
-    ws.on('open', () => ws.close())
+    // A refused upgrade fails the test: one that says "no warning" would pass on a door that was never reached.
+    let opened = false
+    ws.on('open', () => { opened = true; ws.close() })
+    ws.on('error', reject)
+    ws.on('close', () => { if (opened) resolve(); else reject(new Error('the upgrade was refused')) })
   })
 }
 

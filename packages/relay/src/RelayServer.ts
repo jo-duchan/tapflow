@@ -440,7 +440,6 @@ export class RelayServer {
   private readonly evictionGraceMs: number
   private bootGateTimer: ReturnType<typeof setTimeout> | null = null
   private readonly corsAllowed: Set<string>
-  // One-shot warning when XFF arrives on a loopback socket but TAPFLOW_TRUSTED_PROXIES is unset.
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
   private readonly warnedLegacyInstaller = new Set<string>()
   /** `<bundle id>:<what was left out>` already warned about. Bounded by the config's keys, two reasons each. */
