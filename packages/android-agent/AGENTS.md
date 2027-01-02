@@ -130,7 +130,7 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
   on a portrait-locked screen; that frame is the device *as held* (body a quarter clockwise: frame (0,0) is the
   screen's (0,1)); `SkinRotation` `REVERSE_LANDSCAPE` is that quarter, so `bodyRotation = 360 − SKIN_DEGREES`;
   folding does not move the body; the Fold AVD boots with its body already a quarter round.
-- **Read before every turn, confirm every step** (`turnBodyTo`): the console accelerometer
+- **Read before every turn, confirm every step** (`DeviceRotation.turnBodyTo`): the console accelerometer
   (`readBodyRotation`, no gRPC needed) says where the body is, `emu rotate` runs the needed number of times,
   and each step is read back. A remembered start is #910's shape; a lost step is put right by the next read.
   `SessionScreen.body` is whichever came last of that read and a frame's skin.
@@ -146,9 +146,9 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
   to the skin and the lag of `rotation` cancels on the channel path too.
 - **No `wm user-rotation lock` on this path** — not on Rotate, not on a foldable's boot, not carried across
   a fold (`finishPosture`). The lock is what kept apps from following the body. Earlier versions wrote one
-  and a lock tapflow wrote cannot be told from one a person chose, so `prepareBody` frees it **once per AVD**
+  and a lock tapflow wrote cannot be told from one a person chose, so `DeviceRotation` frees it **once per AVD**
   (`RotationLockMemory`, a marker beside the AVD; never the real AVD directories under vitest). The toggle on an
-  emulator streaming without gRPC still writes a lock, so writing one **forgets** the AVD (`lockWritten`) and the
+  emulator streaming without gRPC still writes a lock, so writing one **forgets** the AVD (`DeviceRotation.lockWritten`) and the
   next gRPC session frees it again: that lock is tapflow's, not a person's.
 - **A `direction` never takes the toggle.** Only a viewer drawing the body sends one, and it can arrive with no
   gRPC client — a stream restarting, a step queued behind a turn that outlived its session. The body is turned
@@ -156,7 +156,7 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
   wrote `wm user-rotation lock 3`.
 - **Who stands the body up**: a boot that started the emulator (`launched`) and a run (`runReset`), console
   only and ahead of the backend split, so an emulator that falls back to scrcpy starts upright for its
-  toggle too. Any other session joins the body where it is held. Real devices keep `uprightOnBoot`.
+  toggle too. Any other session joins the body where it is held. Real devices keep `DeviceRotation.uprightOnBoot`.
 
 ### An entry point with no session refuses rather than choosing
 

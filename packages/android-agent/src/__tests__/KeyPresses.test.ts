@@ -32,18 +32,25 @@ describe('KeyPresses', () => {
 
   it('types every character key as its character, with Shift and without', async () => {
     const k = setup()
-    const typed = async (modifiers: number) => {
-      let out = ''
-      for (const code of CHARACTERS) {
+    const each = (codes: string[], plain: string, shifted = plain) => codes.map((code, i) => [code, [plain[i], shifted[i]]] as const)
+    const digits = [...'0123456789'], letters = 'abcdefghijklmnopqrstuvwxyz'
+    const expected = Object.fromEntries([
+      ...each([...letters.toUpperCase()].map((c) => `Key${c}`), letters, letters.toUpperCase()),
+      ...each(digits.map((d) => `Digit${d}`), '0123456789', ')!@#$%^&*('),
+      ...each([...digits.map((d) => `Numpad${d}`), 'NumpadDecimal'], '0123456789.'),
+      ...each(['Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash', 'Backquote'],
+        "-=[]\\;',./`", '_+{}|:"<>?~'),
+    ])
+    const typed: Record<string, string[]> = {}
+    for (const code of CHARACTERS) {
+      typed[code] = []
+      for (const modifiers of [0, SHIFT]) {
         const [outcome, command, ...more] = await k.press(code, modifiers)
         expect([outcome, more]).toEqual(['delivered', []])
-        out += command!.replace(/^text /, '')
+        typed[code].push(command!.replace(/^text /, ''))
       }
-      return [...out].sort().join('')
     }
-    const sorted = (s: string) => [...s].sort().join('')
-    expect(await typed(0)).toBe(sorted("abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;'`,./0123456789."))
-    expect(await typed(SHIFT)).toBe(sorted('ABCDEFGHIJKLMNOPQRSTUVWXYZ)!@#$%^&*(_+{}|:"~<>?0123456789.'))
+    expect(typed).toEqual(expected)
   })
 
   it.each([
