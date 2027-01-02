@@ -121,6 +121,7 @@ import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
+import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
@@ -210,17 +211,6 @@ const CONNECTION_REJECT_LOG_INTERVAL_MS = 60_000
 
 /** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
 type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
-
-/**
- * How long a tracked boot lives without an answer. The same horizon as both clients'
- * `BOOT_DEADLINE_MS`: past it the caller has already timed out, so the entry is pure
- * bookkeeping. Expiry forgets silently — it sends no failure, because the client timeout
- * owns that case. This bounds the map, not the boot: it changes nothing about how long a
- * boot may take, which is #588's question, not this one's.
- */
-const PENDING_BOOT_TTL_MS = 180_000
-/** The requests a rebind strands and the relay answers (#885, #1139): each with the reply its waiter reads. */
-type PendingErrorType = 'device:boot-error' | 'device:keyboard-set-error' | 'device:run-reset-error'
 
 export class RelayServer {
   private httpServer: http.Server | https.Server
@@ -362,6 +352,7 @@ export class RelayServer {
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
+  private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
   private readonly flowCapturePref = new FlowCapturePreference()
@@ -372,34 +363,6 @@ export class RelayServer {
     readField: (sessionId) => this.fieldReads.readField(sessionId),
     readKeyboard: (sessionId) => this.fieldReads.readKeyboard(sessionId),
   })
-
-  /**
-   * In-flight `device:boot` requests, keyed by session and correlator (#885).
-   *
-   * The relay is the only layer that knows which agent socket each boot was actually dispatched
-   * to, so it owns settling the ones a rebind strands. The client cannot tell "issued before the
-   * rebound" from "delivered to the old agent", which is why the previous client-side settle on
-   * `session:rebound` answered boots the new agent was already handling. Entries record the
-   * concrete agent socket from the `device:boot` dispatch, so a rebind invalidates only the boots
-   * tied to the replaced socket and leaves a boot dispatched to the new socket alone.
-   *
-   * Cleared when a correlated `device:ready` or `device:boot-error` arrives, when the boot is
-   * invalidated at rebind, when its session is forgotten or evicted — and by its own expiry
-   * (`PENDING_BOOT_TTL_MS`) when none of those happen first, so a live agent that never answers
-   * cannot pin the entry past every caller that could have waited on it. An absent `requestId`
-   * answers no request (protocol/AGENTS.md 「Lifecycle correlation」), so id-less replies clear
-   * nothing. A leftover entry is harmless: its id names no waiter, so both clients and the
-   * dashboard drop the synthetic error it would produce.
-   */
-  private readonly pendingBoots = new Map<string, {
-    sessionId: string
-    requestId: string
-    agentSocket: WebSocket
-    timer: ReturnType<typeof setTimeout>
-    /** What answers it at a rebind. Not only boots (#1139): a replay's `device:keyboard-set` and `device:run-reset`
-     *  are stranded the same way, and the run reset's waiter is minutes long. */
-    errorType: PendingErrorType
-  }>()
 
   /**
    * Every `app:install` dispatched to an agent that has not yet reached a terminal reply, keyed by
@@ -469,6 +432,7 @@ export class RelayServer {
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])
+    this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
     this.uploadedFiles = new UploadedFiles(this.uploadsDir)
@@ -773,7 +737,7 @@ export class RelayServer {
     this.shutdownRequesters.clear()
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
-    for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
+    this.pendingBoots.clear()
     this.installsInFlight.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
@@ -1012,10 +976,10 @@ export class RelayServer {
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
     // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
     // the entry outlives the session it names. Harmless but unbounded: a late correlated reply
-    // still clears via `settleBoot`, and `invalidateBootsFor` sends nothing for a gone session,
+    // still clears via `settle`, and `answerStranded` sends nothing for a gone session,
     // so this only bounds the map. Scoped by session, never by socket, so a rebound session's
     // entry — which lives on under the same id — is untouched.
-    this.forgetEvictedBoots(new Set([sessionId]))
+    this.pendingBoots.forgetSessions(new Set([sessionId]))
   }
 
   /**
@@ -1631,7 +1595,7 @@ export class RelayServer {
         // A correlated reply answers a tracked boot, whatever else it does — so the entry goes
         // even when nobody is left to forward to. An id-less frame answers no request, so it
         // clears nothing.
-        this.settleBoot(msg.sessionId, msg.requestId)
+        this.pendingBoots.settle(msg.sessionId, msg.requestId)
         this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
         if (session) undoLastBoot(session, msg.requestId)
@@ -1688,7 +1652,7 @@ export class RelayServer {
         // an agent that omits it resolves no session here, exactly as before.
         if (msg.sessionId === undefined) break
         // Correlated only: a replay or an old agent's id-less ready answers no tracked boot.
-        this.settleBoot(msg.sessionId, msg.requestId)
+        this.pendingBoots.settle(msg.sessionId, msg.requestId)
         const session = this.sessions.get(msg.sessionId)
         if (!session) break
         const facts = readyFacts(raw)
@@ -1807,7 +1771,7 @@ export class RelayServer {
         }
         // Answered, so a rebind has nothing left to answer for it.
         if (msg.type === 'device:keyboard-set-done' || msg.type === 'device:keyboard-set-error' || msg.type === 'device:run-reset-done' || msg.type === 'device:run-reset-error') {
-          this.settleBoot(msg.sessionId, msg.requestId)
+          this.pendingBoots.settle(msg.sessionId, msg.requestId)
         }
         if (session?.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
@@ -2011,7 +1975,7 @@ export class RelayServer {
         // replay sets it before it starts, and a watcher sees the app launch that follows.
         const target = this.dispatchTarget(ws, msg.sessionId)
         if (target.ok && hasCapability(target.session.agentCapabilities, 'keyboard-set')) {
-          this.rememberBoot(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:keyboard-set-error')
+          this.pendingBoots.remember(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:keyboard-set-error')
           target.session.agentSocket.send(JSON.stringify(msg))
         } else {
           sendTo(ws, {
@@ -2030,7 +1994,7 @@ export class RelayServer {
         // the capture (a replay holds it paused), and shown to watchers as the app being cleared when it names one.
         const target = this.dispatchTarget(ws, msg.sessionId)
         if (target.ok && hasCapability(target.session.agentCapabilities, 'run-reset')) {
-          this.rememberBoot(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:run-reset-error')
+          this.pendingBoots.remember(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:run-reset-error')
           // iOS uninstalls the apps and installs them again, and an install that fails leaves none: the record must
           // not answer the next install as already done, as a run reset's boot does not (pre-PR review of #1139).
           if (msg.payload.apps.length > 0) this.forgetInstall(target.session, 'The device is being reset')
@@ -2307,7 +2271,7 @@ export class RelayServer {
     }
     // Tracked by the socket it actually goes to (#885): a rebind invalidates only the boots
     // tied to the replaced socket, so a boot dispatched after the rebind stays answerable.
-    this.rememberBoot(msg.sessionId, msg.requestId, boot.session.agentSocket)
+    this.pendingBoots.remember(msg.sessionId, msg.requestId, boot.session.agentSocket)
     this.sessions.noteBootSent(msg.sessionId)
     // `=== 'full-erase'`, never truthy: the dashboard sends `app-only` on every boot, which erases nothing.
     if (msg.payload.resetMode === 'full-erase' || msg.payload.runReset) this.forgetInstall(boot.session, 'The device is being reset')
@@ -2321,81 +2285,6 @@ export class RelayServer {
     boot.session.bootArmed = { requestId: msg.requestId, sent: (msg.payload as Record<string, unknown>)['observed'] === true }
     // The parse product, so a key a viewer appended from devtools is gone before the agent sees it.
     boot.session.agentSocket.send(JSON.stringify(msg))
-  }
-
-  private bootKey(sessionId: string, requestId: string): string {
-    return `${sessionId} ${requestId}`
-  }
-
-  /** Record a boot, or another request a rebind strands, against the agent socket it was dispatched to. The door
-   *  guarantees both ids. */
-  private rememberBoot(sessionId: string, requestId: string, agentSocket: WebSocket, errorType: PendingErrorType = 'device:boot-error'): void {
-    const key = this.bootKey(sessionId, requestId)
-    // Replacing, not doubling: a client never reuses a correlator, but forgetting the old timer
-    // here is what keeps a replaced entry from firing after its successor was settled.
-    this.forgetBoot(key)
-    const timer = setTimeout(() => this.forgetBoot(key), this.pendingBootTtlMs)
-    this.pendingBoots.set(key, { sessionId, requestId, agentSocket, timer, errorType })
-  }
-
-  /** The one way an entry leaves: every removal path funnels through here so no timer survives it. */
-  private forgetBoot(key: string): void {
-    const pending = this.pendingBoots.get(key)
-    if (!pending) return
-    clearTimeout(pending.timer)
-    this.pendingBoots.delete(key)
-  }
-
-  /**
-   * Drop the tracked boot a correlated reply answers. The key needs no live session: an agent
-   * answering after its session was removed still answers that request. An absent `requestId`
-   * is not the answer to anything, so it drops nothing.
-   */
-  private settleBoot(sessionId: string | undefined, requestId: string | undefined): void {
-    if (typeof sessionId !== 'string' || typeof requestId !== 'string') return
-    this.forgetBoot(this.bootKey(sessionId, requestId))
-  }
-
-  /**
-   * Answer the tracked boots tied to a replaced agent socket (#885). Called after the
-   * `session:rebound` frames are sent, so the client records `needsReboot` first and the error
-   * below is classified with the cause attached. Boots dispatched to any other socket — in
-   * particular to the new agent after the rebind — are left pending.
-   */
-  private invalidateBootsFor(oldSockets: Set<WebSocket>): void {
-    if (oldSockets.size === 0) return
-    for (const [key, pending] of this.pendingBoots.entries()) {
-      if (!oldSockets.has(pending.agentSocket)) continue
-      this.forgetBoot(key)
-      const session = this.sessions.get(pending.sessionId)
-      const boot = pending.errorType === 'device:boot-error'
-      // The agent that would have answered is gone, so nothing else will settle the record this boot made.
-      if (session && boot) undoLastBoot(session, pending.requestId)
-      // `sendTo` skips a socket that is not OPEN, and a session nobody has joined has no
-      // `browserSocket` at all — either way the entry is still gone, so nothing later answers
-      // a request nobody holds.
-      if (!session?.browserSocket) continue
-      sendTo(session.browserSocket, {
-        type: pending.errorType,
-        sessionId: pending.sessionId,
-        requestId: pending.requestId,
-        message: `session ${pending.sessionId} rebounded to a new agent while this ${boot ? 'boot' : 'request'} was in flight, ` +
-          'and that agent never saw this request',
-      })
-    }
-  }
-
-  /**
-   * Silently drop the tracked boots of sessions that no longer exist. Their callers were already
-   * settled with the better diagnosis (`session:terminated`), so answering as well would send a
-   * second failure for the same request. Scoped to the evicted sessions rather than the socket:
-   * rebound sessions have already moved off it, and their entries are `invalidateBootsFor`'s to
-   * answer, not this one's to drop.
-   */
-  private forgetEvictedBoots(sessionIds: Set<string>): void {
-    for (const [key, pending] of this.pendingBoots.entries()) {
-      if (sessionIds.has(pending.sessionId)) this.forgetBoot(key)
-    }
   }
 
   /**
@@ -2480,8 +2369,8 @@ export class RelayServer {
     this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
     // Their tracked boots go with them, silently: the `session:terminated` below settles those
     // callers with the better diagnosis. Rebound sessions are not in this set — they moved off
-    // this socket — so their boots survive for `invalidateBootsFor` to answer.
-    this.forgetEvictedBoots(new Set(agentSessions.map((s) => s.id)))
+    // this socket — so their boots survive for `answerStranded` to answer.
+    this.pendingBoots.forgetSessions(new Set(agentSessions.map((s) => s.id)))
     // Tell whoever is attached before the session stops existing — after `remove()` the socket
     // reference is gone. Without this the browser keeps a live socket addressed to a sessionId the
     // relay no longer knows, so everything it sends is dropped as unknown and nothing streams back:
@@ -2538,7 +2427,7 @@ export class RelayServer {
     const rebound = new Map<string, string>()
     // Sockets a rebind actually moved a session off of. Only boots tied to one of these are
     // stranded: a boot dispatched after the rebind below rides the new socket, and the eviction
-    // further down must not sweep the entries this set protects (see `forgetEvictedBoots`).
+    // further down must not sweep the entries this set protects (see `PendingBoots.forgetSessions`).
     const reboundOldSockets = new Set<WebSocket>()
     if (identity) {
       for (const old of this.sessions.getAgentSocketsByIdentity(identity, msg.platform)) {
@@ -2618,7 +2507,7 @@ export class RelayServer {
     // arrives and classifies it with the cause attached. Only boots tied to the replaced
     // sockets: a boot sent after the rebind above was dispatched to the new agent, which boots
     // the device and answers — settling it here would fail a boot that succeeds (#885).
-    this.invalidateBootsFor(reboundOldSockets)
+    this.pendingBoots.answerStranded(reboundOldSockets)
     if (rebound.size > 0) logger.info(`agent restarted — ${rebound.size} session(s) kept across the restart`)
     // The startup banner prints "Waiting for agents..." once and then the relay says nothing either
     // way, so a terminal gives no signal about whether an agent is attached. One line per

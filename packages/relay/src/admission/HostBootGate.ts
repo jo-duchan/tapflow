@@ -23,7 +23,7 @@ import { isSettled, SETTLE } from './settle.js'
  *
  * **What releases a slot is a closed list** (`GateEvent`), not a general release call. A rebind, a correlator's
  * TTL or an evicted boot record does not appear in it, because the device is still booting on that Mac through
- * all three — the slot is about the Mac, `pendingBoots` is about who is waiting for an answer.
+ * all three — the slot is about the Mac, `PendingBoots` is about who is waiting for an answer.
  */
 
 export type BooterClass = 'interactive' | 'automated'
