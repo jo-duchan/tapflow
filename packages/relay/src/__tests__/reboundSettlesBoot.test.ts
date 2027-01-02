@@ -75,7 +75,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   }
 
   function pendingBootCount() {
-    return (server as unknown as { pendingBoots: Map<string, unknown> }).pendingBoots.size
+    return (server as unknown as { pendingBoots: { waiting: Map<string, unknown> } }).pendingBoots.waiting.size
   }
 
   /** A server whose boot horizon is milliseconds, so expiry is observable without waiting out 180s. */
@@ -180,7 +180,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   })
 
   it("leaves another agent's pending boot alone when this agent rebinds", async () => {
-    // The `oldSockets` filter in `invalidateBootsFor` is the only thing protecting this:
+    // The `oldSockets` filter in `answerStranded` is the only thing protecting this:
     // without it, A's rebind fails every tracked boot, including B's.
     const agentA = await register([DEV_A], 'mac-a')
     const agentB = await register([DEV_B], 'mac-b')
@@ -258,7 +258,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   it('drops tracked boots when the session ends without an eviction', async () => {
     // Review finding: `session:end`, `session:leave` and the cross-identity removal bypass
     // `evictAgentSocket`, so without a sweep here the entry outlives the session it names.
-    // No misfire either way — a late correlated reply still clears via `settleBoot`, and a
+    // No misfire either way — a late correlated reply still clears via `settle`, and a
     // rebind can never address a removed session — but the map must stay bounded.
     const first = await register([DEV_A])
     const sessionId = first.byDevice.get('devA')!
@@ -308,8 +308,8 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
 
     boot(browser, sessionId, 'rq-c')
     await waitForType<DeviceBoot>(first.agent, 'device:boot')
-    const timer = (server as unknown as { pendingBoots: Map<string, { timer: unknown }> })
-      .pendingBoots.values().next().value!.timer
+    const timer = (server as unknown as { pendingBoots: { waiting: Map<string, { timer: unknown }> } })
+      .pendingBoots.waiting.values().next().value!.timer
 
     const cleared: unknown[] = []
     const realClearTimeout = globalThis.clearTimeout
