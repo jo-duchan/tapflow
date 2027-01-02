@@ -92,6 +92,7 @@ describe('the client id in the upgrade URL', () => {
     expect(clientClaimOf(undefined)).toBeNull()
     expect(clientClaimOf('//')).toBeNull()
     expect(clientClaimOf('//?client=x')).toBe('x')
+    expect(clientClaimOf('/??client=x')).toBe('x')
   })
 
   it('keeps the relay up when a connection upgrades on `//`', async () => {

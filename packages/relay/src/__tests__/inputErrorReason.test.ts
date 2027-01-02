@@ -364,6 +364,8 @@ describe('input:error from the relay carries a reason (#492)', () => {
     ['device:boot', { payload: { deviceId: 'dev-1' } }, 'device:boot-error'],
     ['open-url', { payload: { url: 'x://y' } }, 'open-url:error'],
     ['app:clear-state', { payload: { bundleId: 'com.example' } }, 'app:clear-state-error'],
+    // No such build: the refusal is about who asks, and comes before the build is read.
+    ['app:launch', { buildId: 999999 }, 'app:launch-error'],
     ['clipboard:read', { payload: { press: 'copy' } }, 'clipboard:error'],
     ['clipboard:write', { payload: { text: 'stolen', pasteAfter: true } }, 'clipboard:error'],
   ]

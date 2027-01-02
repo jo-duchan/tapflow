@@ -157,7 +157,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
   to power off a colleague's device. Whether an identity was *claimed* or *granted* is a field on the
   session: a first version recovered it from the identifier, which the caller supplies, so claiming one
   that looked granted handed the caller its own exemption.
-  It is **not** an exception to being answered, and used to be both. `reachableTarget` is `dispatchTarget`
+  It is **not** an exception to being answered, and used to be both. `reachableTargetWithoutOwnership` is `dispatchTarget`
   minus the ownership clause, so the other two refusals — no such session, agent gone — come back as
   `device:shutdown-error` instead of the silence that burned `shutdownDevice`'s 30s deadline with no cause
   (#542). Splitting the resolver rather than inlining two checks is what makes closing #527 a one-line

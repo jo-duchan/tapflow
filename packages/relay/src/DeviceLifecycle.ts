@@ -26,7 +26,7 @@ interface DeviceLifecycleDeps {
   appLogs: Pick<AppLogRelay, 'sync' | 'forgetLaunch'>
   watchers: Pick<Watchers, 'forward'>
   shutdownRequesters: Pick<ShutdownRequesters, 'remember' | 'answer'>
-  /** What `Ownership` decides about who may shut a device down, and who is asking. */
+  /** What `Ownership` decides about who may shut a device down, and who is asking, with the names `PeopleNames` gives them. */
   mayShutDown: (ws: WebSocket, session: Session) => boolean
   reachableTargetWithoutOwnership: (sessionId: string) => { ok: true; session: Session } | { ok: false; message: string }
   whoIs: (ws: WebSocket) => { user: string; label: string; name: string }
