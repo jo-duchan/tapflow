@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import http from 'http'
 import net from 'net'
 import os from 'os'
 import path from 'path'
-import { RelayServer, parseLogLines, LOGS_FORBIDDEN_MESSAGE } from '../RelayServer'
+import { LOGS_FORBIDDEN_MESSAGE, parseLogLines, RelayLog } from '../RelayLog'
+import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { signJwt } from '../middleware/auth'
 
@@ -76,6 +77,28 @@ describe('GET /api/v1/logs', () => {
     expect(r.status).toBe(403)
   })
 
+  // A page on any site can point its own name at 127.0.0.1, and the browser then connects from this host. Its name is
+  // what tells it apart (DNS rebinding).
+  it.each([
+    ['another name in Host', { Host: 'evil.example' }],
+    ['a page of another site', { Origin: 'https://evil.example' }],
+  ])('refuses a request from this host that carries %s', async (_what, headers) => {
+    await start()
+    const r = await get(port, '/api/v1/logs', headers)
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual({ error: LOGS_FORBIDDEN_MESSAGE })
+  })
+
+  it('writes each line to the relay\'s own output too', async () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await start()
+      expect(out.mock.calls.filter((c) => String(c[0]).endsWith('line 599'))).toHaveLength(1)
+    } finally {
+      out.mockRestore()
+    }
+  })
+
   it('still answers the host itself when a proxy is trusted and no header is forwarded', async () => {
     await start({ trustedProxies: ['127.0.0.1', '::1'] })
     expect((await get(port, '/api/v1/logs')).status).toBe(200)
@@ -100,5 +123,17 @@ describe('parseLogLines', () => {
     ['-5', 1], ['0', 1], ['1', 1], ['2.9', 2], ['500', 500], ['501', 500], ['9999', 500],
   ] as const)('%s → %i', (raw, expected) => {
     expect(parseLogLines(raw)).toBe(expected)
+  })
+})
+
+describe('RelayLog', () => {
+  it('stamps each line, and keeps the last 500 in order', () => {
+    let at = Date.parse('2027-01-02T03:04:05.000Z')
+    const log = new RelayLog([], () => at++)
+    for (let i = 0; i < 501; i++) log.add(`line ${i}`)
+    const { lines } = log as unknown as { lines: string[] }
+    expect(lines).toHaveLength(500)
+    expect(lines[0]).toBe('[2027-01-02T03:04:05.001Z] line 1')
+    expect(lines.at(-1)).toBe('[2027-01-02T03:04:05.500Z] line 500')
   })
 })

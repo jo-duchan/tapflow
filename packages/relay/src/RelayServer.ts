@@ -28,7 +28,7 @@ import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASO
 import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/csrf.js'
+import { isCsrfBlocked, isCrossSiteWebSocket } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
@@ -138,6 +138,7 @@ import { FlowCapturePreference } from './capture/preference.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
+import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
 import { runStartupChecks } from './startupChecks.js'
@@ -222,20 +223,6 @@ export function ownerKeyFor(
 /** One line per refused credential per minute. See `RelayServer.logConnectionRejection`. */
 const CONNECTION_REJECT_LOG_INTERVAL_MS = 60_000
 
-export const LOGS_FORBIDDEN_MESSAGE = 'Logs are only available on the relay host. Run `tapflow logs` there.'
-
-/**
- * `?lines=` for `/api/v1/logs`: an integer in [1, 500], 100 when absent or not a number. A bare
- * `Number()` let `abc` through as NaN, and `slice(-NaN)` returns the whole buffer; `-5` became
- * `slice(5)`, everything but the oldest five.
- */
-export function parseLogLines(raw: string | null): number {
-  if (raw === null || raw.trim() === '') return 100
-  const n = Number(raw)
-  if (!Number.isFinite(n)) return 100
-  return Math.min(500, Math.max(1, Math.trunc(n)))
-}
-
 /** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
 type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
 
@@ -278,7 +265,7 @@ export class RelayServer {
   private uploadsDir: string
   private router: Router
   private readonly resourceHistory = new ResourceHistory()
-  private logBuffer: string[] = []
+  private readonly log: RelayLog
   private recordingsDir: string = ''
   private runScreenshotsDir: string = ''
   private runVideosDir: string = ''
@@ -518,6 +505,7 @@ export class RelayServer {
       throw new Error(`The tunnel port (${options.tunnelPort}) must differ from the relay port. Set TAPFLOW_TUNNEL_PORT to another port.`)
     }
     this.proxyWarnings = new ProxyWarnings(options.trustedProxies ?? [])
+    this.log = new RelayLog(options.trustedProxies ?? [])
     this.backpressureBytes = options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES
     this.screenshotTimeoutMs = options.screenshotTimeoutMs ?? 10_000
     // Longer than the screenshot default: the Android agent's device-side dump
@@ -720,19 +708,7 @@ export class RelayServer {
     this.router.get('/api/v1/runs/:id/flows/:idx/video/index', (req, res, params) => handleVideoIndex(req, res, params, this.runHolders))
     this.router.get('/api/v1/runs/:id/flows/:idx/video', (req, res, params) => handleVideoData(req, res, params, this.runHolders, this.runVideosDir))
 
-    // logs — the relay host only. The buffer holds the addresses of refused connections, nothing
-    // remote reads it (`tapflow logs` is its only consumer), and every line is also in the relay's own
-    // output. Same locality rule and proxy list as `auth/init` and the WebSocket handshake, so the tunnel
-    // listener is remote here too.
-    this.router.get('/api/v1/logs', (req, res) => {
-      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal || !isLoopbackAddressed(req.headers)) {
-        return json(res, 403, { error: LOGS_FORBIDDEN_MESSAGE })
-      }
-      const url = new URL(req.url ?? '/', `http://localhost`)
-      const lines = parseLogLines(url.searchParams.get('lines'))
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify(this.logBuffer.slice(-lines)))
-    })
+    this.router.get('/api/v1/logs', (req, res) => this.log.serve(req, res))
 
     // What the dashboard needs to build an address for someone else (#271, #788): a link base for a
     // teammate's browser and an agent address, reported separately because they come from different
@@ -772,10 +748,7 @@ export class RelayServer {
   }
 
   pushLog(msg: string): void {
-    const line = `[${new Date().toISOString()}] ${msg}`
-    this.logBuffer.push(line)
-    if (this.logBuffer.length > 500) this.logBuffer.shift()
-    logger.info(msg)
+    this.log.add(msg)
   }
 
   start(): Promise<void> {
@@ -931,7 +904,7 @@ export class RelayServer {
       if (!this.isAlive(ws)) {
         const role = this.wsRoles.get(ws)
         if (role === 'agent') {
-          this.pushLog(`heartbeat terminated agent ${this.agentNames.get(ws) ?? 'unknown'} — last pong ${this.pongAgeSeconds(ws)}s ago`)
+          this.log.add(`heartbeat terminated agent ${this.agentNames.get(ws) ?? 'unknown'} — last pong ${this.pongAgeSeconds(ws)}s ago`)
           this.explainedCloses.set(ws, 'terminated')
         } else {
           const key = role ?? 'unregistered'
@@ -943,7 +916,7 @@ export class RelayServer {
       if (ws.readyState === WebSocket.OPEN) ws.ping()
     }
     if (others.size > 0) {
-      this.pushLog(`heartbeat terminated ${[...others].map(([role, n]) => `${n} ${role}`).join(', ')} socket(s)`)
+      this.log.add(`heartbeat terminated ${[...others].map(([role, n]) => `${n} ${role}`).join(', ')} socket(s)`)
     }
     this.sweepGoneDevices()
   }
@@ -953,7 +926,7 @@ export class RelayServer {
   private noteLateSweep(now: number = Date.now()): void {
     const late = now - this.lastSweepAt - HEARTBEAT_MS
     if (late > HEARTBEAT_MS / 2) {
-      this.pushLog(`heartbeat sweep ran ${Math.round(late / 1000)}s late — the relay was stalled or the system slept; this sweep may end sockets that were alive`)
+      this.log.add(`heartbeat sweep ran ${Math.round(late / 1000)}s late — the relay was stalled or the system slept; this sweep may end sockets that were alive`)
     }
     this.lastSweepAt = now
   }
@@ -1019,7 +992,7 @@ export class RelayServer {
 
   private closeForAuth(ws: WebSocket, reason: string): void {
     this.revokedSockets.add(ws)
-    this.pushLog(`WS connection closed — ${reason}`)
+    this.log.add(`WS connection closed — ${reason}`)
     ws.close(1008, reason)
   }
 
@@ -1043,7 +1016,7 @@ export class RelayServer {
     }
     const also = state && state.suppressed > 0 ? ` (+${state.suppressed} more in the last minute)` : ''
     this.connectionRejectLog.set(key, { at: now, suppressed: 0 })
-    this.pushLog(`WS connection rejected from ${addr} — ${reason}${also}`)
+    this.log.add(`WS connection rejected from ${addr} — ${reason}${also}`)
   }
 
   /**
@@ -1439,10 +1412,10 @@ export class RelayServer {
         const name = this.agentNames.get(ws) ?? 'unknown'
         const explained = this.explainedCloses.get(ws)
         if (explained === 'replaced') {
-          this.pushLog(`agent socket replaced: ${name} registered again on a new connection`)
+          this.log.add(`agent socket replaced: ${name} registered again on a new connection`)
         } else if (!explained) {
           const why = reason.length > 0 ? ` ${reason.toString()}` : ''
-          this.pushLog(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.pongAgeSeconds(ws)}s ago)`)
+          this.log.add(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.pongAgeSeconds(ws)}s ago)`)
         }
       }
       this.wsRoles.delete(ws)
@@ -2829,8 +2802,8 @@ export class RelayServer {
     // `||`, not `??`: the schema defaults both of these to `''` for an agent that omits them, so `??`
     // would print an empty name and an empty platform where this used to print `unknown`.
     this.agentNames.set(ws, msg.agentName || msg.agentId || 'unknown')
-    // Through `pushLog` too, so `tapflow logs` shows an agent coming back after the line about it leaving.
-    this.pushLog(`agent connected: ${msg.agentName || msg.agentId || 'unknown'} (${msg.platform || 'unknown'}) — ${registeredSessions.length} device(s)`)
+    // Through `RelayLog` too, so `tapflow logs` shows an agent coming back after the line about it leaving.
+    this.log.add(`agent connected: ${msg.agentName || msg.agentId || 'unknown'} (${msg.platform || 'unknown'}) — ${registeredSessions.length} device(s)`)
   }
 
   /**
@@ -2911,7 +2884,7 @@ export class RelayServer {
     const added = fresh.map((d, i) => ({ deviceId: d.id, sessionId: ids[i]! }))
     sendTo(ws, { type: 'agent:devices-applied', added, removed })
     if (added.length > 0 || removed.length > 0 || kept > 0) {
-      this.pushLog(`devices updated: ${agent.agentName || agent.agentId || 'unknown'} — +${added.length} −${removed.length}` +
+      this.log.add(`devices updated: ${agent.agentName || agent.agentId || 'unknown'} — +${added.length} −${removed.length}` +
         (kept > 0 ? `, ${kept} gone but still in use` : ''))
     }
   }

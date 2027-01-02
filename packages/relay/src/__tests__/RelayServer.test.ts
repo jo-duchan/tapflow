@@ -1569,8 +1569,8 @@ describe('RelayServer', () => {
       expect(code).toBe(1008)
       expect(reason).toContain('agent')
       expect(reason).toContain('--token')
-      const logBuffer = (server as unknown as { logBuffer: string[] }).logBuffer
-      expect(logBuffer.some((l) => l.includes('192.168.0.99'))).toBe(true)
+      const { lines } = (server as unknown as { log: { lines: string[] } }).log
+      expect(lines.some((l) => l.includes('192.168.0.99'))).toBe(true)
     })
 
     it('agent 스코프 PAT를 가진 원격 에이전트는 등록에 성공한다', async () => {
