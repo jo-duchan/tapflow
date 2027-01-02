@@ -22,7 +22,7 @@ const INTERNAL_ONLY = new Set(['channel-down', 'no-session'])
 const PROTOCOL = 'packages/protocol/src/index.ts'
 const IOS = 'packages/ios-agent/src/SessionInput.ts'
 const ANDROID_MAP = 'packages/android-agent/src/inputOutcome.ts'
-const RELAY = 'packages/relay/src/RelayServer.ts'
+const RELAY = 'packages/relay/src/inputErrors.ts'
 
 function declaredReasons() {
   const src = read(PROTOCOL)

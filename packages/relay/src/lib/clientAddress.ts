@@ -2,6 +2,7 @@ import type http from 'http'
 
 // ⑤ trusted-proxy — same-host 리버스 프록시 뒤에서 loopback 무인증 우회를 막는 IP 해석.
 // classifyConnection 앞단에서 "이 연결의 실제 클라이언트 IP가 무엇이고 loopback인가"만 판정한다.
+// `isExternalAddress` at the end is not part of that: it picks a stream's size, and no access decision may rest on it.
 
 // IPv4-mapped IPv6(`::ffff:127.0.0.1`)를 IPv4로 풀고, IPv6 zone id(`%en0`)를 떼낸다.
 function normalize(addr: string): string {
@@ -128,4 +129,17 @@ export function resolveRequestClient(req: http.IncomingMessage, trustedProxies: 
     trustedProxies,
     viaTunnel: isTunnelIngress(req),
   })
+}
+
+// True when a remote IP is public — i.e. not loopback, private LAN, or link-local. Used to pick the
+// downscale tier (external viewers are bandwidth-constrained). Behind a reverse proxy the relay sees
+// the proxy's address, so set TAPFLOW_MAX_SIZE_EXTERNAL=0 / a global override for those deployments.
+export function isExternalAddress(addr: string): boolean {
+  if (!addr) return false
+  const a = addr.replace(/^::ffff:/, '') // unwrap IPv4-mapped IPv6
+  if (a === '127.0.0.1' || a === '::1' || a === 'localhost') return false
+  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^169\.254\./.test(a)) return false
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(a)) return false
+  if (/^(f[cd]|fe80)/i.test(a)) return false // IPv6 ULA / link-local
+  return true
 }
