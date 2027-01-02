@@ -14,7 +14,7 @@ import type { AgentRegistered } from '@tapflowio/protocol'
 // itself goes away first. The rules differ from one kind of request to the next, and on purpose: a boot is lost with its
 // agent and a shutdown is not, a screenshot fails at once and a focused field waits out its own time. They are pinned
 // here side by side so that moving one cannot quietly give it another's rule. What a neighbouring suite already holds
-// (each route's timeout, a boot at a rebind) is not repeated.
+// (a boot at a rebind) is not repeated. The routes' suites shorten their deadlines, so the real ones are held here.
 
 type Answer = { status: number; body: Record<string, unknown> | null }
 type Asked = { type: string; requestId: string }

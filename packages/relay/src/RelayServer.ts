@@ -2272,8 +2272,8 @@ export class RelayServer {
   }
 
   /**
-   * Settle every in-flight screenshot / UI-tree request belonging to these sessions. Both callers
-   * are moments where the agent that was going to answer them no longer exists — it disconnected,
+   * Settle every install, screenshot, UI-tree and reach request in flight for these sessions. Every caller
+   * is a moment where the agent that was going to answer them no longer exists — it disconnected,
    * or it restarted and its session moved to the new process. Left alone these reject on their own
    * timeout, minutes later, having told the caller nothing in between.
    */
