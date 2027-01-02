@@ -47,6 +47,10 @@ export function httpOriginOf(relayUrl: string): string {
  * `Content-Length`. That header is hop-by-hop: a proxy or tunnel that re-chunks the response drops
  * it, and a check that reads an absent header passes while looking at nothing — leaving a truncated
  * archive to be reported as a bad archive, which is the failure one layer up that this replaces.
+ *
+ * **A rejection means `destPath` is closed.** The caller deletes the directory around it next, and a file still being
+ * opened could be created after the directory was listed: the delete failed with `ENOTEMPTY`, which left the directory
+ * behind and, on Android, replaced the reason the download was refused.
  */
 export function downloadBuild(opts: {
   relayUrl: string
@@ -61,6 +65,16 @@ export function downloadBuild(opts: {
   const client = url.protocol === 'https:' ? https : http
 
   return new Promise<void>((resolve, reject) => {
+    let out: fs.WriteStream | undefined
+    let failed = false
+    /** The first failure is the one told; the ones it sets off on the other streams are not. */
+    const fail = (err: BuildDownloadError): void => {
+      if (failed) return
+      failed = true
+      if (!out || out.closed) { reject(err); return }
+      out.once('close', () => reject(err))
+      out.destroy()
+    }
     const req = client.request(url, {
       method: 'GET',
       headers: { 'X-Tapflow-Build-Ticket': ticket },
@@ -80,7 +94,7 @@ export function downloadBuild(opts: {
       }
 
       let received = 0
-      const out = fs.createWriteStream(destPath)
+      const file = out = fs.createWriteStream(destPath)
       // **Cut it off as it goes past, not after it lands.** Checking only on `finish` means the
       // whole body is written to disk first, and the idle timeout does not help: it bounds a
       // transfer that *stopped*, not one that keeps arriving. A file that grew between the relay's
@@ -90,18 +104,17 @@ export function downloadBuild(opts: {
         received += chunk.length
         if (received > expectedBytes) {
           res.destroy()
-          out.destroy()
-          reject(new BuildDownloadError(
+          fail(new BuildDownloadError(
             `The build is larger than the relay said it would be — expected ${expectedBytes} bytes, ` +
             'and the transfer was stopped after that. Try installing again.',
           ))
         }
       })
-      res.on('error', (err) => { out.destroy(); reject(new BuildDownloadError(`The build transfer failed: ${err.message}`)) })
-      out.on('error', (err) => { res.destroy(); reject(new BuildDownloadError(`Could not write the build to disk: ${err.message}`)) })
-      out.on('finish', () => {
+      res.on('error', (err) => fail(new BuildDownloadError(`The build transfer failed: ${err.message}`)))
+      file.on('error', (err) => { res.destroy(); fail(new BuildDownloadError(`Could not write the build to disk: ${err.message}`)) })
+      file.on('finish', () => {
         if (received !== expectedBytes) {
-          reject(new BuildDownloadError(
+          fail(new BuildDownloadError(
             `The build arrived incomplete — expected ${expectedBytes} bytes, got ${received}. ` +
             'The archive is not damaged; the transfer was cut short. Try installing again.',
           ))
@@ -109,14 +122,14 @@ export function downloadBuild(opts: {
         }
         resolve()
       })
-      res.pipe(out)
+      res.pipe(file)
     })
 
     req.setTimeout(opts.idleTimeoutMs ?? DOWNLOAD_IDLE_TIMEOUT_MS, () => {
       req.destroy(new BuildDownloadError('The build download stalled — no data arrived before the timeout.'))
     })
     req.on('error', (err) => {
-      reject(err instanceof BuildDownloadError ? err : new BuildDownloadError(`Could not reach the relay to download the build: ${err.message}`))
+      fail(err instanceof BuildDownloadError ? err : new BuildDownloadError(`Could not reach the relay to download the build: ${err.message}`))
     })
     req.end()
   })

@@ -8,7 +8,7 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BuildDownloadError, downloadBuild, httpOriginOf } from '../downloadBuild.js'
 
 describe('httpOriginOf', () => {
@@ -143,6 +143,31 @@ describe('downloadBuild', () => {
 
     expect(err).toBeInstanceOf(BuildDownloadError)
     expect((err as Error).message).toMatch(/stalled/)
+  })
+
+  // The caller deletes the directory as soon as it hears of the failure. With the file still open, or still being
+  // opened, that delete failed with ENOTEMPTY about one time in fourteen on a busy machine, and CI caught it as this
+  // file's own `afterEach` failing.
+  //
+  // Mutation: reject without waiting for the file's `close`. Every row is then still open.
+  it.each<{ how: string; wording: RegExp; answer: (res: http.ServerResponse) => void; to?: () => string }>([
+    { how: 'runs past its size', wording: /larger than the relay said/, answer: (res) => { res.writeHead(200); res.end(Buffer.alloc(4096, 0x41)) } },
+    { how: 'stops arriving', wording: /stalled/, answer: (res) => { res.writeHead(200, { 'Content-Length': 1000 }); res.write('x') } },
+    { how: 'is cut off', wording: /transfer failed/, answer: (res) => { res.writeHead(200, { 'Content-Length': 1000 }); res.write('x', () => res.destroy()) } },
+    { how: 'ends short', wording: /arrived incomplete/, answer: (res) => { res.writeHead(200); res.end('x') } },
+    { how: 'cannot be written', wording: /Could not write/, answer: (res) => { res.writeHead(200); res.end('x') }, to: () => path.join(dir, 'missing', 'build.app.zip') },
+  ])('has closed the file by the time it says a build that $how was refused', async ({ wording, answer, to }) => {
+    respond = (_req, res) => answer(res)
+    const open = vi.spyOn(fs, 'createWriteStream')
+    try {
+      const refused = await downloadBuild({
+        relayUrl: relayUrl(), ticket: 't', destPath: to?.() ?? dest(), expectedBytes: 1000, idleTimeoutMs: 150,
+      }).then(() => undefined, (e: unknown) => ({ message: (e as Error).message, closed: open.mock.results[0]!.value.closed as boolean }))
+      expect(refused?.message).toMatch(wording)
+      expect(refused?.closed).toBe(true)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   // Mutation: report a connection failure as an extraction problem. The relay being unreachable and
