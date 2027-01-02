@@ -40,27 +40,12 @@ import { createLogger, hasCapability } from '@tapflowio/agent-core'
 import { acquireLoopStallWatch, DEFAULT_BACKPRESSURE_BYTES } from '@tapflowio/agent-core/utils'
 
 const logger = createLogger('relay')
-export const APP_LOG_BACKPRESSURE_BYTES = 512 * 1024
-const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
 
 /** The `client` id a connection claims in its upgrade URL's query. Read from the query alone, because `new URL` throws on a
  *  request target such as `//` (it parses as an empty host), and a throw in the `connection` handler ends the relay. */
 export function clientClaimOf(url: string | undefined): string | null {
   const q = url === undefined ? -1 : url.indexOf('?')
   return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
-}
-
-function createAppLogDropWarn(sessionId: string): () => void {
-  let lastWarnAt = Number.NEGATIVE_INFINITY
-  let dropped = 0
-  return () => {
-    dropped++
-    const now = Date.now()
-    if (now - lastWarnAt < APP_LOG_DROP_WARN_INTERVAL_MS) return
-    logger.warn(`ws backpressure: ${dropped} app log chunk(s) dropped [${sessionId}]`)
-    lastWarnAt = now
-    dropped = 0
-  }
 }
 
 // How long a session outlives its agent's socket, waiting for that agent to come back (#426).
@@ -97,6 +82,7 @@ import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.
 import { StreamRelay } from './StreamRelay.js'
 import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { Watchers } from './Watchers.js'
+import { AppLogRelay } from './AppLogRelay.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
@@ -247,11 +233,6 @@ export class RelayServer {
    * identity that happens to be per-socket, which is exactly today's behaviour.
    */
   private ownerKey = new WeakMap<WebSocket, { key: string; user: string; minted: boolean }>()
-  /** The holder request that owns each current app log stream, plus its drop warning budget. */
-  private readonly appLogLaunches = new Map<string, { requestId: string; holder: WebSocket; onDrop: () => void }>()
-  /** Each session's app log watch, for an agent naming `app-log-watch`: which app, under which id. Forwarded output
-   *  naming another id is dropped. */
-  private readonly appLogWatches = new Map<string, { watchId: string; bundleId: string; onDrop: () => void }>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
   private readonly liveness = new SocketLiveness()
@@ -308,6 +289,7 @@ export class RelayServer {
   private readonly networkStates: NetworkStateRequests
   private readonly watchers: Watchers
   private readonly captureRelay: CaptureRelay
+  private readonly appLogs: AppLogRelay
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -389,6 +371,7 @@ export class RelayServer {
       dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
       ownsSession: (ws, session) => this.ownsSession(ws, session),
     })
+    this.appLogs = new AppLogRelay(this.sessions, (build) => this.bundleOfBuild(build))
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -886,7 +869,7 @@ export class RelayServer {
     // leaves must not take the person's capture with it (a borrow has sealed it already, at the join).
     this.captures.seal(sessionId)
     // Before the removal, which takes the agent socket the unwatch goes out on.
-    this.endAppLogWatch(sessionId)
+    this.appLogs.end(sessionId)
     this.sessions.remove(sessionId)
     this.forgetInstallsForSessions(new Set([sessionId]))
     this.forgetSessionState(sessionId)
@@ -900,8 +883,7 @@ export class RelayServer {
    */
   private forgetSessionState(sessionId: string): void {
     this.streams.forget(sessionId)
-    this.appLogLaunches.delete(sessionId)
-    this.endAppLogWatch(sessionId)
+    this.appLogs.forget(sessionId)
     this.networkStates.forget(sessionId)
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
     // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
@@ -1469,7 +1451,7 @@ export class RelayServer {
         this.sessions.updateDeviceStatus(session.id, 'booted')
         this.sessions.setReadySent(session.id, true)
         // Again on every ready: an agent that restarted has lost the watch, and one that did not changes nothing.
-        this.syncAppLogWatch(session, { resend: true })
+        this.appLogs.sync(session, { resend: true })
         this.captureRelay.bootReady(session, msg.requestId)
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
@@ -1478,34 +1460,7 @@ export class RelayServer {
         break
       }
       case 'app:log:run':
-      case 'app:log': {
-        if (msg.watchId !== undefined) {
-          const session = this.sessions.get(msg.sessionId)
-          const watch = this.appLogWatches.get(msg.sessionId)
-          if (session?.agentSocket !== ws || watch?.watchId !== msg.watchId || isAiClientKind(session.holderKind)) break
-          const browserSocket = session.browserSocket
-          if (browserSocket?.readyState !== WebSocket.OPEN) break
-          // A run boundary is tens of bytes and never dropped: losing an `exited` would join two runs into one.
-          if (msg.type === 'app:log' && browserSocket.bufferedAmount >= APP_LOG_BACKPRESSURE_BYTES) {
-            watch.onDrop()
-            break
-          }
-          browserSocket.send(JSON.stringify(raw))
-          break
-        }
-        if (msg.type !== 'app:log') break
-        const session = this.sessions.get(msg.sessionId)
-        const launch = this.appLogLaunches.get(msg.sessionId)
-        if (session?.agentSocket !== ws || !launch || launch.requestId !== msg.launchId || launch.holder !== session.browserSocket) break
-        const browserSocket = session.browserSocket
-        if (browserSocket?.readyState !== WebSocket.OPEN) break
-        if (browserSocket.bufferedAmount >= APP_LOG_BACKPRESSURE_BYTES) {
-          launch.onDrop()
-          break
-        }
-        browserSocket.send(JSON.stringify(raw))
-        break
-      }
+      case 'app:log':          this.appLogs.pass(ws, msg, raw); break
       case 'app:install-done':
       case 'app:install-error':
       case 'app:launch-done':
@@ -1691,7 +1646,7 @@ export class RelayServer {
         // The dashboard shuts the device down on Back and when it unmounts, and that cancels the countdown the wait would
         // have ended on — so the capture ends here, not only when the countdown runs out.
         this.captures.seal(target.session.id)
-        this.appLogLaunches.delete(target.session.id)
+        this.appLogs.forgetLaunch(target.session.id)
         target.session.agentSocket.send(JSON.stringify(msg))
         break
       }
@@ -1740,7 +1695,7 @@ export class RelayServer {
         // are the same two lines.
         const target = this.dispatchTarget(ws, msg.sessionId)
         if (target.ok) {
-          this.appLogLaunches.delete(target.session.id)
+          this.appLogs.forgetLaunch(target.session.id)
           target.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
           this.watchers.tellAction(msg.sessionId, { kind: 'clear-state' })
@@ -2659,8 +2614,8 @@ export class RelayServer {
       // while that flag waits for the rebind to lower it.
       ...(isAiClientKind(msg.clientKind) ? { ...this.watchUrlField(msg.sessionId), streaming: session.readySent && !agentAway } : {}),
     })
-    // Who holds it decides whether the app is watched at all (`syncAppLogWatch`).
-    this.syncAppLogWatch(session)
+    // Who holds it decides whether the app is watched at all (`AppLogRelay.sync`).
+    this.appLogs.sync(session)
     if (agentAway) {
       // Joining into a held session. Refusing instead would be worse than it sounds: the viewer
       // sends `session:start` exactly once per reconnect and ignores a plain `error`, so a browser
@@ -3200,7 +3155,7 @@ export class RelayServer {
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }
-    this.appLogLaunches.delete(sessionId)
+    this.appLogs.forgetLaunch(sessionId)
     const key = this.installKey(sessionId, requestId)
     this.installsInFlight.set(key, {
       sessionId,
@@ -3237,51 +3192,12 @@ export class RelayServer {
     this.watchers.tellAction(sessionId, { kind: 'install' })
   }
 
-  /**
-   * Starts, moves or ends the session's app log watch to match what is installed and who holds the device. Watched
-   * only for a person: an MCP or flow-runner holder gets no watch, so a CI session streams nothing and an AI client
-   * borrowing someone's device is not sent their app's output. The agent keeps the watch itself across boots,
-   * installs and run resets; `resend` sends it again unchanged for an agent that may have restarted.
-   * `bundleId` names the app an install or a Launch chose; nothing else changes which app is watched.
-   */
-  private syncAppLogWatch(session: Session, options: { resend?: boolean; bundleId?: string } = {}): void {
-    const current = this.appLogWatches.get(session.id)
-    let bundleId: string | null = null
-    // A person holds it: no holder (one who left, before an install they started finished) is nobody to watch for.
-    if (hasCapability(session.agentCapabilities, 'app-log-watch') && session.holderKind !== null && !isAiClientKind(session.holderKind)) {
-      // The app an install or a launch names, else the one already watched, else the one installed. Only those two choose
-      // the app: a re-join or a ready keeps it, and a cold boot clearing the install record is no reason to end it.
-      bundleId = options.bundleId ?? current?.bundleId ?? this.bundleOfBuild(session.installed) ?? null
-    }
-    if (bundleId === null) {
-      this.endAppLogWatch(session.id)
-      return
-    }
-    if (current?.bundleId === bundleId) {
-      if (options.resend) sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: current.watchId, bundleId })
-      return
-    }
-    const watch = { watchId: randomUUID(), bundleId, onDrop: createAppLogDropWarn(session.id) }
-    this.appLogWatches.set(session.id, watch)
-    sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: watch.watchId, bundleId })
-  }
-
   /** By id **and** stored path, as `InstalledBuild` keeps both: a deleted build's id is handed to the next upload, which
    *  is not the app on the device. */
   private bundleOfBuild(build: InstalledBuild | undefined): string | null {
     if (!build) return null
     const row = getDb().prepare('SELECT bundle_id FROM builds WHERE id = ? AND file_path = ?').get(build.buildId, build.filePath) as { bundle_id: string | null } | undefined
     return row?.bundle_id ?? null
-  }
-
-  private endAppLogWatch(sessionId: string): void {
-    const watch = this.appLogWatches.get(sessionId)
-    if (!watch) return
-    this.appLogWatches.delete(sessionId)
-    const agentSocket = this.sessions.get(sessionId)?.agentSocket
-    if (agentSocket?.readyState === WebSocket.OPEN) {
-      sendTo(agentSocket, { type: 'app:logs:unwatch', sessionId, watchId: watch.watchId })
-    }
   }
 
   /**
@@ -3307,7 +3223,7 @@ export class RelayServer {
   private recordInstalled(session: Session, installed: InstalledBuild | undefined): void {
     session.installed = installed
     const installedBundle = installed ? this.bundleOfBuild(installed) : null
-    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+    this.appLogs.sync(session, installedBundle ? { bundleId: installedBundle } : {})
   }
 
   /** The device may no longer have the app the record names. */
@@ -3493,7 +3409,7 @@ export class RelayServer {
     // Before the launch, so the app's first lines have a watch to land in. Normally there is one already, from the
     // install; this covers an app installed before the relay last started.
     const watched = hasCapability(session.agentCapabilities, 'app-log-watch')
-    if (watched) this.syncAppLogWatch(session, { bundleId: build.bundle_id })
+    if (watched) this.appLogs.sync(session, { bundleId: build.bundle_id })
     sendTo(session.agentSocket, {
       type: 'app:launch',
       sessionId,
@@ -3506,11 +3422,7 @@ export class RelayServer {
       },
     })
     if (!watched) {
-      this.appLogLaunches.set(sessionId, {
-        requestId,
-        holder: ws,
-        onDrop: createAppLogDropWarn(sessionId),
-      })
+      this.appLogs.launched(sessionId, requestId, ws)
     }
     this.captures.recordInput(sessionId, captureHolder(session), msg)
     this.watchers.tellAction(sessionId, { kind: 'launch' })

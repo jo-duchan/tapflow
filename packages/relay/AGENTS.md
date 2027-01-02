@@ -280,7 +280,7 @@ from the listing**: an MCP client and the lease read the same one, and a hidden 
 `app:log` is accepted only from the session's own agent socket and is sent only to its current holder. It is not
 cached or sent through `Watchers.forward`: app logs belong to the active QA holder, and an unrelated agent must not
 be able to address another session's viewer with them. **A chunk is forwarded only for the launch the relay last
-sent** (`appLogLaunches`), and only while the holder that sent it still holds the session: an install, a
+sent** (`AppLogRelay.launched`), and only while the holder that sent it still holds the session: an install, a
 clear-state, a shutdown or the session's end forgets the launch, and a stream that outlives its holder reaches
 nobody. Each `app:log.launchId` is that launch's request id, which the viewer also uses to discard late chunks from
 an earlier launch. Above `APP_LOG_BACKPRESSURE_BYTES` buffered on the holder's socket a chunk is dropped, with a
