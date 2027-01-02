@@ -408,7 +408,7 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
     }
     if (msg.type === 'device:boot-error') {
       // **Deliberately uncorrelated, and this is the one prohibition in the pair.** Android's
-      // `restartVideoStream` sends this message for a stream that died mid-session, with no
+      // `SessionStream.restart` (android-agent) sends this message for a stream that died mid-session, with no
       // `device:boot` behind it and so no id it could ever carry. This branch is the only surface that
       // reports it. Gating it on `bootIdsRef` would turn a dead stream back into a picture that has
       // simply stopped updating — the symptom #426 was opened about.

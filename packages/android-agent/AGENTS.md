@@ -48,7 +48,7 @@ It also toggles **airplane mode** per device (#607) — the Android half of the 
   exists. iOS has invalidated since its helper-leak fix; the reconnect path calls `SessionBoots.retire` itself rather than
   leaving it to `cleanupDeviceState`, because this agent calls that cleanup from inside `handleDeviceBoot` and a
   boot that retired there would supersede itself.
-- **Backend selection** (`pickAndroidBackend`): emulators (serial `emulator-*`) → **gRPC**; real devices → **scrcpy**. `TAPFLOW_ANDROID_BACKEND=grpc|scrcpy` overrides. On any gRPC failure (e.g. an emulator booted externally without `-grpc`), `startVideoStream` falls back to scrcpy so streaming still works.
+- **Backend selection** (`pickAndroidBackend`): emulators (serial `emulator-*`) → **gRPC**; real devices → **scrcpy**. `TAPFLOW_ANDROID_BACKEND=grpc|scrcpy` overrides. On any gRPC failure (e.g. an emulator booted externally without `-grpc`), `SessionStream.start` falls back to scrcpy so streaming still works.
 - **Which backend a new feature is designed for: gRPC.** It is the primary path — emulators stream through it by
   default since the 2026-06 host-encode work (scrcpy's guest software encoder topped out at 22–29 fps; gRPC + Mac
   VideoToolbox reaches ~59 fps). scrcpy stays for three things only: the **fallback** when gRPC is unavailable (an

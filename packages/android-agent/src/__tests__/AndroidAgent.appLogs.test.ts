@@ -32,16 +32,17 @@ function setup() {
   const adb = new Proxy(known, { get: (k, name: string) => (name in k ? k[name] : (k[name] = async () => undefined)) })
   const agent = new AndroidAgent({}, adb as unknown as AdbWrapper)
   const internals = agent as unknown as Record<string, (...args: unknown[]) => unknown> & {
-    ws: unknown; relayFeatures: string[]; deviceStates: Map<string, { boots: { booted: boolean } }>
+    ws: unknown; relayFeatures: string[]; deviceStates: Map<string, { boots: { booted: boolean }; stream: object }>
   }
   const ws = { readyState: WebSocket.OPEN as number, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} }
   internals.ws = ws
   internals.relayFeatures = ['app-logs']
   Object.assign(internals, {
-    openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
+    networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
     postures: { report: async () => {} }, deviceLean: { reconcile: async () => {} },
   })
   internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
+  Object.assign(internals.deviceStates.get('s1')!.stream, { open: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), start: async () => {} })
   const state = () => internals.deviceStates.get('s1')!
   state().boots.booted = true
   const ask = async (type: string, rest: object) => { internals.handleRelayMessage!({ type, sessionId: 's1', requestId: 'r1', ...rest }); await settle() }

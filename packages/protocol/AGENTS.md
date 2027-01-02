@@ -231,7 +231,7 @@ first written here as putting a pair *outside* correlation, which was wrong by o
   to invent an id for a request nobody made.
 - **The reply is also sent unsolicited.** `device:shutdown-done` answers shutdowns nobody correlated (the
   relay's own on socket close, the dashboard's id-less teardowns); the relay replays `device:ready` from
-  cache on a re-join, and `AndroidAgent.restartVideoStream` sends `device:boot-error` for a stream that died
+  cache on a re-join, and the Android agent's `SessionStream.restart` sends `device:boot-error` for a stream that died
   mid-session. A consumer that discards on a correlator mismatch stops learning about state it did not ask
   about — the cross-requester delivery that is a bug for `open-url` is the feature here.
 

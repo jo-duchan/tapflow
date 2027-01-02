@@ -84,7 +84,7 @@ describe('DeviceViewer correlates the lifecycle replies, selectively', () => {
   })
 
   it('reports an uncorrelated boot-error, because that is the only kind Android sends unsolicited', () => {
-    // `AndroidAgent.restartVideoStream` sends this for a stream that died mid-session. There is no
+    // `SessionStream.restart` in the Android agent sends this for a stream that died mid-session. There is no
     // `device:boot` behind it, so it can never carry an id — and this branch is the only surface that
     // reports it. Gate it on `bootIdsRef` and a dead stream becomes a picture that has stopped
     // updating with nothing said, which is what #426 was opened about.

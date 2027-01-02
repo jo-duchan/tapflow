@@ -86,18 +86,21 @@ function setup(serial: string | undefined = SERIAL) {
   const stubs = {
     rotation: { beforeFirstFrame: vi.fn(async () => {}), standUp: vi.fn(async () => {}) }, postures: { unfoldForBoot: vi.fn(async () => {}) },
   }
-  Object.assign(internals, stubs)
+  // What the agent handed the streams when it was made, which is where they call these.
+  Object.assign(internals.streamDeps, stubs)
   const screen = { reconcileScreen: vi.fn(async () => false), reconcileSerial: vi.fn(async () => false), watch: vi.fn(), sendChrome: vi.fn() }
   internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
   const state = internals.deviceStates.get('s1')!
   Object.assign(state.screen, screen)
   const audio = { start: vi.fn(), cancel: vi.fn(), unmuteHost: vi.fn() }
   Object.assign(state.audio as object, audio)
+  const stream = state.stream as unknown as StreamInternals
   const streamWs = { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn(), bufferedAmount: 0 }
   const owner = { owns: true }
-  const start = (restart = false) => internals.startVideoStream!(state, streamWs, () => owner.owns, { restart }) as Promise<void>
-  return { agent, internals, state, stubs, screen, audio, streamWs, owner, start, device, sent }
+  const start = (restart = false) => stream.start(streamWs, () => owner.owns, { restart })
+  return { agent, internals, state, stream, stubs, screen, audio, streamWs, owner, start, device, sent }
 }
+type StreamInternals = { start(ws: unknown, owns: () => boolean, o: { restart: boolean }): Promise<void>; restart(): Promise<void> }
 type Setup = ReturnType<typeof setup>
 
 const serving = (s: Setup) => HANDLES.filter((h) => s.state.backend[h] !== null)
@@ -262,8 +265,8 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     on('scrcpy')
     const s = setup()
     serveAll(s)
-    Object.assign(s.state, { streamWs: s.streamWs, restarting: true })
-    const restarted = s.internals.restartVideoStream!(s.state)
+    Object.assign(s.stream, { socket: s.streamWs, restarting: true })
+    const restarted = s.stream.restart()
     expect(log).toEqual([`old.scrcpy.stop ${SERIAL}`, 'old.video.stop', 'old.grpc.close', 'old.helper.stop'])
     // The sound ends with it, and the Mac stays silent for the stream that follows.
     expect([s.audio.cancel, s.audio.unmuteHost].map((f) => f.mock.calls.length)).toEqual([1, 0])
@@ -280,7 +283,7 @@ describe("AndroidAgent: what serves a session's video and input", () => {
     for (const replaced of [false, true]) {
       Object.assign(fakes.state, { count: {} })
       const s = setup(), restart = vi.fn(async () => {})
-      s.internals.restartVideoStream = restart
+      s.stream.restart = restart
       await s.start()
       if (replaced) serve(s.state.backend, { [handle]: {} })
       made(name).source.end()
