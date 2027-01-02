@@ -10,7 +10,7 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
-import type { RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
+import type { RelayedTouchEnd } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, RelayOutbound, PosturesPayload } from '@tapflowio/protocol'
 import { expireLastBoot, forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
@@ -42,9 +42,6 @@ import { acquireLoopStallWatch, DEFAULT_BACKPRESSURE_BYTES } from '@tapflowio/ag
 const logger = createLogger('relay')
 export const APP_LOG_BACKPRESSURE_BYTES = 512 * 1024
 const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
-/** How many of an armed MCP holder's latest touches may still get an observation (L6a): far more than arrive while one is
- *  on its way (iOS's `acted` within a second of the lift). */
-const OBSERVE_SENT_KEEP = 64
 
 /** The `client` id a connection claims in its upgrade URL's query. Read from the query alone, because `new URL` throws on a
  *  request target such as `//` (it parses as an empty host), and a throw in the `connection` handler ends the relay. */
@@ -90,6 +87,7 @@ import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, type Holder } from './capture/CaptureStore.js'
 import { captureHolder } from './capture/holder.js'
+import { CaptureRelay } from './capture/CaptureRelay.js'
 import { FlowCapturePreference } from './capture/preference.js'
 import { DeviceReads } from './DeviceReads.js'
 import { FieldReads } from './FieldReads.js'
@@ -309,6 +307,7 @@ export class RelayServer {
   private readonly streams: StreamRelay
   private readonly networkStates: NetworkStateRequests
   private readonly watchers: Watchers
+  private readonly captureRelay: CaptureRelay
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -386,6 +385,10 @@ export class RelayServer {
     this.streams = new StreamRelay(this.sessions, options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES)
     this.networkStates = new NetworkStateRequests(this.sessions)
     this.watchers = new Watchers(this.sessions, this.streams, (ws, session) => this.ownsSession(ws, session))
+    this.captureRelay = new CaptureRelay(this.sessions, this.captures, this.watchers, {
+      dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
+      ownsSession: (ws, session) => this.ownsSession(ws, session),
+    })
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -878,7 +881,7 @@ export class RelayServer {
   /** A session is gone for good: from the manager, from the per-session state, and from the boot gate. */
   private removeSession(sessionId: string): void {
     const removing = this.sessions.get(sessionId)
-    if (removing) this.disarmObserve(removing)
+    if (removing) this.captureRelay.disarm(removing)
     // Here and not in `forgetSessionState`, which `session:leave` also runs: an MCP client that borrowed the device and
     // leaves must not take the person's capture with it (a borrow has sealed it already, at the join).
     this.captures.seal(sessionId)
@@ -1099,7 +1102,7 @@ export class RelayServer {
       // stray timer per relay before this loop and is one per held session after it.
       if (this.stopping) return
       for (const held of this.sessions.getByBrowserSocket(ws)) {
-        this.disarmObserve(held)
+        this.captureRelay.disarm(held)
         this.sessions.clearBrowser(held.id, () => this.idleShutdown(held.id))
         // Spent, as on a leave: the countdown just started is the one it would have handed back.
         held.idleResumeOnLeave = false
@@ -1221,9 +1224,9 @@ export class RelayServer {
       case 'ui:reach:response':  this.deviceReads.reachDone(ws, msg); break
       case 'ui:field:response':  this.fieldReads.fieldDone(ws, msg); break
       case 'ui:keyboard:response': this.fieldReads.keyboardDone(ws, msg); break
-      case 'capture:touched':    this.handleCaptureTouched(ws, msg); break
-      case 'capture:landed':     this.handleCaptureLanded(ws, msg); break
-      case 'capture:missed':     this.handleCaptureMissed(ws, msg); break
+      case 'capture:touched':    this.captureRelay.touched(ws, msg); break
+      case 'capture:landed':     this.captureRelay.landed(ws, msg); break
+      case 'capture:missed':     this.captureRelay.missed(ws, msg); break
       case 'agents:list': {
         sendTo(ws, {
           type: 'agents:listed',
@@ -1294,7 +1297,7 @@ export class RelayServer {
           // An automation client that stopped a person's idle countdown by joining starts it again by leaving;
           // otherwise a leave keeps the device up, as it always has (a CI job reuses the device it left).
           const resume = leaving?.idleResumeOnLeave === true
-          if (leaving) this.disarmObserve(leaving)
+          if (leaving) this.captureRelay.disarm(leaving)
           // Cleared after, not before: `clearBrowser` reads it to record whose countdown this is.
           this.sessions.clearBrowser(msg.sessionId, resume ? () => this.idleShutdown(msg.sessionId) : undefined)
           if (leaving) leaving.idleResumeOnLeave = false
@@ -1467,16 +1470,7 @@ export class RelayServer {
         this.sessions.setReadySent(session.id, true)
         // Again on every ready: an agent that restarted has lost the watch, and one that did not changes nothing.
         this.syncAppLogWatch(session, { resend: true })
-        // A boot sets observation by what it was sent, after any `capture:observe` that reached the agent while it ran: an
-        // `off` from a holder that left mid-boot, an `on` sent after the boot. Put right once, to the last of those (pre-PR
-        // review). Only that boot's own ready reads its snapshot, and only an MCP holder's word moves it: a person's
-        // observation is the boot's decision, and a Verify's pause would otherwise turn it off with nothing to turn it
-        // back on (CodeRabbit, #1243).
-        const atBoot = session.bootArmed && session.bootArmed.requestId === msg.requestId ? session.bootArmed : undefined
-        if (atBoot?.said !== undefined && atBoot.said !== atBoot.sent && hasCapability(session.agentCapabilities, 'capture-observe')) {
-          sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: atBoot.said } })
-        }
-        if (atBoot) session.bootArmed = undefined
+        this.captureRelay.bootReady(session, msg.requestId)
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
@@ -1801,41 +1795,7 @@ export class RelayServer {
         }
         break
       }
-      case 'capture:observe': {
-        // MCP Flow Capture (L6a): an MCP holder arms record-time observation for its own touches, with no boot (a
-        // device it picks up may be running already). Only the holder, and only an MCP one: a person's dashboard is
-        // armed by the boot's `observed`, and a flow run is never observed. The relay keeps no observation: it passes
-        // each one for a touch this holder sent back to it (`handleCaptureTouched`).
-        const target = this.dispatchTarget(ws, msg.sessionId)
-        // An `off` from the holder is kept even while its agent is away: the agent coming back must not be armed again
-        // for a capture its client ended (pre-PR review).
-        const held = this.sessions.get(msg.sessionId)
-        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
-        if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
-          sendTo(ws, {
-            type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
-            message: target.ok ? 'Only an MCP client can observe its own touches' : target.message,
-          })
-          break
-        }
-        const session = target.session
-        const owner = target.session.owner
-        const observing = hasCapability(session.agentCapabilities, 'capture-observe')
-        if (msg.payload.on && observing) {
-          // Armed again by the same holder keeps the touches it sent: their observations may still be on the way. Not
-          // armed for an agent that cannot take it: its boots would then observe after `observing: false` said they
-          // would not, and nothing would turn it off (pre-PR review).
-          if (session.observe?.owner !== owner) this.setObserve(session, { owner, sent: [] })
-        } else {
-          this.setObserve(session, undefined)
-        }
-        if (observing) {
-          session.agentSocket.send(JSON.stringify(msg))
-          if (session.bootArmed) session.bootArmed.said = msg.payload.on
-        }
-        sendTo(ws, { type: 'capture:observe-done', sessionId: msg.sessionId, requestId: msg.requestId, observing })
-        break
-      }
+      case 'capture:observe':    this.captureRelay.observe(ws, msg); break
       // ── input, split by whether an ack answers it ──────────────────────────────────────────────
       //
       // These eleven shared one clause until L5c, and the sharing was the trap. Only five of them are
@@ -2067,12 +2027,8 @@ export class RelayServer {
     if (msg.payload.resetMode === 'full-erase' || msg.payload.runReset) this.forgetInstall(boot.session, 'The device is being reset')
     // A person's boot that waited at the gate goes to whoever holds the device now: an MCP holder that took it meanwhile
     // decides by its own arming, not by the recording the boot was received under (CodeRabbit, #1243).
-    if (boot.session.holderKind === 'mcp') (msg.payload as Record<string, unknown>)['observed'] = this.mcpArmed(boot.session)
-    // What this boot will set — the `observed` it carries, a person's recording included — so its own ready, by
-    // `requestId` and not an earlier boot's late one, can put right an MCP arming that changed while it ran
-    // (`device:ready`). Here, where the boot goes: one refused never reaches the agent and must not replace the snapshot
-    // of one that did (CodeRabbit, #1243).
-    boot.session.bootArmed = { requestId: msg.requestId, sent: (msg.payload as Record<string, unknown>)['observed'] === true }
+    if (boot.session.holderKind === 'mcp') (msg.payload as Record<string, unknown>)['observed'] = this.captureRelay.mcpArmed(boot.session)
+    this.captureRelay.bootSent(boot.session, msg.requestId, (msg.payload as Record<string, unknown>)['observed'] === true)
     // The parse product, so a key a viewer appended from devtools is gone before the agent sees it.
     boot.session.agentSocket.send(JSON.stringify(msg))
   }
@@ -2284,10 +2240,7 @@ export class RelayServer {
     // After the state is final: the browser answers this with `device:boot` on the same session id.
     for (const sessionId of rebound.values()) {
       const s = this.sessions.get(sessionId)
-      // An agent that came back forgot what was armed on its device; the holder that armed it is still here.
-      if (s && this.mcpArmed(s) && hasCapability(s.agentCapabilities, 'capture-observe')) {
-        sendTo(ws, { type: 'capture:observe', sessionId, requestId: randomUUID(), payload: { on: true } })
-      }
+      if (s) this.captureRelay.agentBack(ws, s)
       if (s?.browserSocket) {
         sendTo(s.browserSocket, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
       }
@@ -2449,7 +2402,7 @@ export class RelayServer {
     ;(msg.payload as Record<string, unknown>)['observed'] = this.captures.isRecording(boot.session.id, captureHolder(boot.session))
       // An MCP holder that armed observation keeps it across its own boots: without this, the `boot_device` an MCP
       // client sends after arming would turn it off on both agents (design review 2 of L6a).
-      || this.mcpArmed(boot.session)
+      || this.captureRelay.mcpArmed(boot.session)
     if (boot.session.keyboardResetOwed && hasCapability(boot.session.agentCapabilities, 'keyboard-reset')) {
       // Ahead of the boot, which the agent then finishes before it resets (it waits for the boot's keyboard sync).
       sendTo(boot.session.agentSocket, { type: 'device:keyboard-reset', sessionId: boot.session.id })
@@ -2680,10 +2633,7 @@ export class RelayServer {
         return
       }
       this.captures.noteJoin(msg.sessionId, captureHolder(session))
-      // A holder whose socket stopped answering can be replaced by a join before its close is seen, and the close then
-      // finds no session to disarm: the newcomer's device must not stay observed for it (pre-PR review).
-      // The same person coming back as a dashboard or a flow runner is not the MCP holder that armed it (CodeRabbit, #1243).
-      if (session.observe && (session.observe.owner !== session.owner || session.holderKind !== 'mcp')) this.disarmObserve(session)
+      this.captureRelay.holderJoined(session)
       // Another person's keyboard language would type this person's keys (#1134). Owed until their boot reaches the
       // agent: sent here, an agent away for the moment would never hear it, and the next join is the same person.
       if (joined.personChanged) session.keyboardResetOwed = true
@@ -3073,11 +3023,7 @@ export class RelayServer {
       session.agentSocket.send(JSON.stringify(out))
       this.captures.recordInput(session.id, captureHolder(session), msg)
       this.watchers.tellInput(session, msg)
-      if ((msg.type === 'input:touch:end' || msg.type === 'input:pinch:end') && session.observe && session.observe.owner === session.owner) {
-        session.observe.sent.push(msg.requestId)
-        // An observation comes within seconds of its touch (iOS's late `acted` included): older ones are not waited for.
-        if (session.observe.sent.length > OBSERVE_SENT_KEEP) session.observe.sent.shift()
-      }
+      this.captureRelay.noteSent(session, msg)
       return
     }
 
@@ -3568,65 +3514,6 @@ export class RelayServer {
     }
     this.captures.recordInput(sessionId, captureHolder(session), msg)
     this.watchers.tellAction(sessionId, { kind: 'launch' })
-  }
-
-  /** What a recorded touch hit, from inside the app (record-time observation). Only the session's own agent says so. */
-  private handleCaptureTouched(ws: WebSocket, msg: Inbound<'capture:touched'>): void {
-    const session = this.sessions.get(msg.sessionId)
-    if (!session || session.agentSocket !== ws) return
-    this.captures.recordTouched(session.id, captureHolder(session), msg.requestId, msg.observation)
-    this.passObservation(session, msg.requestId, { touched: msg.observation })
-  }
-
-  /** Where a recorded touch went down (#1214). Only the session's own agent says so, as with `capture:touched`. */
-  private handleCaptureLanded(ws: WebSocket, msg: Inbound<'capture:landed'>): void {
-    const session = this.sessions.get(msg.sessionId)
-    if (!session || session.agentSocket !== ws) return
-    this.captures.recordLanded(session.id, captureHolder(session), msg.requestId, msg.landed)
-    this.passObservation(session, msg.requestId, { landed: msg.landed })
-  }
-
-  /** What a recorded tap hit was not read in time. Only the session's own agent says so. Not passed to an MCP holder,
-   *  whose record already names such a tap from the tree it read before it. */
-  private handleCaptureMissed(ws: WebSocket, msg: Inbound<'capture:missed'>): void {
-    const session = this.sessions.get(msg.sessionId)
-    if (!session || session.agentSocket !== ws) return
-    this.captures.recordMissed(session.id, captureHolder(session), msg.requestId)
-  }
-
-  /** Whether the session's holder is the MCP client that armed observation (L6a). */
-  private mcpArmed(session: Session): boolean {
-    return session.observe !== undefined && session.observe.owner === session.owner && session.holderKind === 'mcp'
-  }
-
-  /** An observation of a touch the armed MCP holder sent, to that holder only (L6a). Kept nowhere: a touch another
-   *  holder sent, or one this holder sent before it armed or while it was away, is not passed on. */
-  private passObservation(session: Session, requestId: string, what: { touched: TouchObservation } | { landed: TouchLanding }): void {
-    const armed = session.observe
-    if (!armed || !this.mcpArmed(session) || !session.browserSocket || !armed.sent.includes(requestId)) return
-    sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
-  }
-
-  /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
-   *  page sets the holder's actions apart as Test only while one is open. Nothing is kept for them; a watch that starts
-   *  later reads `session.observe` in `watch:started`. */
-  private setObserve(session: Session, observe: Session['observe']): void {
-    const was = session.observe !== undefined
-    session.observe = observe
-    if (was !== (observe !== undefined)) {
-      this.watchers.tell(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
-    }
-  }
-
-  /** The armed MCP holder is gone (it left, its socket closed, someone else joined, the session went): observation is
-   *  turned off on the device, since app accessibility stays on otherwise, and nothing more is passed on (L6a). */
-  private disarmObserve(session: Session): void {
-    if (!session.observe) return
-    this.setObserve(session, undefined)
-    if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
-      sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
-      if (session.bootArmed) session.bootArmed.said = false
-    }
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

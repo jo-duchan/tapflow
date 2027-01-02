@@ -214,6 +214,17 @@ describe('MCP capture observation through the relay', () => {
     expect((await waitForType<{ type: string; payload: { on: boolean } }>(agent, 'capture:observe')).payload).toEqual({ on: false })
   })
 
+  it('turns observation off on the device when the armed holder ends the session', async () => {
+    const mcp = await client(1)
+    await join(mcp, 'mcp')
+    const on = waitForType(agent, 'capture:observe')
+    await observe(mcp, true)
+    await on
+    const off = waitForType<{ type: string; payload: { on: boolean } }>(agent, 'capture:observe')
+    mcp.send(JSON.stringify({ type: 'session:end', sessionId }))
+    expect((await off).payload.on).toBe(false)
+  })
+
   it('turns observation off when the armed holder\'s socket closes', async () => {
     const mcp = await client(1)
     await join(mcp, 'mcp')
