@@ -97,7 +97,7 @@ export interface Session {
   bootArmed?: { requestId: string; sent: boolean; said?: boolean }
   /** Who cold-booted the device this session drives, and when — kept after the holder leaves, since that is when
    *  it matters: it is what the per-Mac automation cap counts and shuts down (`admission/capacity.ts`). Set when
-   *  the relay forwards a cold boot, undone if that boot fails or turns out warm, cleared on `shutdown-done`.
+   *  the relay forwards a cold boot, undone if that boot fails or turns out warm, cleared when the device goes down.
    *  Absent after a relay restart, which counts nothing rather than guess. */
   lastBoot?: { booterClass: BooterClass; at: number }
   /** The boot `lastBoot` was set for, and what it held before, so a failure or a warm ready can put it back. */

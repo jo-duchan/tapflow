@@ -13,6 +13,7 @@ import type { DeviceDetails } from './types.js'
 import type { RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
+import { expireLastBoot, forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
 import { classifyBoot } from './admission/classifyBoot.js'
@@ -1633,7 +1634,7 @@ export class RelayServer {
         this.settleBoot(msg.sessionId, msg.requestId)
         this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
-        if (session) this.undoLastBoot(session, msg.requestId)
+        if (session) undoLastBoot(session, msg.requestId)
         // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
         // is gone, and left raised this would keep the relay from taking a listed status for the device (#1410). A
         // correlated one is left alone: it may answer a boot that a newer, ready one replaced.
@@ -1655,10 +1656,7 @@ export class RelayServer {
         this.sessions.setDeviceServiceTier(session.id, undefined)
         this.forgetInstall(session, 'The device shut down')
         this.sessions.settleShutdown(session.id)
-        // Unless a boot went out after the shutdown this answers: the shutdown carries no correlator, and a device
-        // the relay shut down to make room can be picked up and started again before the agent reports back.
-        if (session.lastBootPending === undefined) session.lastBoot = undefined
-        session.lastBootExpired = undefined
+        forgetLastBoot(session)
         session.evictingAt = undefined
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
@@ -1709,7 +1707,7 @@ export class RelayServer {
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
-        this.settleLastBoot(session, msg.requestId, facts.cold)
+        settleLastBoot(session, msg.requestId, facts.cold, Date.now())
         this.gateEvent({ kind: 'ready', hostKey: hostKeyOf(session), sessionId: session.id, cold: facts.cold })
         this.sessions.updateDeviceStatus(session.id, 'booted')
         this.sessions.setReadySent(session.id, true)
@@ -2305,10 +2303,7 @@ export class RelayServer {
       return
     }
     if (cost === 'cold') {
-      const s = boot.session
-      // A boot still out keeps the value from before it: `prev` may itself be absent, which is the answer, not a gap.
-      s.lastBootPending = { requestId: msg.requestId, prev: s.lastBootPending ? s.lastBootPending.prev : s.lastBoot }
-      s.lastBoot = { booterClass, at: Date.now() }
+      noteColdBoot(boot.session, msg.requestId, booterClass, Date.now())
     }
     // Tracked by the socket it actually goes to (#885): a rebind invalidates only the boots
     // tied to the replaced socket, so a boot dispatched after the rebind stays answerable.
@@ -2375,7 +2370,7 @@ export class RelayServer {
       const session = this.sessions.get(pending.sessionId)
       const boot = pending.errorType === 'device:boot-error'
       // The agent that would have answered is gone, so nothing else will settle the record this boot made.
-      if (session && boot) this.undoLastBoot(session, pending.requestId)
+      if (session && boot) undoLastBoot(session, pending.requestId)
       // `sendTo` skips a socket that is not OPEN, and a session nobody has joined has no
       // `browserSocket` at all — either way the entry is still gone, so nothing later answers
       // a request nobody holds.
@@ -2656,8 +2651,7 @@ export class RelayServer {
     if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
     this.sessions.updateDeviceStatus(s.id, listed)
     if (listed === 'shutdown') {
-      s.lastBoot = undefined
-      s.lastBootExpired = undefined
+      forgetLastBoot(s)
       s.evictingAt = undefined
       this.sessions.setDeviceServiceTier(s.id, undefined)
       this.forgetInstall(s, 'The device shut down')
@@ -3271,34 +3265,6 @@ export class RelayServer {
     })
   }
 
-  /**
-   * Put `lastBoot` right once the agent says what the boot was. A boot charged cold that found the device running
-   * started nothing, so the record goes back; a boot let through warm that had to start the device after all is
-   * the holder's.
-   */
-  private settleLastBoot(session: Session, requestId: string | undefined, cold: boolean | undefined): void {
-    const pending = session.lastBootPending
-    if (pending && pending.requestId === requestId) {
-      if (cold === false) session.lastBoot = pending.prev
-      session.lastBootPending = undefined
-    } else if (cold === true) {
-      const expired = session.lastBootExpired?.requestId === requestId ? session.lastBootExpired : undefined
-      const booterClass = expired?.booterClass ?? (isAiClientKind(session.holderKind) ? 'automated' : 'interactive')
-      session.lastBoot = { booterClass, at: Date.now() }
-      // An earlier boot of this session brought the device up while a newer one is still out: that newer one
-      // turning out warm must fall back to this, not to before either.
-      if (pending) pending.prev = session.lastBoot
-    }
-  }
-
-  /** A boot that did not bring the device up (failed, or stranded by a rebind) says nothing about who started it. */
-  private undoLastBoot(session: Session, requestId: string | undefined): void {
-    if (session.lastBootPending && session.lastBootPending.requestId === requestId) {
-      session.lastBoot = session.lastBootPending.prev
-      session.lastBootPending = undefined
-    }
-  }
-
   /** How many automation devices this Mac may keep up: `TAPFLOW_MAX_AUTOMATED_DEVICES`, else from its memory, else
    *  no cap while no agent there has reported any. */
   private automatedCap(onHost: Session[]): number {
@@ -3318,15 +3284,7 @@ export class RelayServer {
 
   private capacityDevices(onHost: Session[]): CapacityDevice[] {
     const now = Date.now()
-    // A boot nobody has answered within the correlator's TTL is taken as not having happened. Checked here rather
-    // than on that timer, which a leave or an end clears with the session's other state while the record stays;
-    // a late ready still records the boot again (`settleLastBoot` on `cold: true`).
-    for (const s of onHost) {
-      if (s.lastBootPending && s.lastBoot && now - s.lastBoot.at >= this.pendingBootTtlMs) {
-        s.lastBootExpired = { requestId: s.lastBootPending.requestId, booterClass: s.lastBoot.booterClass }
-        this.undoLastBoot(s, s.lastBootPending.requestId)
-      }
-    }
+    for (const s of onHost) expireLastBoot(s, now, this.pendingBootTtlMs)
     return onHost
       // A device being shut down to make room is neither up nor available, until the agent says otherwise.
       .filter((s) => s.evictingAt === undefined || now - s.evictingAt >= this.evictionGraceMs)
