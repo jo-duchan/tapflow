@@ -6,7 +6,7 @@ import http from 'http'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb } from '../db'
 
-// `handleRequest` fell through to `serveStatic` whenever the router did not match, and `serveStatic` serves
+// `handleRequest` fell through to `StaticFiles.serve` whenever the router did not match, and `StaticFiles.serve` serves
 // `index.html` as the SPA fallback. A misspelled or removed endpoint therefore answered `200` with the
 // dashboard's page, so a script saw success and an HTML body where it expected a 404 (#1363).
 //

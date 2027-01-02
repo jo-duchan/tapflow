@@ -13,7 +13,7 @@ import { signJwt } from '../middleware/auth'
 // is the event loop standing still for the length of the call, while other requests wait.
 //
 // Both `fs.existsSync` and `fs.statSync` are spied on so neither synchronous stat call can return
-// to `serveStatic` or `serveUpload`. Directories are also tested on both paths: `fs.promises.stat`
+// to `StaticFiles.serve` or `serveUpload`. Directories are also tested on both paths: `fs.promises.stat`
 // resolves for a directory, so `fileExists` must check `isFile()` or `createReadStream` fails with
 // `EISDIR` after headers are sent.
 //
@@ -156,7 +156,7 @@ describe('the static path makes no synchronous stat calls', () => {
   })
 
   it.each(['/assets', '/assets/'])('falls back to root index.html when %s names an existing directory', async (reqPath) => {
-    // Mutation: dropping `.isFile()` from `fileExists` makes `serveStatic` treat the directory as
+    // Mutation: dropping `.isFile()` from `fileExists` makes `StaticFiles.serve` treat the directory as
     // a regular file, write 200, and fail `EISDIR` on `createReadStream` (resetting the connection).
     const sync = trackSyncFs()
     const res = await httpGet(port, reqPath, { 'Accept-Encoding': 'identity' })
@@ -189,7 +189,7 @@ describe('the static path makes no synchronous stat calls', () => {
   // is parked, and the handler is released only after the server has confirmed that the response
   // is closed. Nothing here depends on how fast the machine is.
   //
-  // Mutation: drop the `if (res.destroyed) return` guard in `serveStatic`. The read stream is
+  // Mutation: drop the `if (res.destroyed) return` guard in `StaticFiles.serve`. The read stream is
   // opened on a response nobody is listening to, and the list below is no longer empty.
   it('does not open a read stream when the client goes away during the stat', async () => {
     // The server's own signal that the connection is gone: the response emits `close` when the
@@ -237,6 +237,41 @@ describe('the static path makes no synchronous stat calls', () => {
     await new Promise((r) => setTimeout(r, 50))
 
     expect(opened.filter((p) => p.startsWith(pub))).toEqual([])
+  })
+
+  it('names the type by extension, and calls one it does not know HTML', async () => {
+    fs.writeFileSync(path.join(pub, 'notes.unknown'), 'x')
+    expect((await httpGet(port, '/assets/plain.js')).headers['content-type']).toBe('application/javascript')
+    expect((await httpGet(port, '/notes.unknown')).headers['content-type']).toBe('text/html')
+  })
+
+  // `pipe` only unpipes its source when the destination goes, so the stream would keep its file open for good.
+  //
+  // Mutation: drop `res.on('close', () => { rs.destroy() })` in `StaticFiles.serve`. The stream never closes.
+  it('closes the file when the client goes away halfway through it', async () => {
+    // More than the socket buffers hold, so the stream is still open when the client leaves.
+    fs.writeFileSync(path.join(pub, 'assets', 'large.js'), Buffer.alloc(32 * 1024 * 1024))
+    const realCreateReadStream = fs.createReadStream
+    let ended = false
+    let closed: Promise<void> | null = null
+    vi.spyOn(fs, 'createReadStream').mockImplementation(((p: fs.PathLike) => {
+      const rs = realCreateReadStream(p)
+      rs.once('end', () => { ended = true })
+      closed = new Promise((resolve) => { rs.once('close', () => resolve()) })
+      return rs
+    }) as unknown as typeof fs.createReadStream)
+
+    await new Promise<void>((resolve) => {
+      const req = http.get({ host: '127.0.0.1', port, path: '/assets/large.js' }, (res) => {
+        res.once('data', () => { req.destroy(); resolve() })
+        res.on('error', () => {})
+      })
+      req.on('error', () => {})
+    })
+
+    expect(closed).not.toBeNull()
+    await closed
+    expect(ended).toBe(false)
   })
 
   it('answers 404 when there is no index.html to fall back to', async () => {
