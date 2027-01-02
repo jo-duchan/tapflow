@@ -4348,7 +4348,7 @@ describe('AndroidAgent', () => {
       })
     })
 
-    // `handleKeyInput` resolves without sending anything in two branches. Judging by "did it throw"
+    // `KeyPresses.press` resolves without sending anything in two branches. Judging by "did it throw"
     // reproduced the very lie this change removes.
     describe('input — key outcomes', () => {
       // #1126: any chord is held as asked on Android 13+; it used to be refused, as a request tapflow does not make.
