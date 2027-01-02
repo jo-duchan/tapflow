@@ -298,8 +298,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'never',
       // `forwardToWatchers`: one text for every watcher, of the agent's frame as it arrived.
       'raw',
-      // HTTP bodies: the log buffer, and the relay's status.
-      'this.logBuffer.slice(-lines)',
+      // An HTTP body: the relay's status.
       '{…}',
     ].sort())
   })

@@ -209,11 +209,11 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
   })
 
   // A heartbeat termination used to leave no trace, so an agent drop could not be told apart from a network
-  // loss afterwards. These pin what `tapflow logs` (the `pushLog` buffer) now records.
+  // loss afterwards. These pin what `tapflow logs` (`RelayLog`) now records.
   describe('diagnostics', () => {
     let server: RelayServer
     type Diag = HeartbeatInternals & {
-      logBuffer: string[]
+      log: { lines: string[] }
       wsRoles: Map<object, 'agent' | 'browser' | 'stream'>
       agentNames: WeakMap<object, string>
       lastSweepAt: number
@@ -231,7 +231,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       diag(server).lastPongAt.set(sock, Date.now() - 52_000)
       sweep(server, [sock])
       expect(sock.terminate).toHaveBeenCalledTimes(1)
-      expect(diag(server).logBuffer.join('\n')).toMatch(/heartbeat terminated agent mac-mini — last pong 52s ago/)
+      expect(diag(server).log.lines.join('\n')).toMatch(/heartbeat terminated agent mac-mini — last pong 52s ago/)
     })
 
     // A relay waking from sleep finds every socket stale at once; one line per browser tab would push the
@@ -243,7 +243,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       diag(server).wsRoles.set(socks[2], 'stream')
       for (const s of socks) setAlive(server, s, false)
       sweep(server, socks)
-      const lines = diag(server).logBuffer.filter((l) => l.includes('heartbeat terminated'))
+      const lines = diag(server).log.lines.filter((l) => l.includes('heartbeat terminated'))
       expect(lines).toHaveLength(1)
       expect(lines[0]).toMatch(/heartbeat terminated 2 browser, 1 stream socket\(s\)/)
     })
@@ -253,7 +253,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       diag(server).wsRoles.set(sock, 'agent')
       setAlive(server, sock, true)
       sweep(server, [sock])
-      expect(diag(server).logBuffer.some((l) => l.includes('heartbeat'))).toBe(false)
+      expect(diag(server).log.lines.some((l) => l.includes('heartbeat'))).toBe(false)
     })
 
     // A sweep that runs late means the relay itself was held (or the machine slept), and the pongs it
@@ -261,9 +261,9 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     it('notes a sweep that ran more than half an interval late', () => {
       const base = diag(server).lastSweepAt
       diag(server).noteLateSweep(base + 30_000)
-      expect(diag(server).logBuffer.some((l) => l.includes('sweep ran'))).toBe(false)
+      expect(diag(server).log.lines.some((l) => l.includes('sweep ran'))).toBe(false)
       diag(server).noteLateSweep(base + 30_000 + 50_000)
-      expect(diag(server).logBuffer.join('\n')).toMatch(/heartbeat sweep ran 20s late — the relay was stalled or the system slept/)
+      expect(diag(server).log.lines.join('\n')).toMatch(/heartbeat sweep ran 20s late — the relay was stalled or the system slept/)
     })
 
     const port = () => (server.address() as { port: number }).port
@@ -277,7 +277,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
 
     it('records an agent connecting, so a close line is not the last word on it', async () => {
       const ws = await register('mac-mini')
-      expect(diag(server).logBuffer.join('\n')).toMatch(/agent connected: mac-mini \(ios\)/)
+      expect(diag(server).log.lines.join('\n')).toMatch(/agent connected: mac-mini \(ios\)/)
       ws.close()
     })
 
@@ -288,8 +288,8 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       const firstClosed = new Promise<void>((r) => first.on('close', () => r()))
       const second = await register('mac-mini')
       await firstClosed
-      await vi.waitFor(() => expect(diag(server).logBuffer.join('\n')).toMatch(/agent socket replaced: mac-mini/))
-      expect(diag(server).logBuffer.some((l) => /agent socket closed: mac-mini/.test(l))).toBe(false)
+      await vi.waitFor(() => expect(diag(server).log.lines.join('\n')).toMatch(/agent socket replaced: mac-mini/))
+      expect(diag(server).log.lines.some((l) => /agent socket closed: mac-mini/.test(l))).toBe(false)
       second.close()
     })
 
@@ -301,7 +301,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       diag(server).runHeartbeat()
       await closed
       await new Promise((r) => setTimeout(r, 50))
-      expect(diag(server).logBuffer.filter((l) => l.includes('mac-mini') && /terminated|closed/.test(l))).toHaveLength(1)
+      expect(diag(server).log.lines.filter((l) => l.includes('mac-mini') && /terminated|closed/.test(l))).toHaveLength(1)
     })
 
     it('logs an agent socket closing, with its name and close code', async () => {
@@ -310,13 +310,13 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'mac-mini', devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(ws) // agent:registered
       ws.close(1001, 'going away')
-      await vi.waitFor(() => expect(diag(server).logBuffer.join('\n')).toMatch(/agent socket closed: mac-mini \(code 1001 going away, last pong \d+s ago\)/))
+      await vi.waitFor(() => expect(diag(server).log.lines.join('\n')).toMatch(/agent socket closed: mac-mini \(code 1001 going away, last pong \d+s ago\)/))
     })
 
     it('logs no agent closes when the relay itself is stopping', async () => {
       const ws = await register('mac-mini')
       const closed = new Promise<void>((r) => ws.on('close', () => r()))
-      const buf = diag(server).logBuffer
+      const buf = diag(server).log.lines
       await server.stop()
       await closed
       expect(buf.some((l) => l.includes('agent socket closed'))).toBe(false)
