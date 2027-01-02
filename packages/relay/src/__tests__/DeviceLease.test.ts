@@ -66,6 +66,8 @@ describe('DeviceLease', () => {
     return Object.assign(sessions.get(id!)!, more)
   }
   const ours = (at = 1): Partial<Session> => ({ deviceStatus: 'booted', lastBoot: { booterClass: 'automated', at } })
+  const report = (s: Session, memUsedMB: number, cpuPercent: number, reportedAt = 1) =>
+    resources.set(s.agentSocket, { cpuPercent, memUsedMB, memTotalMB: 100, reportedAt } as AgentResources)
   const ask = (payload: object = {}): Record<string, unknown> => {
     lease.request(client, { type: 'device:lease', requestId: 'r', payload: { platform: 'ios', ...payload } } as never)
     const [msg, ...more] = client.send.mock.calls.splice(0).map(([m]) => JSON.parse(String(m)) as Record<string, unknown>)
@@ -164,9 +166,6 @@ describe('DeviceLease', () => {
       expect(capacity.planFor).toHaveBeenCalled()
     })
 
-    const report = (s: Session, memUsedMB: number, cpuPercent: number, reportedAt = 1) =>
-      resources.set(s.agentSocket, { cpuPercent, memUsedMB, memTotalMB: 100, reportedAt } as AgentResources)
-
     it('takes the Mac with more memory, then the idler, then the one automation uses less', () => {
       const [a, b] = [device('a'), device('b')]
       report(a, 50, 5)
@@ -209,8 +208,10 @@ describe('DeviceLease', () => {
       expect(ask()).toMatchObject({ type: 'device:leased' })
     })
 
-    it('is given some when its memory is critical', () => {
-      const s = device('a')
+    it('is given some when its memory is critical, the one that needs the least of several', () => {
+      report(device('a'), 90, 5)
+      const s = device('b')
+      report(s, 80, 5)
       boots.wouldRefuseAutomated.mockReturnValue('host-booting')
       expect(ask()).toMatchObject({ reason: 'host-booting' })
       expect(capacity.freeOneForMemory).not.toHaveBeenCalled()
