@@ -9,7 +9,7 @@ import { initDb, closeDb } from '../db'
 // `StaticFiles.serve` joined the raw request target onto `publicDir` and read whatever that named, so an
 // unauthenticated `GET /../../etc/passwd` returned the file — the JWT secret (`jwt-secret` in the data
 // directory, `.env`, or `/proc/self/environ`) and the database beside it were enough to forge any member's
-// session. `serveUpload` had the containment check since #173; this handler never got it.
+// session. `UploadedFiles.serve` had the containment check since #173; this handler never got it.
 //
 // **Sent over a raw socket, not `http.get`.** Most clients collapse `/../` before sending, which would test
 // the client. The request line has to reach the relay byte-for-byte, as it does from `curl --path-as-is`

@@ -1,6 +1,6 @@
 import fs from 'fs'
 
-// What the two handlers that answer with a file from disk share: `StaticFiles`, and the relay's uploads.
+// What the two handlers that answer with a file from disk share: `StaticFiles` and `UploadedFiles`.
 
 /**
  * Async regular-file check for the static and upload paths.
@@ -11,7 +11,7 @@ import fs from 'fs'
  * Only regular files (`stats.isFile()`) count as servable: a directory path (e.g. `/assets/`
  * or `/uploads/builds`) would otherwise pass the check, write HTTP 200, and fail `EISDIR`
  * when `createReadStream` opens it — skipping `StaticFiles`'s `<dir>/index.html` and SPA
- * fallback and destroying `serveUpload`'s socket instead of returning 404.
+ * fallback and destroying `UploadedFiles`'s socket instead of returning 404.
  */
 export async function fileExists(filePath: string): Promise<boolean> {
   try {
