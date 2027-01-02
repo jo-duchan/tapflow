@@ -68,7 +68,7 @@ function setup(at?: Step) {
   const network = (internals as unknown as { networkRequests: NetworkRequests }).networkRequests
   const clearAtBoot = vi.spyOn(network, 'clearAtBoot').mockImplementation(() => step('network', undefined))
   const stubs = {
-    pickFreeGrpcPort: vi.fn(() => step('port', 18600)),
+    grpcPorts: { reserve: vi.fn(() => step('port', 18600)), release: vi.fn() },
     dataClear: { lateClears: vi.fn(() => step('late clears', undefined)) },
     deviceLean: { reconcile: vi.fn(async () => {}) }, observation: { boot: vi.fn() },
   }
