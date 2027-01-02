@@ -3,7 +3,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer, clientClaimOf } from '../RelayServer'
+import { RelayServer } from '../RelayServer'
+import { clientClaimOf } from '../Ownership'
 import { DEVICE_NOT_SESSIONS } from '../refusals'
 import { initDb, closeDb } from '../db'
 import { waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
@@ -91,6 +92,7 @@ describe('the client id in the upgrade URL', () => {
     expect(clientClaimOf(undefined)).toBeNull()
     expect(clientClaimOf('//')).toBeNull()
     expect(clientClaimOf('//?client=x')).toBe('x')
+    expect(clientClaimOf('/??client=x')).toBe('x')
   })
 
   it('keeps the relay up when a connection upgrades on `//`', async () => {

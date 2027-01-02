@@ -15,12 +15,12 @@ import { makePasswordHash } from '../lib/adminAccount'
 import { getJwtSecret } from '../lib/config'
 import { WS_AGENT_OWNER_REASON, WS_REJECT_REASON, WS_SCOPE_REASON, WS_TOKEN_GONE_REASON, WS_ACCESS_CHANGED_REASON } from '../lib/connectionAuth'
 import { barrier, waitForMessage, waitForOpen, waitForType } from '@tapflowio/test-utils'
-import type { AgentRegistered } from '@tapflowio/protocol'
+import type { AgentRegistered, DeviceBoot } from '@tapflowio/protocol'
 
 // An open socket keeps only the access its credential still has. Every remote socket here arrives
 // through the tunnel listener, which is remote by construction; the heartbeat is 30 s and never fires
 // inside a test, so a close observed after a team or token write is the write's own `onAuthChanged`,
-// and a close observed after `runHeartbeat()` is the sweep.
+// and a close observed after `HeartbeatSweep.run` is the sweep.
 //
 // The grace window is set to a minute, so a session that ends within the test ended because the relay
 // skipped the hold, not because the hold ran out.
@@ -30,9 +30,9 @@ import type { AgentRegistered } from '@tapflowio/protocol'
 // - `onAuthChanged()` removed from one handler (update member / delete member / revoke token /
 //   invitation accept) → that handler's case: nothing closes within the wait.
 // - the `jwtExp` / `expires_at` checks dropped → the two sweep cases.
-// - `revokedSockets` taken out of `holdAgentSocket` → the viewer sees `session:agent-away`, not
+// - `isRevoked` taken out of `AgentSockets.disconnected` → the viewer sees `session:agent-away`, not
 //   `session:terminated`, in the demotion case.
-// - the try/catch around `handleConnection`'s auth block removed → the database-fault case (the throw
+// - the try/catch in `SocketCredentials.admit` removed → the database-fault case (the throw
 //   is uncaught and fails the run); the one around `/uploads` → the upload fault case.
 // - the sweep closing unconditionally → the two negative controls.
 // - token expiry compared as text again (`pat.expires_at > datetime('now')`) → the token-expiry sweep case
@@ -147,7 +147,7 @@ describe('open sockets are re-validated', () => {
   /** Moves the clock past `exp` (seconds). Waiting it out needed a token of a second or less, which a busy machine could
    *  see expire before the socket had connected. Short of what the sweep takes for a dead socket (45 s). */
   const passExpiry = (exp: number) => { vi.useFakeTimers({ toFake: ['Date'], now: exp * 1000 }) }
-  const runHeartbeat = () => (server as unknown as { runHeartbeat: () => void }).runHeartbeat()
+  const runHeartbeat = () => (server as unknown as { heartbeat: { run: () => void } }).heartbeat.run()
 
   /** A remote agent on `ownerId`'s agent token, and a local viewer holding its session. */
   async function remoteAgentWithViewer(ownerId: number, scope = 'agent') {
@@ -479,13 +479,25 @@ describe('open sockets are re-validated', () => {
 
   // A socket that has not sent its first frame is re-judged as a fresh handshake: demoted while
   // waiting, its `view,agent` token may now browse only. Mutation: the grants refresh in
-  // `revalidateSockets` removed → the register goes through.
+  // `SocketCredentials.revalidate` removed → the register goes through.
   it('a view,agent socket whose owner is demoted before its first frame cannot register', async () => {
     const token = seedToken(2, 'view,agent')
     const pending = await remote({ authorization: `Bearer ${token.raw}` })
     expect((await request(relayPort, 'PATCH', '/api/v1/team/members/2', adminCookie, { role: 'Developer' })).status).toBe(200)
     const closed = closedWithin(pending)
     register(pending, 'demoted-before-first-frame')
+    expect(await closed).toEqual({ code: 1008, reason: WS_AGENT_OWNER_REASON })
+  })
+
+  // Registered, the same token rests on `agent` and its owner's Admin role: `view` alone does not keep it. Mutation:
+  // the sweep told no role → judged as a socket yet to introduce itself, and left open.
+  it('an agent registered on a view,agent token is closed when its owner is demoted', async () => {
+    const token = seedToken(2, 'view,agent')
+    const agent = await remote({ authorization: `Bearer ${token.raw}` })
+    register(agent, 'demoted-after-register')
+    await waitForMessage<AgentRegistered>(agent)
+    const closed = closedWithin(agent)
+    expect((await request(relayPort, 'PATCH', '/api/v1/team/members/2', adminCookie, { role: 'Developer' })).status).toBe(200)
     expect(await closed).toEqual({ code: 1008, reason: WS_AGENT_OWNER_REASON })
   })
 
@@ -508,17 +520,16 @@ describe('open sockets are re-validated', () => {
 
   interface Internals {
     wss: { clients: Set<WebSocket> }
-    principals: WeakMap<WebSocket, { via: string; patId?: number }>
-    closeForAuth: (ws: WebSocket, reason: string) => void
+    credentials: { principals: WeakMap<WebSocket, { via: string; patId?: number }>; closeForAuth: (ws: WebSocket, reason: string) => void }
     sessions: { get: (id: string) => { browserSocket: WebSocket | null } | undefined; getResources: (ws: WebSocket) => unknown }
   }
   const internals = () => server as unknown as Internals
   const serverSideOf = (patId: number) =>
-    [...internals().wss.clients].find((ws) => internals().principals.get(ws)?.patId === patId)!
+    [...internals().wss.clients].find((ws) => internals().credentials.principals.get(ws)?.patId === patId)!
 
   // Once the relay has closed a socket for its credential, nothing that socket sends counts — even
   // frames that arrive before the peer's close reply. Driven on the server-side socket directly, so the
-  // frame lands after the close for certain. Mutation: the `revokedSockets` check at the top of the
+  // frame lands after the close for certain. Mutation: the `isRevoked` check at the top of the
   // message handler removed → the session is bound to the closed socket.
   it('frames from a socket closed for its credential are dropped', async () => {
     const local = new WebSocket(`ws://127.0.0.1:${relayPort}`)
@@ -530,7 +541,7 @@ describe('open sockets are re-validated', () => {
     const token = seedToken(4, 'view')
     await remote({ authorization: `Bearer ${token.raw}` })
     const serverWs = serverSideOf(token.id)
-    internals().closeForAuth(serverWs, 'test')
+    internals().credentials.closeForAuth(serverWs, 'test')
     serverWs.emit('message', Buffer.from(JSON.stringify({ type: 'session:start', sessionId })), false)
     expect(internals().sessions.get(sessionId)?.browserSocket ?? null).toBeNull()
   })
@@ -550,6 +561,25 @@ describe('open sockets are re-validated', () => {
     expect((await request(relayPort, 'DELETE', `/api/v1/tokens/${token.id}`, { Cookie: cookieFor(2) })).status).toBe(204)
     await serverClosed
     expect(internals().sessions.getResources(serverWs)).toBeUndefined()
+  })
+
+  // The agent scales the picture down for a viewer outside the network, and only the relay knows who is.
+  it.each([['outside', '8.8.8.8', true], ['inside', '192.168.0.7', false]])('tells the agent a viewer %s the network boots', async (_where, address, external) => {
+    const local = new WebSocket(`ws://127.0.0.1:${relayPort}`)
+    sockets.push(local)
+    await waitForOpen(local)
+    register(local, 'external-boot')
+    const { registeredSessions: [session] } = await waitForMessage<AgentRegistered>(local)
+    const token = seedToken(4, 'view')
+    const addressed = server as unknown as { remoteAddressOf: () => string }
+    addressed.remoteAddressOf = () => address
+    const viewer = new WebSocket(`ws://127.0.0.1:${relayPort}`, { headers: { authorization: `Bearer ${token.raw}` } })
+    sockets.push(viewer)
+    await waitForOpen(viewer)
+    delete (addressed as { remoteAddressOf?: unknown }).remoteAddressOf
+    viewer.send(JSON.stringify({ type: 'session:start', sessionId: session!.sessionId }))
+    viewer.send(JSON.stringify({ type: 'device:boot', sessionId: session!.sessionId, requestId: 'b1', payload: { deviceId: session!.deviceId } }))
+    expect((await waitForType<DeviceBoot>(local, 'device:boot')).payload).toMatchObject({ external })
   })
 
   it('a local socket is never re-validated', async () => {
