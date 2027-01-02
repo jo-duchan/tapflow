@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
 import { runFlow, waitForStableScreen, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
@@ -66,6 +66,13 @@ const iosChrome = (...buttons: ChromeButton[]): ChromeData => ({
   screenCornerRadius: 0, logicalWidth: 1, logicalHeight: 1, buttons,
 })
 
+let neverStopped = false
+// A run turns the throw below into a failed step, which a test that expects a failure would take for the one it meant.
+afterEach(() => {
+  const hung = neverStopped
+  neverStopped = false
+  if (hung) throw new Error('the engine never stopped waiting')
+})
 /** A clock that only moves when slept on: for a run whose touch waits out a screen change (#1505) not to wait in real time. */
 const virtualClock = () => {
   let now = 0, sleeps = 0
@@ -76,6 +83,7 @@ const virtualClock = () => {
     sleep: async (ms: number) => {
       if (++sleeps > 100_000) {
         sleeps = 0 // the tests after it share this clock
+        neverStopped = true
         throw new Error('the engine never stopped waiting')
       }
       now += ms
