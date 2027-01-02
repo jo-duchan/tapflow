@@ -1,7 +1,11 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { WebSocket } from 'ws'
 import type { ParseFailure } from '@tapflowio/protocol/validate'
 import { InboundRejections } from '../InboundRejections'
+
+// The logger fixes its level when it loads, so a debug line is seen here and not on the console.
+const logger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
+vi.mock('@tapflowio/agent-core', async (original) => ({ ...await original<object>(), createLogger: () => logger }))
 
 // What it writes, and when, on a clock of its own. That the relay calls it for each refused frame, on a real socket, is
 // `inboundRejectionLog.test.ts`.
@@ -13,16 +17,14 @@ const NOT_AN_OBJECT: ParseFailure = { ok: false, reason: 'not-an-object' }
 describe('InboundRejections', () => {
   let at: number
   let rejections: InboundRejections
-  let warn: ReturnType<typeof vi.spyOn>
   const socket = () => ({}) as WebSocket
-  const warned = (): string[] => warn.mock.calls.map((c: unknown[]) => String(c[0]))
+  const warned = (): string[] => logger.warn.mock.calls.map((c) => String(c[0]))
 
   beforeEach(() => {
     at = 1_000_000
     rejections = new InboundRejections(() => at)
-    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const level of Object.values(logger)) level.mockClear()
   })
-  afterEach(() => { warn.mockRestore() })
 
   it('holds a socket to one line until a second has passed, and the next line counts what it held', () => {
     const ws = socket()
@@ -51,9 +53,11 @@ describe('InboundRejections', () => {
     expect(warned()[0]).toContain('(+1 more')
   })
 
-  it('does not warn of an unknown type, which shares the window', () => {
+  it('leaves an unknown type at debug, and it shares the window', () => {
     const ws = socket()
     rejections.log(ws, UNKNOWN)
+    expect(logger.debug.mock.calls).toEqual([['[tapflow] inbound frame of unknown type made:up — dropped']])
+    expect(logger.info).not.toHaveBeenCalled()
     rejections.log(ws, MISMATCH)
     expect(warned()).toEqual([])
     // Another socket's window is its own.

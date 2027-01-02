@@ -38,9 +38,9 @@ function describeRejection(failure: ParseFailure, suppressed: number): string | 
  * `RelayServer.forwardUnacked`, with the reason written beside it. A single module-level timestamp would fix the
  * volume and break the diagnostic: one noisy socket would silence the *other* socket's first bad
  * frame, which is the skewed-client case the log exists for. So the state is keyed by socket, in a
- * `WeakMap` that needs no cleanup, and **the first rejection from any socket is always written** —
- * the one that names the skew is never the hundredth. What is dropped is only repetition, and the
- * next line says how much.
+ * `WeakMap` that needs no cleanup, and **no socket's first rejection is held back by another's** —
+ * the one that names the skew is never the hundredth. What is dropped is what the same socket sent within
+ * a second of its last, a frame with no line of its own included, and the next line says how much.
  *
  * `unknown-type` stays at debug: eleven relay-produced literals land here whenever a client echoes
  * one back, and none of them is a defect. It shares the throttle so turning debug on cannot
