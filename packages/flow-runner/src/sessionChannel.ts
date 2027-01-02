@@ -838,8 +838,8 @@ export abstract class SessionChannel {
   /**
    * Turn the device to `orientation`, resolving once a chrome says it is held that way. Sends nothing when the latest
    * chrome already does. Waits for **the chrome that names the target**, not the first one: an Android body coming
-   * upright sends two to four on the way (measured). The waiter is registered before the turn is sent, so a fast
-   * answer is not missed. Not the app's orientation — a portrait-locked app stays portrait, and that is right: the
+   * upright sends two to four on the way (measured). The turn is sent and its waiter registered in the same tick, so a
+   * fast answer is not missed. Not the app's orientation — a portrait-locked app stays portrait, and that is right: the
    * step turns the device, as the dashboard's Rotate does.
    */
   async setOrientation(sessionId: string, orientation: 'portrait' | 'landscape', timeoutMs: number): Promise<void> {
