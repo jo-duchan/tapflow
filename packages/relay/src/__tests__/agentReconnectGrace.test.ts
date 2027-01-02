@@ -189,7 +189,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   })
 
   it('does not replay the gone agent\'s state to a viewer joining inside the window', async () => {
-    // `handleSessionStart` replays chrome, device info and `device:ready`. All three describe the
+    // `SessionSeats.start` replays chrome, device info and `device:ready`. All three describe the
     // process that just died, and nothing clears them during the hold.
     const first = await register()
     const sessionId = first.byDevice.get('devA')!

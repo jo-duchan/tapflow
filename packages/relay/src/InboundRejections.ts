@@ -35,7 +35,7 @@ function describeRejection(failure: ParseFailure, suppressed: number): string | 
  * **Throttled per socket, and the "per socket" is the whole design.** A first draft wrote one line
  * per rejected frame, on the direction a viewer with devtools controls and at the rate a gesture
  * produces — the unbounded, attacker-driven log volume the relay already refuses at
- * `RelayServer.forwardUnacked`, with the reason written beside it. A single module-level timestamp would fix the
+ * `InputRelay.pass`, with the reason written beside it. A single module-level timestamp would fix the
  * volume and break the diagnostic: one noisy socket would silence the *other* socket's first bad
  * frame, which is the skewed-client case the log exists for. So the state is keyed by socket, in a
  * `WeakMap` that needs no cleanup, and **no socket's first rejection is held back by another's** —

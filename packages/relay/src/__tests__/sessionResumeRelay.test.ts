@@ -143,6 +143,16 @@ describe('a device waiting for its owner, through the relay', () => {
     expect(mine.waiting).toBeUndefined()
   })
 
+  it('says nothing to an owner who shut it down themselves, from another browser', async () => {
+    const laptop = await aliceDropped()
+    laptop.send(JSON.stringify({ type: 'device:shutdown', sessionId, payload: { deviceId: 'dev-1' } }))
+    await waitForType(agent, 'device:shutdown')
+
+    const mine = await device(laptop)
+    expect(mine.endedBy).toBeUndefined()
+    expect(mine.waiting).toBeUndefined()
+  })
+
   // Refused because the agent is away. Counting it would tell the owner the device was taken while it still waits.
   it('ends nothing on a shutdown that was refused', async () => {
     const laptop = await aliceDropped()

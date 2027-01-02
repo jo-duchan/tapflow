@@ -3,7 +3,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer, IDR_REQUEST_THROTTLE_MS, ownerKeyFor } from '../RelayServer'
+import { RelayServer, ownerKeyFor } from '../RelayServer'
+import { IDR_REQUEST_THROTTLE_MS } from '../StreamRelay'
 import { signJwt, hashPat } from '../middleware/auth'
 import type { JoinResult } from '../SessionManager'
 import { initDb, closeDb, getDb } from '../db'
@@ -359,8 +360,8 @@ describe('session ownership seam', () => {
 
   function networkRequesterFor(sessionId: string): NetworkRequester | undefined {
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     return requesters.get(sessionId)
   }
 
@@ -398,7 +399,7 @@ describe('session ownership seam', () => {
 
   it('asks nothing for a session that never announced a ready device', async () => {
     // The control. Without it the assertion above passes on a relay that fires the request from the
-    // top of `handleSessionStart`, which would reach a session with no device at all.
+    // top of `SessionSeats.start`, which would reach a session with no device at all.
     //
     // Mutation: hoisting the call out of the `readySent` block fails here.
     const { agent, sessionIds } = await registerAgent('seam-net-2', 1, NETWORK_AGENT)
@@ -431,8 +432,8 @@ describe('session ownership seam', () => {
 
     const reached = vi.fn()
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const observedRequester = Object.assign(
       () => { reached(); requester!() },
       { dispose: () => requester!.dispose() },
@@ -503,8 +504,8 @@ describe('session ownership seam', () => {
     await rejoin(sessionId, first)
 
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const retained: NetworkRequester = Object.assign(vi.fn(), { dispose: vi.fn() })
     requesters.set(sessionId, retained)
 
@@ -611,7 +612,7 @@ describe('session ownership seam', () => {
     // assertions below depend on, so they could run before the binary handler had written the maps.
     await barrier(stream)
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     for (const name of ['idrRequesters', 'droppers', 'dropHandlers']) {
       expect(maps[name]!.has(sessionId), `${name} has no entry, so clearing it proves nothing`).toBe(true)
     }
@@ -651,7 +652,7 @@ describe('session ownership seam', () => {
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     expect(maps['idrRequesters']!.has(sessionId), 'the re-join created no entry').toBe(true)
 
     const closed = new Promise<void>((r) => agent.on('close', () => r()))

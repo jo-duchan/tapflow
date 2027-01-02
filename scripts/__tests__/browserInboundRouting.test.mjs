@@ -23,8 +23,20 @@ const relayFiles = sources('packages/relay/src')
 const relaySrc = relayFiles.map((f) => readFileSync(join(root, f), 'utf8')).join('\n')
 const protocolSrc = readFileSync(join(root, 'packages/protocol/src/index.ts'), 'utf8')
 
-/** Case labels whose block forwards to a browser socket. Labels fall through — two of these blocks
- *  carry thirteen and three labels — so they are accumulated until a block actually opens, and the
+/** The body of the method a `this.field.method(…)` statement calls, by the class the field is declared with. Empty for
+ *  anything else, so a method this cannot find reads as not forwarding, which the completeness check reports. */
+function calledMethod(src, statement) {
+  const call = statement.match(/^this\.(\w+)\.(\w+)\(/)
+  const type = call && src.match(new RegExp(`^  private readonly ${call[1]}: (\\w+)$`, 'm'))?.[1]
+  const from = type ? src.indexOf(`\nexport class ${type} {\n`) : -1
+  if (from === -1) return ''
+  const body = src.slice(from, src.indexOf('\n}\n', from))
+  const at = body.indexOf(`\n  ${call[2]}(`)
+  return at === -1 ? '' : body.slice(at, body.indexOf('\n  }\n', at))
+}
+
+/** Case labels whose block forwards to a browser socket. Labels fall through — one of these blocks
+ *  carries eleven labels — so they are accumulated until a block actually opens, and the
  *  block is then read by counting braces rather than by a lazy regex. A regex that stopped at the
  *  first `}` would end at the inner `if`, miss the `send`, and silently report the block as not
  *  forwarding: the direction that makes this check pass while covering nothing. */
@@ -58,6 +70,16 @@ function forwardedToBrowser(src) {
         pending = []
         depth = 1
         body = ''
+        continue
+      }
+      const oneLine = line.slice(label[0].length).replace(/\/\/.*$/, '').trim()
+      if (oneLine) {
+        // `case 'x': this.field.method(…); break`: what it does is in that method. Not carried to the next label: the
+        // block after it would answer for it.
+        if (FORWARD_TO_BROWSER.test(oneLine) || FORWARD_TO_BROWSER.test(calledMethod(src, oneLine))) {
+          for (const l of pending) found.add(l)
+        }
+        pending = []
       }
       continue
     }
@@ -215,12 +237,35 @@ describe('browser-inbound routing matches the protocol union', () => {
   // empty set. L2 shipped exactly that mistake in the other direction — a lazy regex truncated a
   // nested literal to 6 of 11 fields and the by-name assertion passed anyway.
   it('the parser reached every forward site', () => {
-    // 32 with `app:log:run`, which shares the app-log block.
+    // 32 with `app:log` and `app:log:run`, whose forward is in `AppLogRelay.pass`.
     expect(forwarded.size).toBe(32)
     const sends = (relaySrc.match(/browserSocket\.send\(JSON\.stringify\(raw\)\)/g) ?? []).length
-    // 7 single-label blocks + the 15-label block + owner-gated and app-log blocks, the app-log block's two: a launch's
-    // stream and a watch's.
-    expect(sends).toBe(11)
+    // 3 in `DeviceDescription` and 4 in `DeviceLifecycle` + `InputRelay.answered`, `Installs.answered` and the two in `DeviceRequests` + the two in
+    // `AppLogRelay.pass`: a launch's stream and a watch's.
+    expect(sends).toBe(13)
+  })
+
+  it('reads a case on one line by the method it calls, and never by the block after it', () => {
+    const relay = (method) => [
+      '  private readonly logs: Logs',
+      "      case 'by-method:too':",
+      `      case 'by-method':  this.logs.${method}(ws, raw); break`,
+      "      case 'by-block': {",
+      '        session.browserSocket.send(JSON.stringify(raw))',
+      '      }',
+      'export class Logs {',
+      '  pass(ws, raw) {',
+      '    browserSocket.send(JSON.stringify(raw))',
+      '  }',
+      '',
+      '  drop() {',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    expect([...forwardedToBrowser(relay('pass'))]).toEqual(['by-method:too', 'by-method', 'by-block'])
+    expect([...forwardedToBrowser(relay('drop'))]).toEqual(['by-block'])
+    expect([...forwardedToBrowser(relay('missing'))]).toEqual(['by-block'])
   })
 
   it('forwards an agent\'s boot error as it arrived, less only the relay-owned reason', () => {
@@ -284,7 +329,7 @@ describe('browser-inbound routing matches the protocol union', () => {
     }
     const named = (name) => direct.filter((d) => d.to.replace(/[?!]/g, '').split('.').at(-1) === name)
     // To a browser: the frame as it arrived, never the parse product. To an agent: the parse product, or the relay's own.
-    expect(named('browserSocket').map((d) => d.arg).sort()).toEqual(['fromAgent', ...Array(11).fill('raw')])
+    expect(named('browserSocket').map((d) => d.arg).sort()).toEqual(['fromAgent', ...Array(13).fill('raw')])
     expect([...new Set(named('agentSocket').map((d) => d.arg))].sort()).toEqual(['msg', 'out'])
     const known = new Set([...named('browserSocket'), ...named('agentSocket')])
     expect(direct.filter((d) => !known.has(d)).map((d) => `${d.to} <- ${d.arg}`).sort()).toEqual([
@@ -296,10 +341,8 @@ describe('browser-inbound routing matches the protocol union', () => {
     expect(held.sort()).toEqual([
       // An error message.
       'never',
-      // `forwardToWatchers`: one text for every watcher, of the agent's frame as it arrived.
+      // `Watchers.forward`: one text for every watcher, of the agent's frame as it arrived.
       'raw',
-      // An HTTP body: the relay's status.
-      '{…}',
     ].sort())
   })
 

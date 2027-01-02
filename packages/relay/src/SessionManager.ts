@@ -89,7 +89,7 @@ export interface Session {
    * MCP Flow Capture (L6a): the MCP holder that armed record-time observation with `capture:observe`, keyed by its
    * owner key, and the touches it has sent since (`input:touch:end`/`input:pinch:end` requestIds, newest last), whose
    * observations go back to it and to nobody else. Kept by the relay, never stored elsewhere; cleared when that holder
-   * goes (`RelayServer.disarmObserve`).
+   * goes (`CaptureRelay.disarm`).
    */
   observe?: { owner: string; sent: string[] }
   /** The boot last sent to the agent: the `observed` it carried, and the last `capture:observe` an MCP holder's
@@ -650,7 +650,7 @@ export class SessionManager {
     // `clearStreamSocket` returns early when there is no stream socket, and a session that was
     // never streamed has none — so this cannot be left to it.
     session.readySent = false
-    // Same argument as `readySent`, two fields over: `handleSessionStart` replays both to a browser
+    // Same argument as `readySent`, two fields over: `SessionSeats.start` replays both to a browser
     // that joins now, and both were measured by the process that just died. A viewer's own
     // `device:boot` would clear them a moment later via `device:booting`, but an MCP-attached
     // session never boots on its own and would keep them for as long as it lives.

@@ -240,7 +240,7 @@ describe('a session survives its agent restarting (#426)', () => {
   })
 
   it('does not replay the dead agent\'s geometry to a browser that joins next', async () => {
-    // `handleSessionStart` replays `session:chrome` and `session:deviceInfo` the same way it replays
+    // `SessionSeats.start` replays `session:chrome` and `session:deviceInfo` the same way it replays
     // `device:ready`, and all three were measured by the process that just died. A viewer would
     // clear them itself a moment later with `device:boot`; an MCP-attached session never boots on
     // its own, so for it they would simply be wrong for as long as it lives.
@@ -289,7 +289,7 @@ describe('a session survives its agent restarting (#426)', () => {
   })
 
   it('does not hold the new agent to the old one\'s resource reading', async () => {
-    // `handleSessionStart` refuses a join when the agent's last resource report is over the
+    // `SessionSeats.start` refuses a join when the agent's last resource report is over the
     // threshold, and an overloaded Mac is a common reason to restart an agent — so this pins that
     // restarting clears the refusal rather than inheriting it.
     //
