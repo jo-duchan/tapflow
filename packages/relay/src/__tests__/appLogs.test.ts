@@ -134,6 +134,16 @@ describe('app log routing', () => {
       back.ws.close(); close()
     })
 
+    // From the same socket, as an MCP client joins again: another one would be refused as not the launch's holder.
+    it('does not start again for the one who left and came back', async () => {
+      const { agent, browser, sessionId, heard, close } = await launched()
+      browser.send(JSON.stringify({ type: 'session:leave', sessionId }))
+      browser.send(JSON.stringify({ type: 'session:start', sessionId }))
+      await waitForType(browser, 'session:joined')
+      expect(await heard(agent.ws)).toBe(false)
+      close()
+    })
+
     it.each([
       ['an install', 'app:install', (buildId: number) => ({ buildId })],
       ['a clear of the app\'s state', 'app:clear-state', () => ({ payload: { bundleId: 'com.example.logs' } })],
@@ -226,6 +236,7 @@ describe('app log routing', () => {
       const back = await register()
       expect(back.sessionId).toBe(sessionId)
       await waitForType(browser, 'session:rebound')
+      await barrier(back.agent)
       expect(await waitForTypeOrNull(back.agent, 'app:logs:watch', 0)).toBeNull()
       back.agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'device-1', cold: false } }))
       expect(await waitForType<AppLogsWatch>(back.agent, 'app:logs:watch')).toMatchObject({ sessionId, watchId })

@@ -144,6 +144,13 @@ describe('a request still waiting when something goes away', () => {
       expect(await answer).toEqual({ status: 502, body: { error: 'Agent restarted' } })
     })
 
+    // Left open it would hold `stop()` as well, which waits for every request to end.
+    it('fails at once when the relay stops', async () => {
+      const { answer } = await asked()
+      await stop()
+      expect(await answer).toEqual({ status: 502, body: { error: 'Agent disconnected' } })
+    })
+
     it('still takes the agent\'s answer after its session ends', async () => {
       const { agent, browser, answer, said } = await asked()
       browser.send(JSON.stringify({ type: 'session:end', sessionId: agent.sessionId }))
@@ -341,16 +348,17 @@ describe('a request still waiting when something goes away', () => {
   })
 
   describe('a second question about the network, held back so that a burst asks twice at most', () => {
-    /** Two joins inside the window: the first asks at once, and the second is owed when the window ends. */
+    /** Two asks inside the window, as two joins would make: the first goes at once, the second is owed when it ends. */
     async function owed() {
       const agent = await register()
       agent.ws.send(JSON.stringify({ type: 'device:ready', sessionId: agent.sessionId, payload: { deviceId: DEVICE.id } }))
       await barrier(agent.ws)
       const ask = (server as unknown as { networkStateRequester(id: string): () => void }).networkStateRequester(agent.sessionId)
       holdTime()
+      // Back to back: the window is measured on the real clock.
+      ask()
       ask()
       await waitForType(agent.ws, 'network:request-state')
-      ask()
       expect(vi.getTimerCount()).toBe(1)
       return agent
     }

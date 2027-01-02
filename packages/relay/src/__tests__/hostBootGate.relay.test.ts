@@ -334,6 +334,8 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
       const { mac, a, b, person } = await held()
       const back = await agent('mac-1', ['a', 'b'])
       await waitForType(person, 'session:rebound')
+      // A boot the rebind did strand is answered after that message.
+      await barrier(person)
       expect(await waitForTypeOrNull(person, 'device:boot-error', 0)).toBeNull()
       back.ws.send(JSON.stringify({ type: 'device:ready', sessionId: a, payload: { deviceId: 'a', cold: false } }))
       expect(await waitForType<DeviceBoot>(back.ws, 'device:boot')).toMatchObject({ sessionId: b, requestId: `${b}-boot` })
@@ -358,12 +360,16 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
     })
 
     it('leaves no timer for its turn when the relay stops', async () => {
-      await held()
-      const gate = server as unknown as { bootGateTimer: unknown }
-      expect(gate.bootGateTimer).not.toBeNull()
-      const going = server
-      await going.stop()
-      expect(gate.bootGateTimer).toBeNull()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await held()
+        expect(vi.getTimerCount()).toBeGreaterThan(0)
+        await server.stop()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+      // For `afterEach`, which stops one.
       await start()
     })
   })
