@@ -25,7 +25,7 @@ import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
-import { isExternalAddress, isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
+import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
@@ -138,6 +138,7 @@ import { captureHolder } from './capture/holder.js'
 import { FlowCapturePreference } from './capture/preference.js'
 import { InboundRejections } from './InboundRejections.js'
 import { mayHaveLanded } from './inputErrors.js'
+import { ProxyWarnings } from './ProxyWarnings.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
 import { runStartupChecks } from './startupChecks.js'
 import { sendTo, trySendTo, type Acked, type Inbound, type Unacked } from './wire.js'
@@ -395,6 +396,7 @@ export class RelayServer {
   private networkStateRequesters = new Map<string, TrailingRequester>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
+  private readonly proxyWarnings: ProxyWarnings
   /**
    * The credential each remote socket was accepted with, re-checked by `revalidateSockets` on every
    * heartbeat and after every write that can take access away (`onAuthChanged`). Local sockets have
@@ -438,9 +440,6 @@ export class RelayServer {
   private readonly evictionGraceMs: number
   private bootGateTimer: ReturnType<typeof setTimeout> | null = null
   private readonly corsAllowed: Set<string>
-  // One-shot warning when XFF arrives on a loopback socket but TAPFLOW_TRUSTED_PROXIES is unset.
-  private warnedProxyMisconfig = false
-  private warnedTrustedProxyWithoutXff = false
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
   private readonly warnedLegacyInstaller = new Set<string>()
   /** `<bundle id>:<what was left out>` already warned about. Bounded by the config's keys, two reasons each. */
@@ -552,6 +551,7 @@ export class RelayServer {
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
       throw new Error(`The tunnel port (${options.tunnelPort}) must differ from the relay port. Set TAPFLOW_TUNNEL_PORT to another port.`)
     }
+    this.proxyWarnings = new ProxyWarnings(options.trustedProxies ?? [])
     this.backpressureBytes = options.wsBackpressureBytes ?? DEFAULT_BACKPRESSURE_BYTES
     this.screenshotTimeoutMs = options.screenshotTimeoutMs ?? 10_000
     // Longer than the screenshot default: the Android agent's device-side dump
@@ -854,15 +854,7 @@ export class RelayServer {
     this.heartbeatTimer = setInterval(() => { this.noteLateSweep(); this.runHeartbeat() }, HEARTBEAT_MS)
     this.heartbeatTimer.unref()
     this.releaseStallWatch ??= acquireLoopStallWatch()
-    // The rule a proxy has to follow, said once to whoever set the list: the case it covers (a proxy that
-    // sends no forwarding header at all) is one no request-time check can see.
-    const trustedProxies = this.options.trustedProxies ?? []
-    if (trustedProxies.length > 0) {
-      logger.info(
-        `Trusted proxies: ${trustedProxies.join(', ')}. A request from one of these without ` +
-        'X-Forwarded-For is treated as coming from that address itself, so the proxy must send X-Forwarded-For.'
-      )
-    }
+    this.proxyWarnings.stateRule()
 
     return new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', (err: NodeJS.ErrnoException) => {
@@ -1277,41 +1269,6 @@ export class RelayServer {
     return request.socket.remoteAddress ?? ''
   }
 
-  /**
-   * Called on both doors — the WebSocket upgrade and every HTTP request — since `auth/init` and the logs
-   * route decide locality on the HTTP side. Not on the tunnel listener, where every request is remote
-   * whatever it carries.
-   */
-  private warnTrustedProxyWithoutXffOnce(request: http.IncomingMessage): void {
-    if (this.warnedTrustedProxyWithoutXff || isTunnelIngress(request)) return
-    const header = proxiedWithoutForwardedFor(this.remoteAddressOf(request), request.headers, this.options.trustedProxies ?? [])
-    if (!header) return
-    logger.warn(
-      `A request from a trusted proxy (TAPFLOW_TRUSTED_PROXIES) carried ${header} but no X-Forwarded-For. ` +
-      'Without that header the relay cannot see the real client, so it treats the request as coming from the ' +
-      'proxy itself: local, and so unauthenticated, when that address is loopback. Configure the proxy to ' +
-      'send X-Forwarded-For. A proxy on this host can instead use the tunnel port, which is open only when a ' +
-      'tunnel is configured or TAPFLOW_TUNNEL_PORT names a port.'
-    )
-    this.warnedTrustedProxyWithoutXff = true
-  }
-
-  private warnProxyMisconfigOnce(socketAddr: string, forwardedFor: string | undefined): void {
-    if (this.warnedProxyMisconfig) return
-    if ((this.options.trustedProxies?.length ?? 0) > 0 || !forwardedFor) return
-    const a = socketAddr.replace(/^::ffff:/, '')
-    if (a === '::1' || a.startsWith('127.')) {
-      logger.warn(
-        'Received X-Forwarded-For from a loopback connection but TAPFLOW_TRUSTED_PROXIES is unset. ' +
-        'If a same-host reverse proxy or `tailscale serve` forwards to this port, every client it forwards is ' +
-        'treated as localhost (unauthenticated). Point it at the tunnel port instead (open only when a tunnel ' +
-        'is configured or TAPFLOW_TUNNEL_PORT names a port), or set TAPFLOW_TRUSTED_PROXIES so the real ' +
-        'client IP is used.'
-      )
-      this.warnedProxyMisconfig = true
-    }
-  }
-
   private handleConnection(ws: WebSocket, request: http.IncomingMessage): void {
     // **First, before anything can return.** A frame that breaks the protocol makes `ws` emit `'error'` on
     // this socket (a reset it handles itself), and an EventEmitter with no `'error'` listener throws: from
@@ -1324,8 +1281,8 @@ export class RelayServer {
     const forwardedFor = Array.isArray(xff) ? xff[0] : xff
     const viaTunnel = isTunnelIngress(request)
     // A proxy in front of the tunnel port adds the header too, and there it changes nothing about auth.
-    if (!viaTunnel) this.warnProxyMisconfigOnce(socketAddr, forwardedFor)
-    this.warnTrustedProxyWithoutXffOnce(request)
+    if (!viaTunnel) this.proxyWarnings.forwardedForUnlisted(socketAddr, forwardedFor)
+    this.proxyWarnings.forwardedForMissing(request, socketAddr)
     const { addr, isLocal } = resolveClientAddress({
       socketAddr,
       forwardedFor,
@@ -4259,7 +4216,7 @@ export class RelayServer {
    * different question than the one that matters.
    *
    * Once per identity, because `agent:register` runs again on every reconnect — a Wi-Fi blip or a
-   * laptop waking up would otherwise repeat this indefinitely. Same shape as `warnedProxyMisconfig`.
+   * laptop waking up would otherwise repeat this indefinitely. Same shape as `ProxyWarnings`.
    */
   private warnLegacyInstaller(identity: string, capabilities: string[]): void {
     if (hasCapability(capabilities, 'build-download') || this.warnedLegacyInstaller.has(identity)) return
@@ -4750,7 +4707,7 @@ export class RelayServer {
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    this.warnTrustedProxyWithoutXffOnce(req)
+    this.proxyWarnings.forwardedForMissing(req, this.remoteAddressOf(req))
     const corsHeaders = resolveCorsHeaders(req.headers.origin, this.corsAllowed)
     if (corsHeaders) {
       for (const [k, v] of Object.entries(corsHeaders)) res.setHeader(k, v)
