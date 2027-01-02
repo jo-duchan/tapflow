@@ -6209,7 +6209,7 @@ describe('what a rotation does on each backend', () => {
 describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
   const grpcLeftovers = () => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(), appLogs: { stop: () => {} },
-    emulatorAudio: null, input: { forgetGesture: () => {} },
+    audio: { cancel: () => {}, unmuteHost: () => {} }, input: { forgetGesture: () => {} },
     streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
@@ -6430,7 +6430,7 @@ describe('what the delta review found', () => {
     const agent = new AndroidAgent({}, adb)
     const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), landscape: true, boots: bootsOf(true),
-      reconciling: false, screenWatch: null,
+      reconciling: false, screenWatch: null, audio: { start: () => {} },
     })
     const start = (restart: boolean) => (agent as unknown as {
       startGrpcVideoStream(s: TestState, ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void>
@@ -6514,7 +6514,7 @@ describe('what the delta review found', () => {
     process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
     const agent = new AndroidAgent({}, adb)
     const state = withScreen<TestState>({
-      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), boots: bootsOf(true),
+      deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', audio: { start: () => {} }, backend: servedBy(), boots: bootsOf(true),
       reconciling: false, screenWatch: null,
     })
     try {
