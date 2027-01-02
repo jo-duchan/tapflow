@@ -91,8 +91,6 @@ export const IDR_REQUEST_THROTTLE_MS = 500
  *  edge (see `networkStateRequester`). Sharing the constant would mean tuning one tunes the other. */
 export const NETWORK_STATE_REQUEST_THROTTLE_MS = 500
 
-// Ping every socket each interval; a missed pong window (~2× this) terminates the dead socket.
-const HEARTBEAT_MS = 30_000
 // How long a session outlives its agent's socket, waiting for that agent to come back (#426).
 // An agent registers ~1s after its process starts, so this covers an automatic respawn several
 // times over and about half of a hand-typed restart. What bounds it is the other direction: the
@@ -141,6 +139,7 @@ import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
+import { HEARTBEAT_MS, SocketLiveness } from './SocketLiveness.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
 import { UploadedFiles } from './UploadedFiles.js'
@@ -272,7 +271,7 @@ export class RelayServer {
   private purgeRecordingsTimer: ReturnType<typeof setInterval> | null = null
   private purgeBuildsTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  /** When the last heartbeat sweep ran, by the same clock `isAlive` judges with. */
+  /** When the last heartbeat sweep ran, by the same clock `SocketLiveness` judges with. */
   private lastSweepAt = 0
   /** Names agents give at registration, kept apart from the session map so an agent with no sessions
    *  can still be named when its socket goes. */
@@ -289,23 +288,6 @@ export class RelayServer {
   /** Agent sockets whose close was already explained — ended by a sweep, or replaced by the same agent
    *  registering again — so the close handler does not log them as a fresh drop. */
   private explainedCloses = new WeakMap<WebSocket, 'terminated' | 'replaced'>()
-  /**
-   * When each socket last answered a ping. WeakMap → no manual cleanup on close (GC handles it).
-   *
-   * **A timestamp, not the swept boolean it replaced.** That flag was set `false` for *every* socket at the
-   * start of each sweep and back to `true` only when the pong returned, so a perfectly healthy socket read
-   * as dead for the whole round trip — a normal state on a 30s cycle rather than an edge case. And the
-   * window is longest for exactly the socket that matters: video goes out on `browserSocket`, and the ping
-   * is written behind whatever is already queued there, so an external viewer's pong can take a second or
-   * two.
-   *
-   * That was invisible while the flag only decided termination, because a sweep that finds `false` has by
-   * definition already waited a full interval. Reading it to answer *"is this holder alive right now"* is
-   * what exposes it: occupancy would hand a live tester's session away, and `busy` would flash a device as
-   * free every 30 seconds — the dashboard polls every 5s and `disabled={isBusy}`, so the UI would open the
-   * button rather than a race being needed.
-   */
-  private lastPongAt = new WeakMap<WebSocket, number>()
   /**
    * Who each socket speaks for — `<userId>:<clientId>`, the key a session's ownership is compared against.
    *
@@ -349,6 +331,7 @@ export class RelayServer {
   private networkStateRequesters = new Map<string, TrailingRequester>()
   private wsRoles = new Map<WebSocket, 'agent' | 'browser' | 'stream'>()
   private readonly rejections = new InboundRejections()
+  private readonly liveness = new SocketLiveness()
   private readonly proxyWarnings: ProxyWarnings
   /**
    * The credential each remote socket was accepted with, re-checked by `revalidateSockets` on every
@@ -901,10 +884,10 @@ export class RelayServer {
     // stale at once and one line per browser tab would push the agent lines out of the log buffer.
     const others = new Map<string, number>()
     for (const ws of clients) {
-      if (!this.isAlive(ws)) {
+      if (!this.liveness.isAlive(ws)) {
         const role = this.wsRoles.get(ws)
         if (role === 'agent') {
-          this.log.add(`heartbeat terminated agent ${this.agentNames.get(ws) ?? 'unknown'} — last pong ${this.pongAgeSeconds(ws)}s ago`)
+          this.log.add(`heartbeat terminated agent ${this.agentNames.get(ws) ?? 'unknown'} — last pong ${this.liveness.pongAgeSeconds(ws)}s ago`)
           this.explainedCloses.set(ws, 'terminated')
         } else {
           const key = role ?? 'unregistered'
@@ -922,18 +905,13 @@ export class RelayServer {
   }
 
   /** A sweep that runs late means this process was held, or the machine slept: the pongs it judges were
-   *  never read, so its terminations say nothing about the clients. Same clock as `isAlive`. */
+   *  never read, so its terminations say nothing about the clients. Same clock as `SocketLiveness`. */
   private noteLateSweep(now: number = Date.now()): void {
     const late = now - this.lastSweepAt - HEARTBEAT_MS
     if (late > HEARTBEAT_MS / 2) {
       this.log.add(`heartbeat sweep ran ${Math.round(late / 1000)}s late — the relay was stalled or the system slept; this sweep may end sockets that were alive`)
     }
     this.lastSweepAt = now
-  }
-
-  private pongAgeSeconds(ws: WebSocket): number | string {
-    const at = this.lastPongAt.get(ws)
-    return at === undefined ? '?' : Math.round((Date.now() - at) / 1000)
   }
 
   /**
@@ -1019,15 +997,6 @@ export class RelayServer {
     this.log.add(`WS connection rejected from ${addr} — ${reason}${also}`)
   }
 
-  /**
-   * Has this socket answered recently enough to be treated as present?
-   *
-   * `1.5` intervals rather than one: a pong that arrives *during* a sweep must not be read as late, and a
-   * socket pinged at the end of one interval has until halfway through the next. The cost is that a
-   * genuinely dead socket is recognised in up to 45s instead of 30 — **and 45 seconds with no false
-   * negative beats 30 with one every cycle**, because a false negative here does not merely delay: it
-   * hands a live tester's session to whoever asked next.
-   */
   private buildFileDirs(): BuildFileDirs {
     return { uploadsDir: this.uploadsDir, recordingsDir: this.recordingsDir, runScreenshotsDir: this.runScreenshotsDir, runVideosDir: this.runVideosDir }
   }
@@ -1047,17 +1016,6 @@ export class RelayServer {
       return keys
     },
     heldSessions: (keys) => this.openSocketsOf(keys).flatMap((ws) => this.sessions.getByBrowserSocket(ws).map((s) => s.id)),
-  }
-
-  private isAlive(ws: WebSocket): boolean {
-    const at = this.lastPongAt.get(ws)
-    // **No entry means just connected, not dead.** `handleConnection` seeds one, but a socket is in
-    // `wss.clients` from the upgrade, so there is a tick where a sweep could see it first — and the flag
-    // this replaced was explicitly safe there ("alive until proven otherwise"). Reading absence as dead
-    // would terminate a connection that had done nothing wrong, and occupancy would read the same absence
-    // as a free session.
-    if (at === undefined) return true
-    return Date.now() - at <= HEARTBEAT_MS * 1.5
   }
 
   // 갱신된 cert를 재시작 없이 핫스왑한다(https 종단일 때만 의미 있음).
@@ -1281,9 +1239,7 @@ export class RelayServer {
     // which is what this restores.
     this.ownerKey.set(ws, ownerKeyFor(userId, claimed))
 
-    // Heartbeat liveness: a fresh socket counts as having just answered, and each pong renews it.
-    this.lastPongAt.set(ws, Date.now())
-    ws.on('pong', () => this.lastPongAt.set(ws, Date.now()))
+    this.liveness.track(ws)
     if (decision.role === 'browser') this.wsRoles.set(ws, 'browser')
     // 'first-message' → role is determined by the first message (agent:register / stream:register)
 
@@ -1415,7 +1371,7 @@ export class RelayServer {
           this.log.add(`agent socket replaced: ${name} registered again on a new connection`)
         } else if (!explained) {
           const why = reason.length > 0 ? ` ${reason.toString()}` : ''
-          this.log.add(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.pongAgeSeconds(ws)}s ago)`)
+          this.log.add(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.liveness.pongAgeSeconds(ws)}s ago)`)
         }
       }
       this.wsRoles.delete(ws)
@@ -1579,7 +1535,7 @@ export class RelayServer {
         sendTo(ws, {
           type: 'agents:listed',
           sessions: withDevicePrefs(
-            this.sessions.list(this.ownerOf(ws), (holder) => this.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
+            this.sessions.list(this.ownerOf(ws), (holder) => this.liveness.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
             this.userOf(ws),
           ),
           features: ['device-lease', 'launch-options', 'launch-restart', 'capture-observe'],
@@ -3132,7 +3088,7 @@ export class RelayServer {
       session.owner !== null &&
       session.owner !== this.ownerOf(ws) &&
       session.browserSocket.readyState === WebSocket.OPEN &&
-      this.isAlive(session.browserSocket)
+      this.liveness.isAlive(session.browserSocket)
     ) {
       sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session busy', reason: 'session-busy' })
       return
@@ -3162,7 +3118,7 @@ export class RelayServer {
     }
     try {
       const joined = this.sessions.join(
-        msg.sessionId, ws, this.ownerRecord(ws), (h) => this.isAlive(h),
+        msg.sessionId, ws, this.ownerRecord(ws), (h) => this.liveness.isAlive(h),
         // Recorded by the join itself, so it holds before the agent-away return below and across a rebind.
         { kind: msg.clientKind, label: this.holderLabel(ws), name: this.personName(ws), ...(msg.stream === false ? { stream: false } : {}) },
       )
