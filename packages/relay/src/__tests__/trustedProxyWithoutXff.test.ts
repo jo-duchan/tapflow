@@ -80,6 +80,15 @@ describe('RelayServer — a trusted proxy that sends no X-Forwarded-For', () => 
     expect(notices(warn)).toHaveLength(0)
   })
 
+  it('says nothing on the tunnel listener, where every request is remote whatever it carries', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    server = new RelayServer({ port: 0, tunnelPort: 0, listenHost: '127.0.0.1', trustedProxies: ['127.0.0.1', '::1'] })
+    await server.start()
+    await get((server.tunnelAddress() as { port: number }).port, { 'X-Real-IP': '203.0.113.5' })
+    await upgrade((server.tunnelAddress() as { port: number }).port, { 'X-Real-IP': '203.0.113.5' })
+    expect(notices(warn)).toHaveLength(0)
+  })
+
   it('states the rule at start when trusted proxies are set, and not otherwise', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const rule = () => log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Trusted proxies:'))
@@ -88,5 +97,51 @@ describe('RelayServer — a trusted proxy that sends no X-Forwarded-For', () => 
     await server!.stop(); server = null
     await start(['127.0.0.1'])
     expect(rule()).toHaveLength(1)
+  })
+
+  // The opposite mistake: the header arrives and no list says whose to believe. Said on the WebSocket door only.
+  describe('X-Forwarded-For with no trusted proxy set', () => {
+    const unset = (spy: { mock: { calls: unknown[][] } }) =>
+      spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('TAPFLOW_TRUSTED_PROXIES is unset'))
+    const XFF = { 'X-Forwarded-For': '203.0.113.5' }
+
+    it('warns once when it comes from loopback', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const port = await start([])
+      await upgrade(port, {})
+      expect(unset(warn)).toHaveLength(0)
+      await upgrade(port, XFF)
+      await upgrade(port, XFF)
+      expect(unset(warn)).toHaveLength(1)
+    })
+
+    it('says nothing once a list is set', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const port = await start(['10.0.0.1'])
+      await upgrade(port, XFF)
+      expect(unset(warn)).toHaveLength(0)
+    })
+
+    it('says nothing on the tunnel listener, and does not count that as said', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      server = new RelayServer({ port: 0, tunnelPort: 0, listenHost: '127.0.0.1' })
+      await server.start()
+      await upgrade((server.tunnelAddress() as { port: number }).port, XFF)
+      expect(unset(warn)).toHaveLength(0)
+      await upgrade((server.address() as { port: number }).port, XFF)
+      expect(unset(warn)).toHaveLength(1)
+    })
+
+    it('says nothing of an address that is not loopback, and then still warns of one that is', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const port = await start([])
+      const seam = server as unknown as { remoteAddressOf: () => string }
+      seam.remoteAddressOf = () => '192.168.0.9'
+      await upgrade(port, XFF)
+      expect(unset(warn)).toHaveLength(0)
+      seam.remoteAddressOf = () => '::ffff:127.0.0.1'
+      await upgrade(port, XFF)
+      expect(unset(warn)).toHaveLength(1)
+    })
   })
 })
