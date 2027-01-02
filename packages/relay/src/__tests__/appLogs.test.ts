@@ -180,8 +180,8 @@ describe('app log routing', () => {
       return browser
     }
     /** Installs a build through the relay and answers it from the agent, as a dashboard does after a boot. */
-    const install = async (agent: WebSocket, browser: WebSocket, sessionId: string) => {
-      const buildId = insertBuild()
+    const install = async (agent: WebSocket, browser: WebSocket, sessionId: string, bundleId?: string) => {
+      const buildId = insertBuild(bundleId)
       const forwarded = waitForType(agent, 'app:install')
       browser.send(JSON.stringify({ type: 'app:install', requestId: 'install-1', sessionId, buildId }))
       await forwarded
@@ -212,6 +212,24 @@ describe('app log routing', () => {
       await barrier(browser)
       expect(await waitForTypeOrNull(browser, 'app:log', 0)).toBeNull()
       expect(await waitForTypeOrNull(browser, 'app:log:run', 0)).toBeNull()
+      agent.close(); browser.close()
+    })
+
+    it('moves to the app installed next, and passes on none of a launch beside it', async () => {
+      const { agent, sessionId } = await register()
+      const browser = await join(sessionId)
+      const first = waitForType(agent, 'app:logs:watch')
+      await install(agent, browser, sessionId)
+      await first
+      const moved = waitForType<{ type: string; bundleId: string }>(agent, 'app:logs:watch')
+      const buildId = await install(agent, browser, sessionId, 'com.example.other')
+      expect((await moved).bundleId).toBe('com.example.other')
+      browser.send(JSON.stringify({ type: 'app:launch', requestId: 'launch-1', sessionId, buildId }))
+      await waitForType(agent, 'app:launch')
+      agent.send(JSON.stringify({ type: 'app:log', sessionId, launchId: 'launch-1', text: 'twice' }))
+      await barrier(agent)
+      await barrier(browser)
+      expect(await waitForTypeOrNull(browser, 'app:log', 0)).toBeNull()
       agent.close(); browser.close()
     })
 

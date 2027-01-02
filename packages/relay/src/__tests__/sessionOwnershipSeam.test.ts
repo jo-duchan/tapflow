@@ -3,7 +3,9 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer, IDR_REQUEST_THROTTLE_MS, ownerKeyFor } from '../RelayServer'
+import { RelayServer } from '../RelayServer'
+import { ownerKeyFor } from '../Ownership'
+import { IDR_REQUEST_THROTTLE_MS } from '../StreamRelay'
 import { signJwt, hashPat } from '../middleware/auth'
 import type { JoinResult } from '../SessionManager'
 import { initDb, closeDb, getDb } from '../db'
@@ -247,12 +249,12 @@ describe('session ownership seam', () => {
   it('arms no idle timer for a socket closed by stop() itself', async () => {
     // `stop()` sets `stopping` and then terminates every client, so the release loop runs during
     // shutdown with as many sessions as the socket held — and each `clearBrowser(id, cb)` arms a timer
-    // that outlives the promise `stop()` resolves. `holdAgentSocket` carries the same guard with the
+    // that outlives the promise `stop()` resolves. `AgentSockets.disconnected` carries the same guard with the
     // same reason beside it; the browser side did not, and #507 turned one stray timer into N.
     //
     // **The agent has to be inside its reconnect hold, and finding that out is the test.** A first
     // version just stopped a healthy relay and found the sessions already gone: `stop()` terminates the
-    // agent socket too, its close hits `holdAgentSocket`'s own `stopping` guard, and `evictAgentSocket`
+    // agent socket too, its close hits `AgentSockets.disconnected`'s own `stopping` guard, and `AgentSockets.evict`
     // removes every session — which clears any timer the browser's close had armed a moment earlier.
     // So the guard is load-bearing in exactly one state, and it is a state #426 made ordinary: the
     // agent dropped uncleanly, its socket is no longer in `wss.clients`, so nothing evicts on the way
@@ -359,8 +361,8 @@ describe('session ownership seam', () => {
 
   function networkRequesterFor(sessionId: string): NetworkRequester | undefined {
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     return requesters.get(sessionId)
   }
 
@@ -398,7 +400,7 @@ describe('session ownership seam', () => {
 
   it('asks nothing for a session that never announced a ready device', async () => {
     // The control. Without it the assertion above passes on a relay that fires the request from the
-    // top of `handleSessionStart`, which would reach a session with no device at all.
+    // top of `SessionSeats.start`, which would reach a session with no device at all.
     //
     // Mutation: hoisting the call out of the `readySent` block fails here.
     const { agent, sessionIds } = await registerAgent('seam-net-2', 1, NETWORK_AGENT)
@@ -431,8 +433,8 @@ describe('session ownership seam', () => {
 
     const reached = vi.fn()
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const observedRequester = Object.assign(
       () => { reached(); requester!() },
       { dispose: () => requester!.dispose() },
@@ -503,8 +505,8 @@ describe('session ownership seam', () => {
     await rejoin(sessionId, first)
 
     const requesters = (server as unknown as {
-      networkStateRequesters: Map<string, NetworkRequester>
-    }).networkStateRequesters
+      networkStates: { requesters: Map<string, NetworkRequester> }
+    }).networkStates.requesters
     const retained: NetworkRequester = Object.assign(vi.fn(), { dispose: vi.fn() })
     requesters.set(sessionId, retained)
 
@@ -611,7 +613,7 @@ describe('session ownership seam', () => {
     // assertions below depend on, so they could run before the binary handler had written the maps.
     await barrier(stream)
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     for (const name of ['idrRequesters', 'droppers', 'dropHandlers']) {
       expect(maps[name]!.has(sessionId), `${name} has no entry, so clearing it proves nothing`).toBe(true)
     }
@@ -637,7 +639,7 @@ describe('session ownership seam', () => {
   })
 
   it('forgets stream state when a session is dropped by the device relist, not the eviction path', async () => {
-    // The *other* new call site. `evictAgentSocket` covers a restarting agent that keeps its identity;
+    // The *other* new call site. `AgentSockets.evict` covers a restarting agent that keeps its identity;
     // this loop covers a device that turns up under a **different** agent while its old session sits on
     // a socket that has gone. One line apart in the source and reached by different inputs, so the
     // mutation that deletes this one survives the test above.
@@ -651,7 +653,7 @@ describe('session ownership seam', () => {
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
 
-    const maps = server as unknown as Record<string, Map<string, unknown>>
+    const maps = (server as unknown as { streams: Record<string, Map<string, unknown>> }).streams
     expect(maps['idrRequesters']!.has(sessionId), 'the re-join created no entry').toBe(true)
 
     const closed = new Promise<void>((r) => agent.on('close', () => r()))
@@ -930,11 +932,13 @@ describe('session ownership seam', () => {
     // Reaching in past `private` is deliberate: there is no wire that produces this state, which is the
     // point. A test that could only drive it through a connection would be a test of the seeding instead.
     const relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
-    const reach = relay as unknown as {
-      ownerRecord(ws: object): { key: string; user: string; minted: boolean }
-      ownerOf(ws: object): string
-      userOf(ws: object): string
-    }
+    const reach = (relay as unknown as {
+      ownership: {
+        ownerRecord(ws: object): { key: string; user: string; minted: boolean }
+        ownerOf(ws: object): string
+        userOf(ws: object): string
+      }
+    }).ownership
     const [a, b] = [{}, {}]
 
     expect(reach.ownerOf(a)).not.toBe(reach.ownerOf(b))

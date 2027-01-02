@@ -74,7 +74,7 @@ describe('agent:devices (#1085)', () => {
   }
   const listedDevices = async () => (await listing()).flatMap((s) => s.devices)
 
-  const heartbeat = () => (server as unknown as { runHeartbeat(): void }).runHeartbeat()
+  const heartbeat = () => (server as unknown as { heartbeat: { run(): void } }).heartbeat.run()
 
   it('tells the agent it may send updates', async () => {
     const { reply } = await register([DEV_A])

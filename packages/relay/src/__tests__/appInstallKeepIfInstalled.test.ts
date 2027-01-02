@@ -44,7 +44,7 @@ describe('app:install with keepIfInstalled', () => {
   async function registerAgent(name = 'keep-agent'): Promise<{ ws: WebSocket; sessionId: string }> {
     const ws = await connect()
     ws.send(JSON.stringify({
-      type: 'agent:register', platform: 'ios', agentName: name,
+      type: 'agent:register', platform: 'ios', agentName: name, capabilities: ['run-reset'],
       devices: [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
     }))
     const registered = await waitForType<AgentRegistered>(ws, 'agent:registered')
@@ -323,6 +323,14 @@ describe('app:install with keepIfInstalled', () => {
       boot({ runReset: { uninstall: ['com.example.keep'], clear: [] } })
       await waitForType(agent, 'device:boot')
       await expectReinstall()
+    })
+
+    // iOS installs the apps it names again, and one that fails to install is gone.
+    it.each([['drops it', ['com.example.keep'], expectReinstall], ['keeps it', [], expectKept]] as const)('%s on a run reset without a boot that names %j', async (_what, apps, expected) => {
+      await installed(buildA)
+      browser.send(JSON.stringify({ type: 'device:run-reset', sessionId, requestId: rid(), payload: { apps } }))
+      await waitForType(agent, 'device:run-reset')
+      await expected()
     })
   })
 
