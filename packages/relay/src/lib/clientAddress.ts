@@ -129,3 +129,16 @@ export function resolveRequestClient(req: http.IncomingMessage, trustedProxies: 
     viaTunnel: isTunnelIngress(req),
   })
 }
+
+// True when a remote IP is public — i.e. not loopback, private LAN, or link-local. Used to pick the
+// downscale tier (external viewers are bandwidth-constrained). Behind a reverse proxy the relay sees
+// the proxy's address, so set TAPFLOW_MAX_SIZE_EXTERNAL=0 / a global override for those deployments.
+export function isExternalAddress(addr: string): boolean {
+  if (!addr) return false
+  const a = addr.replace(/^::ffff:/, '') // unwrap IPv4-mapped IPv6
+  if (a === '127.0.0.1' || a === '::1' || a === 'localhost') return false
+  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^169\.254\./.test(a)) return false
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(a)) return false
+  if (/^(f[cd]|fe80)/i.test(a)) return false // IPv6 ULA / link-local
+  return true
+}

@@ -25,7 +25,7 @@ import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
-import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
+import { isExternalAddress, isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
@@ -61,9 +61,6 @@ const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
 
-/** A `device:boot` or `device:shutdown` that names a device other than its session's. */
-export const DEVICE_NOT_SESSIONS = "This session is for another device: boot and shut down a device through its own session (list_devices gives each device's session id)."
-
 /** The `client` id a connection claims in its upgrade URL's query. Read from the query alone, because `new URL` throws on a
  *  request target such as `//` (it parses as an empty host), and a throw in the `connection` handler ends the relay. */
 export function clientClaimOf(url: string | undefined): string | null {
@@ -84,18 +81,6 @@ function createAppLogDropWarn(sessionId: string): () => void {
   }
 }
 
-// True when a remote IP is public — i.e. not loopback, private LAN, or link-local. Used to pick the
-// downscale tier (external viewers are bandwidth-constrained). Behind a reverse proxy the relay sees
-// the proxy's address, so set TAPFLOW_MAX_SIZE_EXTERNAL=0 / a global override for those deployments.
-export function isExternalAddress(addr: string): boolean {
-  if (!addr) return false
-  const a = addr.replace(/^::ffff:/, '') // unwrap IPv4-mapped IPv6
-  if (a === '127.0.0.1' || a === '::1' || a === 'localhost') return false
-  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^169\.254\./.test(a)) return false
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(a)) return false
-  if (/^(f[cd]|fe80)/i.test(a)) return false // IPv6 ULA / link-local
-  return true
-}
 // Min gap between IDR requests per session — one IDR resyncs the stream, so avoid
 // spamming the agent in the frames between request and the IDR arriving.
 /** Exported for the re-join test, which pins both edges of this window rather than hardcoding 500 —
@@ -150,7 +135,11 @@ import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handle
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
+import { captureHolder } from './capture/holder.js'
 import { FlowCapturePreference } from './capture/preference.js'
+import { mayHaveLanded } from './inputErrors.js'
+import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
+import { sendTo, trySendTo, type Acked, type Inbound, type Unacked } from './wire.js'
 
 /**
  * Async regular-file check for the static and upload paths.
@@ -227,13 +216,6 @@ function refuseUnread(ws: WebSocket, socket: Duplex, reason: string): void {
   setTimeout(() => ws.terminate(), REFUSED_LINGER_MS).unref()
 }
 
-/** Why a session is not this socket's to command. One reason, two prose strings — the treatment `#492`
- *  settled for `agent offline` / `Session not found`: telling a caller the session is in use when it is
- *  idle steers it off a device it could have had. Shared so the two never drift. */
-function ownershipRefusal(session: Session): string {
-  return session.browserSocket ? 'session held by another client' : 'session not joined'
-}
-
 function sameBuild(a: InstalledBuild, b: InstalledBuild): boolean {
   return a.buildId === b.buildId && a.filePath === b.filePath
 }
@@ -267,30 +249,6 @@ export function ownerKeyFor(
   return { key: `${user}:${claimed || randomUUID()}`, user, minted: !claimed }
 }
 
-/** Who drives a session, as Flow Capture judges it: the kind the client declared and the person behind it. */
-function captureHolder(session: Session): Holder {
-  return { kind: session.holderKind, user: session.ownerUser }
-}
-
-/** Every reason this build knows: exhaustive, so a new one is a compile error here rather than an unknown one. */
-const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
-  'not-booted': true, 'channel-unavailable': true, 'channel-starting': true, 'dispatch-failed': true,
-  unsupported: true, malformed: true, 'no-gesture': true, 'not-session-owner': true, unconfirmed: true,
-  // Nothing was sent (#1126), so it never may have landed: an ack is recorded and Match leaves the input out.
-  'device-lacks': true,
-  // Nothing was sent either (F8): the field refuses paste, and iOS did not send the chord.
-  'field-refused': true,
-  // Nothing typed either (#1404): the app's own input rules refused the text.
-  'input-rejected': true,
-}
-
-/** An input error that says the input may have reached the device: `unconfirmed`, or a present reason this build does
- *  not know, which protocol's rule reads as `unconfirmed`. Present means a non-empty string; absent is a refusal. */
-function mayHaveLanded(reason: unknown): boolean {
-  if (typeof reason !== 'string' || reason === '') return false
-  return reason === 'unconfirmed' || !Object.hasOwn(INPUT_ERROR_REASONS, reason)
-}
-
 /** One line per rejecting socket per second, at most. See `RelayServer.logInboundRejection`. */
 const REJECT_LOG_INTERVAL_MS = 1_000
 
@@ -322,22 +280,8 @@ function describeRejection(failure: ParseFailure, suppressed: number): string | 
   const outcome = failure.reason === 'bad-payload' ? 'refused, and the sender told' : 'dropped'
   return `[tapflow] inbound ${failure.type} does not match the contract — ${outcome}${also}:\n${failure.detail}`
 }
-/** One member of the parse product, by literal. `route` narrows to these; a handler that takes one
- *  gets exactly what the door proved for that type and nothing else. */
-type Inbound<T extends ParsedInbound['type']> = Extract<ParsedInbound, { type: T }>
-
 /** A boot as the boot gate holds it: the frame it will forward and the socket that asked, which any answer goes to. */
 type HeldBoot = { ws: WebSocket; msg: Inbound<'device:boot'>; cost: 'cold' | 'warm'; booterClass: BooterClass }
-
-/** The five inputs an ack answers, and the six it does not. Written as unions of `Inbound<…>` rather
- *  than as `& { requestId: string }` intersections: the correlator is now declared on the members
- *  themselves, so an intersection would re-state a fact the union already carries — and would keep
- *  compiling if one of them lost the field. */
-type Acked = Inbound<'input:touch:end' | 'input:pinch:end' | 'input:key' | 'input:button' | 'input:type'>
-type Unacked = Inbound<
-  'input:touch:start' | 'input:touch:move' | 'input:touch:cancel' | 'input:pinch:start' | 'input:pinch:move'
-  | 'input:rotate' | 'input:posture' | 'input:keyboard:toggle'
->
 
 /** Just past `mcp-server`'s 30s shutdown deadline, so an entry outlives every caller still waiting on it. */
 const SHUTDOWN_REQUESTER_TTL_MS = 35_000
@@ -662,7 +606,7 @@ export class RelayServer {
       onWatchersEvicted: (sessionId, sockets, reason) => {
         for (const w of sockets) {
           this.forgetWatcherDropper(w, sessionId)
-          this.sendTo(w, { type: 'watch:ended', sessionId, reason })
+          sendTo(w, { type: 'watch:ended', sessionId, reason })
         }
       },
     })
@@ -1336,7 +1280,7 @@ export class RelayServer {
       lastAt = now
       const session = this.sessions.get(sessionId)
       if (session?.agentSocket.readyState === WebSocket.OPEN) {
-        this.sendTo(session.agentSocket, { type: 'stream:request-idr', sessionId })
+        sendTo(session.agentSocket, { type: 'stream:request-idr', sessionId })
       }
     }
     this.idrRequesters.set(sessionId, requester)
@@ -1377,7 +1321,7 @@ export class RelayServer {
         // a session runs `forgetSessionState`, which disposes this timer.** It is kept as the cheap half
         // of that pair rather than as a live case — a trailing edge is the one call here that outlives
         // the statement scheduling it, so the invariant holding is worth not assuming.
-        if (session) this.sendTo(session.agentSocket, { type: 'network:request-state', sessionId })
+        if (session) sendTo(session.agentSocket, { type: 'network:request-state', sessionId })
       },
     })
     this.networkStateRequesters.set(sessionId, requester)
@@ -1845,7 +1789,7 @@ export class RelayServer {
       case 'capture:landed':     this.handleCaptureLanded(ws, msg); break
       case 'capture:missed':     this.handleCaptureMissed(ws, msg); break
       case 'agents:list': {
-        this.sendTo(ws, {
+        sendTo(ws, {
           type: 'agents:listed',
           sessions: withDevicePrefs(
             this.sessions.list(this.ownerOf(ws), (holder) => this.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
@@ -1934,7 +1878,7 @@ export class RelayServer {
         const session = this.sessions.get(msg.sessionId)
         if (session) {
           this.sessions.setStreamSocket(session.id, ws)
-          this.sendTo(ws, { type: 'stream:registered' })
+          sendTo(ws, { type: 'stream:registered' })
         }
         break
       }
@@ -2100,7 +2044,7 @@ export class RelayServer {
         // back on (CodeRabbit, #1243).
         const atBoot = session.bootArmed && session.bootArmed.requestId === msg.requestId ? session.bootArmed : undefined
         if (atBoot?.said !== undefined && atBoot.said !== atBoot.sent && hasCapability(session.agentCapabilities, 'capture-observe')) {
-          this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: atBoot.said } })
+          sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: atBoot.said } })
         }
         if (atBoot) session.bootArmed = undefined
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
@@ -2274,7 +2218,7 @@ export class RelayServer {
         // holder's reconnect grace is exactly that — so a watch page closing at that moment would power
         // off the device an agent is in the middle of testing.
         if (session && this.sessions.isWatching(ws, session.id)) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:shutdown-error',
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
@@ -2283,7 +2227,7 @@ export class RelayServer {
           break
         }
         if (session && !this.mayShutDown(ws, session)) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:shutdown-error',
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
@@ -2297,7 +2241,7 @@ export class RelayServer {
           // the same reason: an MCP caller that receives a diagnosis uncorrelated reads it as unsolicited
           // and waits out the deadline anyway, so the answer arrives and is discarded. `requestId` is
           // optional on both sides here, so an absent one stays absent rather than being invented.
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:shutdown-error',
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
@@ -2309,7 +2253,7 @@ export class RelayServer {
         // acts on `payload.deviceId`: a caller allowed to shut down its own session could otherwise name another
         // device on the same agent, held by someone else, and power it off.
         if (msg.payload.deviceId !== target.session.deviceId) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:shutdown-error',
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
@@ -2358,7 +2302,7 @@ export class RelayServer {
           // No URL: a deep link can carry a token, and watchers are the whole team.
           this.tellWatchersAction(msg.sessionId, { kind: 'open-url' })
         } else {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'open-url:error',
             sessionId: msg.sessionId,
             requestId: msg.requestId,
@@ -2377,7 +2321,7 @@ export class RelayServer {
           this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
           this.tellWatchersAction(msg.sessionId, { kind: 'clear-state' })
         } else {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'app:clear-state-error',
             sessionId: msg.sessionId,
             requestId: msg.requestId,
@@ -2394,7 +2338,7 @@ export class RelayServer {
           this.rememberBoot(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:keyboard-set-error')
           target.session.agentSocket.send(JSON.stringify(msg))
         } else {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:keyboard-set-error',
             sessionId: msg.sessionId,
             requestId: msg.requestId,
@@ -2417,7 +2361,7 @@ export class RelayServer {
           target.session.agentSocket.send(JSON.stringify(msg))
           if (msg.payload.apps.length > 0) this.tellWatchersAction(msg.sessionId, { kind: 'clear-state' })
         } else {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'device:run-reset-error',
             sessionId: msg.sessionId,
             requestId: msg.requestId,
@@ -2438,7 +2382,7 @@ export class RelayServer {
         const held = this.sessions.get(msg.sessionId)
         if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
         if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
             message: target.ok ? 'Only an MCP client can observe its own touches' : target.message,
           })
@@ -2459,7 +2403,7 @@ export class RelayServer {
           session.agentSocket.send(JSON.stringify(msg))
           if (session.bootArmed) session.bootArmed.said = msg.payload.on
         }
-        this.sendTo(ws, { type: 'capture:observe-done', sessionId: msg.sessionId, requestId: msg.requestId, observing })
+        sendTo(ws, { type: 'capture:observe-done', sessionId: msg.sessionId, requestId: msg.requestId, observing })
         break
       }
       // ── input, split by whether an ack answers it ──────────────────────────────────────────────
@@ -2521,7 +2465,7 @@ export class RelayServer {
           clip.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(clip.session.id, captureHolder(clip.session), msg)
         } else if (ws.readyState === WebSocket.OPEN) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'clipboard:error', sessionId: msg.sessionId, requestId: msg.requestId, message: clip.message,
           })
         }
@@ -2536,7 +2480,7 @@ export class RelayServer {
         // An agent without it drops the frame, and the asker waits its whole deadline and then has to take the device as
         // possibly switched.
         if (net.ok && !hasCapability(net.session.agentCapabilities, 'network-control')) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'network:error', sessionId: msg.sessionId, requestId: msg.requestId, reason: 'unsupported',
             message: 'The agent on this device\'s Mac cannot switch the network. Update tapflow there.',
           })
@@ -2544,7 +2488,7 @@ export class RelayServer {
           net.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(net.session.id, captureHolder(net.session), msg)
         } else if (ws.readyState === WebSocket.OPEN) {
-          this.sendTo(ws, {
+          sendTo(ws, {
             type: 'network:error', sessionId: msg.sessionId, requestId: msg.requestId, message: net.message,
           })
         }
@@ -2618,7 +2562,7 @@ export class RelayServer {
       clearTimeout(entry.timer)
       this.shutdownRequesters.delete(key)
       if (message === null || entry.ws === session.browserSocket) continue
-      this.sendTo(entry.ws, { type: 'device:shutdown-error', sessionId: session.id, requestId: entry.requestId, message })
+      sendTo(entry.ws, { type: 'device:shutdown-error', sessionId: session.id, requestId: entry.requestId, message })
     }
   }
 
@@ -2628,17 +2572,6 @@ export class RelayServer {
       clearTimeout(entry.timer)
       this.shutdownRequesters.delete(key)
     }
-  }
-
-  private sendTo(socket: WebSocket, msg: RelayOutbound): void {
-    if (socket.readyState !== WebSocket.OPEN) return
-    socket.send(JSON.stringify(msg))
-  }
-
-  private trySendTo(socket: WebSocket, msg: RelayOutbound): boolean {
-    if (socket.readyState !== WebSocket.OPEN) return false
-    this.sendTo(socket, msg)
-    return true
   }
 
   /**
@@ -2717,16 +2650,16 @@ export class RelayServer {
           this.forwardBoot(fx.message)
           break
         case 'refuse':
-          this.sendTo(fx.message.ws, {
+          sendTo(fx.message.ws, {
             type: 'device:boot-error', sessionId: fx.sessionId, requestId: fx.requestId, reason: fx.reason,
             message: BOOT_REFUSAL_MESSAGES[fx.reason],
           })
           break
         case 'waiting':
-          this.sendTo(fx.message.ws, { type: 'device:boot-waiting', sessionId: fx.sessionId, requestId: fx.requestId, until: fx.until, reason: fx.reason })
+          sendTo(fx.message.ws, { type: 'device:boot-waiting', sessionId: fx.sessionId, requestId: fx.requestId, until: fx.until, reason: fx.reason })
           break
         case 'withdraw':
-          this.sendTo(fx.message.ws, {
+          sendTo(fx.message.ws, {
             type: 'device:boot-error', sessionId: fx.sessionId, requestId: fx.requestId,
             message: fx.why === 'replaced'
               ? 'Replaced by a newer boot request for this session'
@@ -2760,7 +2693,7 @@ export class RelayServer {
   private forwardBoot({ ws, msg, cost, booterClass }: HeldBoot): void {
     const boot = this.dispatchTarget(ws, msg.sessionId)
     if (!boot.ok) {
-      this.sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: boot.message })
+      sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: boot.message })
       this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
       return
     }
@@ -2840,7 +2773,7 @@ export class RelayServer {
       // `browserSocket` at all — either way the entry is still gone, so nothing later answers
       // a request nobody holds.
       if (!session?.browserSocket) continue
-      this.sendTo(session.browserSocket, {
+      sendTo(session.browserSocket, {
         type: pending.errorType,
         sessionId: pending.sessionId,
         requestId: pending.requestId,
@@ -2902,7 +2835,7 @@ export class RelayServer {
     this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
 
     for (const s of sessions) {
-      if (s.browserSocket) this.sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
+      if (s.browserSocket) sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
       this.tellWatchers(s.id, { type: 'session:agent-away', sessionId: s.id })
     }
     const timer = setTimeout(() => {
@@ -2954,7 +2887,7 @@ export class RelayServer {
     // clause here used to say the client drops it as unmatched, which was true and was the problem.
     for (const s of agentSessions) {
       if (s.browserSocket) {
-        this.sendTo(s.browserSocket, {
+        sendTo(s.browserSocket, {
           type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected',
         })
       }
@@ -3044,7 +2977,7 @@ export class RelayServer {
       for (const s of this.sessions.getAllByDeviceId(d.id)) {
         if (s.agentSocket.readyState === WebSocket.OPEN) continue
         if (s.browserSocket) {
-          this.sendTo(s.browserSocket, { type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected' })
+          sendTo(s.browserSocket, { type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected' })
         }
         this.settleShutdownRequesters(s, SHUTDOWN_OUTCOME_LOST)
         this.removeSession(s.id)
@@ -3061,17 +2994,17 @@ export class RelayServer {
     // which only held while every device got a session — now that some are rebound, the arrays have
     // different lengths and index alignment would hand the agent someone else's session id.
     const registeredSessions = devices.map((d) => ({ deviceId: d.id, sessionId: byDeviceId.get(d.id)! }))
-    this.sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'touch-missed', 'app-logs', 'app-log-watch'] })
+    sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'touch-missed', 'app-logs', 'app-log-watch'] })
 
     // After the state is final: the browser answers this with `device:boot` on the same session id.
     for (const sessionId of rebound.values()) {
       const s = this.sessions.get(sessionId)
       // An agent that came back forgot what was armed on its device; the holder that armed it is still here.
       if (s && this.mcpArmed(s) && hasCapability(s.agentCapabilities, 'capture-observe')) {
-        this.sendTo(ws, { type: 'capture:observe', sessionId, requestId: randomUUID(), payload: { on: true } })
+        sendTo(ws, { type: 'capture:observe', sessionId, requestId: randomUUID(), payload: { on: true } })
       }
       if (s?.browserSocket) {
-        this.sendTo(s.browserSocket, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
+        sendTo(s.browserSocket, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
       }
       this.tellWatchers(sessionId, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
     }
@@ -3167,7 +3100,7 @@ export class RelayServer {
     const fresh = [...devices.values()].filter((d) => !known.has(d.id))
     const ids = this.sessions.create(ws, fresh, agent.agentName, agent.agentPlatform, agent.agentId, agent.agentCapabilities)
     const added = fresh.map((d, i) => ({ deviceId: d.id, sessionId: ids[i]! }))
-    this.sendTo(ws, { type: 'agent:devices-applied', added, removed })
+    sendTo(ws, { type: 'agent:devices-applied', added, removed })
     if (added.length > 0 || removed.length > 0 || kept > 0) {
       this.pushLog(`devices updated: ${agent.agentName || agent.agentId || 'unknown'} — +${added.length} −${removed.length}` +
         (kept > 0 ? `, ${kept} gone but still in use` : ''))
@@ -3188,7 +3121,7 @@ export class RelayServer {
       this.removeSession(s.id)
     }
     for (const [ws, removed] of byAgent) {
-      if (ws.readyState === WebSocket.OPEN) this.sendTo(ws, { type: 'agent:devices-applied', added: [], removed })
+      if (ws.readyState === WebSocket.OPEN) sendTo(ws, { type: 'agent:devices-applied', added: [], removed })
     }
   }
 
@@ -3196,7 +3129,7 @@ export class RelayServer {
   private handleBoot(ws: WebSocket, msg: Inbound<'device:boot'>): void {
     const boot = this.dispatchTarget(ws, msg.sessionId)
     if (!boot.ok) {
-      this.sendTo(ws, {
+      sendTo(ws, {
         type: 'device:boot-error',
         sessionId: msg.sessionId,
         requestId: msg.requestId,
@@ -3207,7 +3140,7 @@ export class RelayServer {
     // The device is the session's, never the frame's: `dispatchTarget` judges `sessionId` alone and the agent boots, or
     // with `full-erase` wipes, the `payload.deviceId` it receives. Same rule as `device:shutdown`.
     if (msg.payload.deviceId !== boot.session.deviceId) {
-      this.sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: DEVICE_NOT_SESSIONS })
+      sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: DEVICE_NOT_SESSIONS })
       return
     }
     // Tag the boot with whether the viewer is external (public IP) so the agent can pick the
@@ -3235,7 +3168,7 @@ export class RelayServer {
       || this.mcpArmed(boot.session)
     if (boot.session.keyboardResetOwed && hasCapability(boot.session.agentCapabilities, 'keyboard-reset')) {
       // Ahead of the boot, which the agent then finishes before it resets (it waits for the boot's keyboard sync).
-      this.sendTo(boot.session.agentSocket, { type: 'device:keyboard-reset', sessionId: boot.session.id })
+      sendTo(boot.session.agentSocket, { type: 'device:keyboard-reset', sessionId: boot.session.id })
       boot.session.keyboardResetOwed = false
     }
     const cost = classifyBoot(boot.session.deviceStatus, msg.payload, boot.session.deviceServiceTier)
@@ -3244,7 +3177,7 @@ export class RelayServer {
     // room only if this boot actually goes, so a boot the gate refuses costs nobody their device.
     const capacity = cost === 'cold' && booterClass === 'automated' ? this.planCapacityFor(boot.session) : { ok: true as const, evict: [] }
     if (!capacity.ok) {
-      this.sendTo(ws, {
+      sendTo(ws, {
         type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId,
         reason: 'host-at-capacity', message: BOOT_REFUSAL_MESSAGES['host-at-capacity'],
       })
@@ -3281,7 +3214,7 @@ export class RelayServer {
    */
   private handleLease(ws: WebSocket, msg: Inbound<'device:lease'>): void {
     const { requestId } = msg
-    const refuse = (reason: LeaseRefusalReason, message: string) => this.sendTo(ws, {
+    const refuse = (reason: LeaseRefusalReason, message: string) => sendTo(ws, {
       type: 'device:lease-refused', requestId, reason, message, retryable: reason !== 'no-device' && reason !== 'bad-request',
     })
     const { payload } = msg
@@ -3333,7 +3266,7 @@ export class RelayServer {
       return refuse(choice.reason, choice.reason === 'agent-resources-exhausted' ? 'Agent resources exhausted' : BOOT_REFUSAL_MESSAGES[choice.reason])
     }
     const session = sessionOf.get(choice.sessionId)!
-    this.sendTo(ws, {
+    sendTo(ws, {
       type: 'device:leased', requestId, sessionId: session.id, deviceId: session.deviceId, deviceName: session.deviceName,
       platform, source: candidates.find((c) => c.sessionId === session.id)!.pool ? 'pool' : 'boot',
     })
@@ -3388,7 +3321,7 @@ export class RelayServer {
   private handleSessionStart(ws: WebSocket, msg: Inbound<'session:start'>): void {
     const session = this.sessions.get(msg.sessionId)
     if (!session) {
-      this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session not found', reason: 'session-not-found' })
+      sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session not found', reason: 'session-not-found' })
       return
     }
     // **A watcher may not take the session it watches.** Inside the holder's reconnect grace the session
@@ -3396,7 +3329,7 @@ export class RelayServer {
     // reconnect — would become the holder, and the agent's own re-join would then be refused as busy.
     // `session-busy` because that is what the caller must act on: someone else's session, in use.
     if (this.sessions.isWatching(ws, session.id)) {
-      this.sendTo(ws, {
+      sendTo(ws, {
         type: 'error', sessionId: msg.sessionId, reason: 'session-busy',
         message: 'This connection is watching the session. Stop watching to join it.',
       })
@@ -3419,7 +3352,7 @@ export class RelayServer {
       session.browserSocket.readyState === WebSocket.OPEN &&
       this.isAlive(session.browserSocket)
     ) {
-      this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session busy', reason: 'session-busy' })
+      sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session busy', reason: 'session-busy' })
       return
     }
     // Read before the resource gate, and answered before it too. The gate would otherwise read the
@@ -3441,7 +3374,7 @@ export class RelayServer {
     if (load) {
       const memSpent = session.readySent && !isAiClientKind(msg.clientKind)
       if (load.cpuOver || (load.memOver && !memSpent)) {
-        this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Agent resources exhausted', reason: 'agent-resources-exhausted' })
+        sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Agent resources exhausted', reason: 'agent-resources-exhausted' })
         return
       }
     }
@@ -3459,7 +3392,7 @@ export class RelayServer {
         // `session-not-found` for a live session the caller was holding.
         const reason = joined.failure === 'held-by-another' ? 'session-busy' : 'session-not-found'
         const message = joined.failure === 'held-by-another' ? 'Session busy' : 'Session not found'
-        this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message, reason })
+        sendTo(ws, { type: 'error', sessionId: msg.sessionId, message, reason })
         return
       }
       this.captures.noteJoin(msg.sessionId, captureHolder(session))
@@ -3480,13 +3413,13 @@ export class RelayServer {
       // `session:joined` will follow. `session-busy` would be the wrong action: it tells a viewer the
       // session is alive and someone else has it. The prose carries what is actually known.
       logger.error(`session:start could not join ${msg.sessionId}:`, e)
-      this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session could not be joined', reason: 'session-not-found' })
+      sendTo(ws, { type: 'error', sessionId: msg.sessionId, message: 'Session could not be joined', reason: 'session-not-found' })
       return
     }
     // Include the agent's capabilities so the viewer knows up front what is implemented on
     // the other end — an agent that predates a feature omits it, and the dashboard degrades
     // deliberately instead of inferring anything from a timeout.
-    this.sendTo(ws, {
+    sendTo(ws, {
       type: 'session:joined', sessionId: msg.sessionId, capabilities: session.agentCapabilities ?? [],
       // `readySent` is the stream's own readiness (#440), and an agent that went away took its stream with it even
       // while that flag waits for the rebind to lower it.
@@ -3503,7 +3436,7 @@ export class RelayServer {
       //
       // Everything below describes the agent that went away, so it stops here. The viewer will get
       // it all again from the boot it sends on `session:rebound`.
-      this.sendTo(ws, { type: 'session:agent-away', sessionId: msg.sessionId })
+      sendTo(ws, { type: 'session:agent-away', sessionId: msg.sessionId })
       return
     }
     // These three replay a session's cached state to a re-joining viewer. They carry `sessionId`
@@ -3511,20 +3444,20 @@ export class RelayServer {
     // did not — so the shared declaration had to be `sessionId?` to stay honest about the two of us.
     // Stamping it here is what let that be tightened to required.
     if (session.chromeData) {
-      this.sendTo(ws, { type: 'session:chrome', sessionId: session.id, payload: session.chromeData })
+      sendTo(ws, { type: 'session:chrome', sessionId: session.id, payload: session.chromeData })
     }
     if (session.deviceInfo) {
-      this.sendTo(ws, { type: 'session:deviceInfo', sessionId: session.id, payload: session.deviceInfo })
+      sendTo(ws, { type: 'session:deviceInfo', sessionId: session.id, payload: session.deviceInfo })
     }
     if (session.postures) {
-      this.sendTo(ws, { type: 'device:postures', sessionId: session.id, payload: session.postures })
+      sendTo(ws, { type: 'device:postures', sessionId: session.id, payload: session.postures })
     }
     // Replay device:ready only if this session actually announced one (browser WS blip reconnect).
     // Not `deviceStatus`: that starts from the agent's `simctl list` snapshot, so a session for a
     // simulator that was already running would fire this before the agent had done anything —
     // telling the viewer a stream exists when none does (#440).
     if (session.readySent) {
-      this.sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
+      sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
       // (Re)joining a live stream: ask the agent for an IDR so this viewer gets a decodable
       // keyframe immediately, instead of waiting for the next periodic one — and so it isn't
       // left blank when the encoder is static-skipping an unchanged screen. Agents that don't
@@ -3570,7 +3503,7 @@ export class RelayServer {
    */
   private handleWatchStart(ws: WebSocket, msg: Inbound<'watch:start'>): void {
     const refuse = (reason: WatchRefusal, message: string) =>
-      this.sendTo(ws, { type: 'watch:refused', sessionId: msg.sessionId, reason, message })
+      sendTo(ws, { type: 'watch:refused', sessionId: msg.sessionId, reason, message })
     if (!this.mayWatch.get(ws)) return refuse('not-permitted', 'Sign in to watch a session.')
     const session = this.sessions.get(msg.sessionId)
     if (!session) return refuse('session-not-found', 'Session not found')
@@ -3583,17 +3516,17 @@ export class RelayServer {
     if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
       return refuse('watchers-full', 'This session already has as many watchers as it allows.')
     }
-    this.sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
+    sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
     // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
     if (session.agentSocket.readyState !== WebSocket.OPEN) {
-      this.sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
+      sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
       return
     }
-    if (session.chromeData) this.sendTo(ws, { type: 'session:chrome', sessionId: session.id, payload: session.chromeData })
-    if (session.deviceInfo) this.sendTo(ws, { type: 'session:deviceInfo', sessionId: session.id, payload: session.deviceInfo })
-    if (session.postures) this.sendTo(ws, { type: 'device:postures', sessionId: session.id, payload: session.postures })
+    if (session.chromeData) sendTo(ws, { type: 'session:chrome', sessionId: session.id, payload: session.chromeData })
+    if (session.deviceInfo) sendTo(ws, { type: 'session:deviceInfo', sessionId: session.id, payload: session.deviceInfo })
+    if (session.postures) sendTo(ws, { type: 'device:postures', sessionId: session.id, payload: session.postures })
     if (session.readySent) {
-      this.sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
+      sendTo(ws, { type: 'device:ready', payload: { deviceId: session.deviceId } })
       // Through the session's throttled requester, as the re-join does: a watcher arriving mid-GOP needs
       // a keyframe, and a socket starting watches repeatedly must not turn into a stream of IDRs.
       this.idrRequester(session.id)()
@@ -3665,12 +3598,12 @@ export class RelayServer {
   private tellWatchersAction(sessionId: string, action: WatchActionKind): void {
     const watchers = this.sessions.watchersOf(sessionId)
     if (watchers.length === 0) return
-    for (const w of watchers) this.sendTo(w, { type: 'watch:action', sessionId, at: Date.now(), action })
+    for (const w of watchers) sendTo(w, { type: 'watch:action', sessionId, at: Date.now(), action })
   }
 
   /** The relay-originated half of what watchers hear: holder left, agent away, agent rebound. */
   private tellWatchers(sessionId: string, msg: RelayOutbound): void {
-    for (const w of this.sessions.watchersOf(sessionId)) this.sendTo(w, msg)
+    for (const w of this.sessions.watchersOf(sessionId)) sendTo(w, msg)
   }
 
   /** What to call a person to their teammates (#1087): their display name, else the part of the email before `@` —
@@ -3720,7 +3653,7 @@ export class RelayServer {
     const session = this.sessions.get(sessionId)
     if (session?.agentSocket.readyState !== WebSocket.OPEN) return
     this.sessions.noteShutdownSent(session.id)
-    this.sendTo(session.agentSocket, {
+    sendTo(session.agentSocket, {
       type: 'device:shutdown',
       sessionId: session.id,
       payload: { deviceId: session.deviceId },
@@ -3819,7 +3752,7 @@ export class RelayServer {
     this.sessions.setReadySent(session.id, false)
     logger.info(`boot gate: shutting down idle automation device ${session.deviceName} on ${hostKeyOf(session)} to make room`)
     this.sessions.noteShutdownSent(session.id)
-    this.sendTo(session.agentSocket, { type: 'device:shutdown', sessionId: session.id, payload: { deviceId: session.deviceId } })
+    sendTo(session.agentSocket, { type: 'device:shutdown', sessionId: session.id, payload: { deviceId: session.deviceId } })
   }
 
   /** Where a browser-role command can be dispatched, or what its sender needs to be told instead.
@@ -4061,28 +3994,28 @@ export class RelayServer {
     const { type, sessionId, requestId } = f
     const message = `malformed ${type} payload`
     switch (type) {
-      case 'device:boot':     this.sendTo(ws, { type: 'device:boot-error', sessionId, requestId, message }); break
+      case 'device:boot':     sendTo(ws, { type: 'device:boot-error', sessionId, requestId, message }); break
       case 'device:shutdown':
-        this.sendTo(ws, { type: 'device:shutdown-error', sessionId, ...(requestId === undefined ? {} : { requestId }), message }); break
-      case 'app:install':     this.sendTo(ws, { type: 'app:install-error', sessionId, requestId, message }); break
-      case 'app:launch':      this.sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message }); break
-      case 'app:clear-state': this.sendTo(ws, { type: 'app:clear-state-error', sessionId, requestId, message }); break
-      case 'device:keyboard-set': this.sendTo(ws, { type: 'device:keyboard-set-error', sessionId, requestId, message }); break
-      case 'device:run-reset': this.sendTo(ws, { type: 'device:run-reset-error', sessionId, requestId, message }); break
-      case 'capture:observe': this.sendTo(ws, { type: 'capture:observe-error', sessionId, requestId, message }); break
-      case 'open-url':        this.sendTo(ws, { type: 'open-url:error', sessionId, requestId, message }); break
+        sendTo(ws, { type: 'device:shutdown-error', sessionId, ...(requestId === undefined ? {} : { requestId }), message }); break
+      case 'app:install':     sendTo(ws, { type: 'app:install-error', sessionId, requestId, message }); break
+      case 'app:launch':      sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message }); break
+      case 'app:clear-state': sendTo(ws, { type: 'app:clear-state-error', sessionId, requestId, message }); break
+      case 'device:keyboard-set': sendTo(ws, { type: 'device:keyboard-set-error', sessionId, requestId, message }); break
+      case 'device:run-reset': sendTo(ws, { type: 'device:run-reset-error', sessionId, requestId, message }); break
+      case 'capture:observe': sendTo(ws, { type: 'capture:observe-error', sessionId, requestId, message }); break
+      case 'open-url':        sendTo(ws, { type: 'open-url:error', sessionId, requestId, message }); break
       // Its waiters key on the `input:type-*` pair and ignore an `input:error` entirely — the same
       // reason `refuseInput` below splits these two.
       case 'input:type':
-        this.sendTo(ws, { type: 'input:type-error', sessionId, requestId, message, reason: 'malformed' }); break
+        sendTo(ws, { type: 'input:type-error', sessionId, requestId, message, reason: 'malformed' }); break
       case 'clipboard:read':
-      case 'clipboard:write': this.sendTo(ws, { type: 'clipboard:error', sessionId, requestId, message }); break
-      case 'network:set':     this.sendTo(ws, { type: 'network:error', sessionId, requestId, message }); break
+      case 'clipboard:write': sendTo(ws, { type: 'clipboard:error', sessionId, requestId, message }); break
+      case 'network:set':     sendTo(ws, { type: 'network:error', sessionId, requestId, message }); break
       // The four remaining acked inputs. A `default` rather than four labels because the union is
       // closed and exhaustive: adding a fourteenth answerable request without a case here would land
       // it on `input:error`, which `answerableRequestsAnswered` is what stops.
       default:
-        this.sendTo(ws, { type: 'input:error', sessionId, requestId, message, reason: 'malformed' })
+        sendTo(ws, { type: 'input:error', sessionId, requestId, message, reason: 'malformed' })
     }
   }
 
@@ -4101,7 +4034,7 @@ export class RelayServer {
   ): void {
     if (ws.readyState !== WebSocket.OPEN) return
     const { sessionId, requestId } = { sessionId: msg.sessionId, requestId: msg.requestId }
-    this.sendTo(ws, msg.type === 'input:type'
+    sendTo(ws, msg.type === 'input:type'
       ? { type: 'input:type-error', sessionId, requestId, message, reason }
       : { type: 'input:error', sessionId, requestId, message, reason })
   }
@@ -4120,7 +4053,7 @@ export class RelayServer {
     // fifth: a throw out of `getDb().prepare(…).get(…)` — SQLITE_BUSY, a closed db, I/O — unwinds to the
     // message-loop catch and answers nothing at all. Pre-existing and unchanged here, but "every exit
     // carries the request's id" would be false.
-    const fail = (message: string) => this.sendTo(ws, { type: 'app:install-error', sessionId, requestId, message })
+    const fail = (message: string) => sendTo(ws, { type: 'app:install-error', sessionId, requestId, message })
 
     const session = this.sessions.get(sessionId)
     if (!session) return fail('Session not found')
@@ -4157,7 +4090,7 @@ export class RelayServer {
         return
       }
       if (!pending && session.installed && sameBuild(session.installed, thisBuild)) {
-        this.sendTo(ws, { type: 'app:install-done', sessionId, requestId })
+        sendTo(ws, { type: 'app:install-done', sessionId, requestId })
         return
       }
     }
@@ -4209,7 +4142,7 @@ export class RelayServer {
     })
     let sent = false
     try {
-      sent = this.trySendTo(session.agentSocket, {
+      sent = trySendTo(session.agentSocket, {
         type: 'app:install',
         sessionId,
         requestId,
@@ -4256,12 +4189,12 @@ export class RelayServer {
       return
     }
     if (current?.bundleId === bundleId) {
-      if (options.resend) this.sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: current.watchId, bundleId })
+      if (options.resend) sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: current.watchId, bundleId })
       return
     }
     const watch = { watchId: randomUUID(), bundleId, onDrop: createAppLogDropWarn(session.id) }
     this.appLogWatches.set(session.id, watch)
-    this.sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: watch.watchId, bundleId })
+    sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: watch.watchId, bundleId })
   }
 
   /** By id **and** stored path, as `InstalledBuild` keeps both: a deleted build's id is handed to the next upload, which
@@ -4278,7 +4211,7 @@ export class RelayServer {
     this.appLogWatches.delete(sessionId)
     const agentSocket = this.sessions.get(sessionId)?.agentSocket
     if (agentSocket?.readyState === WebSocket.OPEN) {
-      this.sendTo(agentSocket, { type: 'app:logs:unwatch', sessionId, watchId: watch.watchId })
+      sendTo(agentSocket, { type: 'app:logs:unwatch', sessionId, watchId: watch.watchId })
     }
   }
 
@@ -4334,7 +4267,7 @@ export class RelayServer {
   private answerInstallWaiter(session: Session, requestId: string, failure: string | null): void {
     const holder = session.browserSocket
     if (!holder) return
-    this.sendTo(holder, failure === null
+    sendTo(holder, failure === null
       ? { type: 'app:install-done', sessionId: session.id, requestId }
       : { type: 'app:install-error', sessionId: session.id, requestId, message: failure })
   }
@@ -4388,10 +4321,10 @@ export class RelayServer {
         requestId: entry.requestId,
         message: 'Build was deleted',
       }
-      if (!this.trySendTo(entry.requester, msg)) {
+      if (!trySendTo(entry.requester, msg)) {
         const session = this.sessions.get(entry.sessionId)
         if (session?.pendingInstall?.requestId === entry.requestId && session.browserSocket) {
-          this.sendTo(session.browserSocket, msg)
+          sendTo(session.browserSocket, msg)
         }
       }
       answered.add(this.installKey(entry.sessionId, entry.requestId))
@@ -4445,7 +4378,7 @@ export class RelayServer {
     // message-loop catch and answers nothing at all. Pre-existing and unchanged here, but "every exit
     // carries the request's id" would be false.
     const fail = (message: string, reason?: 'agent-outdated') =>
-      this.sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message, ...(reason ? { reason } : {}) })
+      sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message, ...(reason ? { reason } : {}) })
 
     const session = this.sessions.get(sessionId)
     if (!session) return fail('Session not found')
@@ -4492,7 +4425,7 @@ export class RelayServer {
     // install; this covers an app installed before the relay last started.
     const watched = hasCapability(session.agentCapabilities, 'app-log-watch')
     if (watched) this.syncAppLogWatch(session, { bundleId: build.bundle_id })
-    this.sendTo(session.agentSocket, {
+    sendTo(session.agentSocket, {
       type: 'app:launch',
       sessionId,
       requestId,
@@ -4566,7 +4499,7 @@ export class RelayServer {
         timer,
       })
 
-      this.sendTo(session.agentSocket, { type: 'screenshot:request', sessionId, requestId, format })
+      sendTo(session.agentSocket, { type: 'screenshot:request', sessionId, requestId, format })
     })
   }
 
@@ -4624,7 +4557,7 @@ export class RelayServer {
         timer,
       })
 
-      this.sendTo(session.agentSocket, { type: 'ui:tree:request', sessionId, requestId })
+      sendTo(session.agentSocket, { type: 'ui:tree:request', sessionId, requestId })
     })
   }
 
@@ -4648,7 +4581,7 @@ export class RelayServer {
         agentSocket,
         resolve: (read) => { clearTimeout(timer); this.pendingFieldReads.delete(requestId); resolve(read) },
       })
-      this.sendTo(agentSocket, { type: 'ui:field:request', sessionId, requestId })
+      sendTo(agentSocket, { type: 'ui:field:request', sessionId, requestId })
     })
   }
 
@@ -4682,7 +4615,7 @@ export class RelayServer {
         agentSocket,
         resolve: (keyboard) => { clearTimeout(timer); this.pendingKeyboardReads.delete(requestId); resolve(keyboard) },
       })
-      this.sendTo(agentSocket, { type: 'ui:keyboard:request', sessionId, requestId })
+      sendTo(agentSocket, { type: 'ui:keyboard:request', sessionId, requestId })
     })
   }
 
@@ -4720,7 +4653,7 @@ export class RelayServer {
   private passObservation(session: Session, requestId: string, what: { touched: TouchObservation } | { landed: TouchLanding }): void {
     const armed = session.observe
     if (!armed || !this.mcpArmed(session) || !session.browserSocket || !armed.sent.includes(requestId)) return
-    this.sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
+    sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
   }
 
   /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
@@ -4740,7 +4673,7 @@ export class RelayServer {
     if (!session.observe) return
     this.setObserve(session, undefined)
     if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
-      this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
+      sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
     }
   }
@@ -4858,7 +4791,7 @@ export class RelayServer {
         },
         reject: (err) => { done(); json(res, 502, { error: err.message }) },
       })
-      this.sendTo(agentSocket, { type: 'ui:reach:request', sessionId, requestId, targets })
+      sendTo(agentSocket, { type: 'ui:reach:request', sessionId, requestId, targets })
     })
   }
 
