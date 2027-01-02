@@ -585,11 +585,17 @@ describe('session watchers', () => {
 
   it('tells a watcher the agent came back', async () => {
     const { sessionId, agent, viewer } = await watched()
+    // Open before the first goes, so that only its message has to arrive within the grace.
+    const again = new WebSocket(`ws://127.0.0.1:${port}`)
+    await waitForOpen(again)
     const away = waitForType(viewer, 'session:agent-away')
+    const back = waitForType(viewer, 'session:rebound')
     agent.close()
     await away
-    const back = waitForType(viewer, 'session:rebound')
-    await registerAgent()
+    again.send(JSON.stringify({
+      type: 'agent:register', platform: 'ios', agentName: 'mac',
+      devices: [{ id: 'dev0', name: 'iPhone', platform: 'ios', status: 'shutdown' }],
+    }))
     expect(await back).toMatchObject({ sessionId, capabilities: [] })
   })
 
