@@ -39,7 +39,7 @@ function setup() {
   internals.relayFeatures = ['app-logs']
   Object.assign(internals, {
     openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
-    sendPostures: async () => {}, deviceLean: { reconcile: async () => {} },
+    postures: { report: async () => {} }, deviceLean: { reconcile: async () => {} },
   })
   internals.initDeviceStates!([{ deviceId: 'avd:Pixel', sessionId: 's1' }])
   const state = () => internals.deviceStates.get('s1')!

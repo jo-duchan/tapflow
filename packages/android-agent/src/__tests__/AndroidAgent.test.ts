@@ -187,7 +187,6 @@ interface TestState {
   screen: TestScreen
   boots: SessionBoots
   deviceId: string
-  posturing: boolean
 }
 
 /** The boots of a made-up session state: nothing under way. */
@@ -206,9 +205,12 @@ interface AndroidAgentInternals {
   lastSocketError: string | undefined
   restartVideoStream(state: TestState): Promise<void>
   cleanupDeviceState(state: TestState): void
-  finishPosture(state: TestState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void>
   handleRelayMessage(msg: unknown): void
-  normaliseOnBoot(state: TestState, serial: string): Promise<void>
+  postures: {
+    carryRotation(state: TestState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void>
+    unfoldForBoot(deviceId: string, serial: string, owns: () => boolean): Promise<void>
+    listPostures(deviceId: string): Promise<unknown[]>
+  }
   rotation: {
     deps: { lock: { forget(avdName: string): void } }
     uprightOnBoot(serial: string): Promise<void>
@@ -2098,10 +2100,10 @@ describe('AndroidAgent', () => {
         process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
         const adb = mockAdb(true)
         const { agent, browser } = await joinedAgent(adb)
-        vi.spyOn(agent as unknown as { listPostures(id: string): Promise<unknown[]> }, 'listPostures')
+        vi.spyOn(internals(agent).postures, 'listPostures')
           .mockResolvedValue([{ id: 'half-open', label: 'Half open' }])
         // The normalisation itself is what is counted: it no longer writes anything a spy on adb could see.
-        const upright = vi.spyOn(agent as unknown as { normaliseOnBoot(): Promise<void> }, 'normaliseOnBoot')
+        const upright = vi.spyOn(internals(agent).postures, 'unfoldForBoot')
         browser.send(boot(agent.sessionId, 'rq-a'))
         await waitForType(browser, 'device:ready')
         expect(upright).toHaveBeenCalledTimes(1)
@@ -3357,9 +3359,9 @@ describe('AndroidAgent', () => {
         expect(rotateSpy).not.toHaveBeenCalled()
       })
 
-      // scrcpy does not go through `normaliseOnBoot`, so the boot's body step sits ahead of the backend split —
+      // scrcpy does not go through `unfoldForBoot`, so the boot's body step sits ahead of the backend split —
       // an emulator on scrcpy is read and stood up too. This suite boots on scrcpy. Mutation: move the step into
-      // `normaliseOnBoot`; or keep reading the rotation lock (`uprightOnBoot`) for an emulator.
+      // `unfoldForBoot`; or keep reading the rotation lock (`uprightOnBoot`) for an emulator.
       it('reads where an emulator\'s body is held on a scrcpy boot, not its rotation lock', () => {
         expect(adb.readBodyRotation).toHaveBeenCalledWith('emulator-5554')
         expect(adb.getUserRotation).not.toHaveBeenCalled()
@@ -4950,7 +4952,7 @@ describe('AndroidAgent', () => {
     })
 
     it('boots into a known state rather than inheriting the last session\'s', async () => {
-      // The wiring, not the arithmetic. `normaliseOnBoot` has its own suite; what this holds is
+      // The wiring, not the arithmetic. `unfoldForBoot` has its own suite; what this holds is
       // that the boot path calls it — the gap that let two sessions describe "the same" screen
       // and mean different things, and made every rotation reading unattributable.
       const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
@@ -6113,7 +6115,7 @@ describe('standing a device up on boot', () => {
     expect(set).toHaveBeenCalledWith('emulator-5554', 0)
   })
 
-  // The recorded decision in `normaliseOnBoot`: a lock written onto an auto-rotating AVD takes
+  // The recorded decision in `unfoldForBoot`: a lock written onto an auto-rotating AVD takes
   // auto-rotate away from it outside tapflow too.
   //
   // Mutation: lock 0 whatever the reading.
@@ -6455,7 +6457,7 @@ describe('what the delta review found', () => {
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
     })
 
-    await internals(agent).finishPosture(state, 'emulator-5554', 0)
+    await internals(agent).postures.carryRotation(state, 'emulator-5554', 0)
 
     expect(setRotation).not.toHaveBeenCalled()
   })
@@ -6467,7 +6469,7 @@ describe('what the delta review found', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValue(metrics(270))
     vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
-    await expect(internals(agent).finishPosture(null, 'emulator-5554', 0)).resolves.toBeUndefined()
+    await expect(internals(agent).postures.carryRotation(null, 'emulator-5554', 0)).resolves.toBeUndefined()
   })
 
   it('ignores a second posture request while one is in flight', async () => {
@@ -6482,7 +6484,7 @@ describe('what the delta review found', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockImplementation(
       () => new Promise((r) => setTimeout(r, 120)))
     const agent = new AndroidAgent({}, adb)
-    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), posturing: false })
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true) })
     internals(agent).deviceStates.set('s1', tiedTo(agent, state))
 
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
@@ -6491,7 +6493,8 @@ describe('what the delta review found', () => {
 
     expect(setPosture).toHaveBeenCalledTimes(1)
     // And the flag is released, so the next real press is not swallowed too.
-    expect(state.posturing).toBe(false)
+    internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
+    await vi.waitFor(() => expect(setPosture).toHaveBeenCalledTimes(2))
   })
 
   it('waits for a fresh pass rather than dropping a change that arrived mid-reconcile', async () => {
@@ -6637,7 +6640,7 @@ describe('the corner radius on the wire', () => {
   })
 })
 
-describe('normaliseOnBoot', () => {
+describe('unfolding for a boot', () => {
   const states = (name: string) =>
     `DeviceState{identifier=0, name='CLOSED', app_requestable=true}\n`
     + `DeviceState{identifier=1, name='HALF_OPENED', app_requestable=true}\n`
@@ -6659,7 +6662,7 @@ describe('normaliseOnBoot', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
-    await internals(agent).normaliseOnBoot(state, 'emulator-5554')
+    await internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)
 
     // '2' is the emulator id for HALF_OPENED, which is the posture labelled Unfolded.
     expect(setPosture).toHaveBeenCalledWith('emulator-5554', '2')
@@ -6670,7 +6673,7 @@ describe('normaliseOnBoot', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: false })
 
-    await internals(agent).normaliseOnBoot(state, 'emulator-5554')
+    await internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)
 
     // Not merely tidy: the unfold is followed by a settling read of ~300ms per sample, and paying
     // it on every boot is what once left the viewer on "Waiting for stream…".
@@ -6678,13 +6681,13 @@ describe('normaliseOnBoot', () => {
   })
 
   // The lock this used to write is what kept apps from following the body; standing up is the body step's
-  // now (`prepareBody`). Mutation: write the lock again.
+  // now (`DeviceRotation`). Mutation: write the lock again.
   it('writes no rotation lock on a foldable\'s boot', async () => {
     const { adb, agent } = agentIn('HALF_OPENED')
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
-    await internals(agent).normaliseOnBoot(state, 'emulator-5554')
+    await internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)
 
     expect(setRotation).not.toHaveBeenCalled()
   })
@@ -6700,7 +6703,7 @@ describe('normaliseOnBoot', () => {
     vi.spyOn(adb, 'setRotation').mockImplementation(async () => { order.push('rotation') })
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: false })
 
-    await internals(agent).normaliseOnBoot(state, 'emulator-5554')
+    await internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)
 
     // The panels swap during a posture change and the incoming one brings its own rotation, so a
     // lock written before the swap finishes is overwritten — `setPosture` carries the same note.
@@ -6724,7 +6727,7 @@ describe('normaliseOnBoot', () => {
     const agent = new AndroidAgent({}, adb)
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
-    await internals(agent).normaliseOnBoot(state, 'emulator-5554')
+    await internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)
 
     expect(setRotation).not.toHaveBeenCalled()
     expect(setPosture).not.toHaveBeenCalled()
@@ -6740,7 +6743,7 @@ describe('normaliseOnBoot', () => {
     const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
     // A device tapflow cannot steer is still a device somebody is waiting to look at.
-    await expect(internals(agent).normaliseOnBoot(state, 'emulator-5554')).resolves.toBeUndefined()
+    await expect(internals(agent).postures.unfoldForBoot(state.deviceId, 'emulator-5554', () => true)).resolves.toBeUndefined()
   })
 })
 

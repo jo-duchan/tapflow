@@ -53,6 +53,7 @@ import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
+import { DevicePostures } from './DevicePostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
 import { SessionScreen } from './SessionScreen.js'
 import { SettledDisplay } from './SettledDisplay.js'
@@ -68,7 +69,6 @@ import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
 import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
-import { bootPostureId, parseCurrentPosture, parsePostures } from './postures.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
@@ -94,20 +94,6 @@ const AGENT_CAPABILITIES: AgentCapability[] = [
   'field-value', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe',
 ]
 
-// A posture is committed by the guest a moment after the emulator console takes it. Polled
-// because there is no push, and cheaply: `cmd device_state state` measures 20ms, so the wait is
-// the guest's own latency rather than a sampling schedule. The stop is long because a device that
-// never commits should still end with an honest report rather than a spinner.
-const POSTURE_COMMIT_POLL_MS = 50
-const POSTURE_COMMIT_TIMEOUT_MS = 3_000
-// Folding puts up a keyguard (`dismissFoldKeyguard`). Measured on a Pixel 9 Pro Fold, it is already up at the read that
-// sees the commit (~0.3 s after the write), and the read itself is ~55ms. The wait is a second rather than a hair over
-// that one measurement: a keyguard that comes up after it is missed, and the flow's next step then fails behind it, on
-// a Mac slower than the one measured. Only a fold pays it in full, and only where no keyguard comes at all (a real
-// device, Android 14 and older); where one comes, the wait ends when it does.
-const KEYGUARD_POLL_MS = 50
-const KEYGUARD_APPEAR_MS = 1_000
-const KEYGUARD_DISMISS_MS = 1_000
 // Parse H.264 SPS NAL unit to extract frame dimensions.
 // scrcpy sends a new SPS (inside an IDR keyframe) whenever the capture size changes —
 // e.g. portrait→landscape for landscape-aware apps. This lets the agent track the
@@ -205,10 +191,6 @@ interface DeviceState {
   grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
   secureContext: boolean // viewer context → downscale tier (native / 1280 / 1000)
   external: boolean
-  /** A posture change is in flight. The device can only be in one posture, and the carry that
-   *  follows reads a rotation from before the change — so a second request overlapping the first
-   *  restores an orientation the device has already left. */
-  posturing: boolean
   lastTouchPx: { x: number; y: number }
   /** The gesture in progress and the backend that opened it (#487). See `gestureOwner`. */
   gesture: { kind: 'touch' | 'pinch' } & GestureBackend | null
@@ -349,6 +331,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
   private readonly deviceWatcher: DeviceListWatcher
   private readonly rotation: DeviceRotation
+  private readonly postures: DevicePostures
   /** How long a shutdown whose kill failed watches for the emulator to finish exiting. A field so tests can
    *  shorten it — see `handleDeviceShutdown` for why it waits at all. */
   private shutdownSettleMs = 3_000
@@ -400,6 +383,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       adb: this.adb,
       lock: options.rotationLockMemory
         ?? (process.env.VITEST ? { freed: () => true, markFreed: () => {}, forget: () => {} } : avdRotationLockMemory),
+    })
+    this.postures = new DevicePostures({
+      adb: this.adb,
+      settled: this.settled,
+      rotation: this.rotation,
+      liveSession: (deviceId) => [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.boots.booted) ?? null,
+      send: (message) => this.sendMsg(message),
     })
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
     // No-op under vitest so the suite never spawns real `caffeinate` processes.
@@ -581,7 +571,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         grpcPort: null,
         secureContext: false,
         external: false,
-        posturing: false,
         lastTouchPx: { x: 0, y: 0 },
         gesture: null,
         restarting: false,
@@ -708,241 +697,18 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   // ── PosturableAgent ────────────────────────────────────────────────────────
   // Android exposes postures through `cmd device_state`. Ordering and labelling live in
-  // `postures.ts`; this half is only the adb round trip.
-
-  /** Cached per device: which postures exist is a property of the hardware, not of its current
-   *  state, and an uncached read put three adb round trips into every fold — enough for the control
-   *  to feel like it had not registered the press. */
-  private readonly postureCache = new Map<string, DevicePosture[]>()
+  // `postures.ts`, and the rest in `DevicePostures`.
 
   async listPostures(deviceId: string): Promise<DevicePosture[]> {
-    const cached = this.postureCache.get(deviceId)
-    if (cached) return cached
-    const serial = this.adb.getSerial(deviceId)
-    if (!serial) return []
-    // A device with no postures still answers, with a list that parses to nothing — which is the
-    // empty list the capability contract asks for, so there is nothing to special-case.
-    const postures = await this.adb.printDeviceStates(serial).then(parsePostures).catch(() => [])
-    this.postureCache.set(deviceId, postures)
-    return postures
+    return this.postures.listPostures(deviceId)
   }
 
   async getPosture(deviceId: string): Promise<DevicePosture | null> {
-    const serial = this.adb.getSerial(deviceId)
-    if (!serial) return null
-    const [postures, current] = await Promise.all([
-      this.listPostures(deviceId),
-      this.adb.deviceState(serial).then(parseCurrentPosture).catch(() => null),
-    ])
-    return postures.find((p) => p.id === current) ?? null
+    return this.postures.getPosture(deviceId)
   }
 
-  /**
-   * Put the device into a posture, keeping the orientation it was already in.
-   *
-   * **Each panel remembers its own rotation, and a person does not think of it that way.** Folding a
-   * device held sideways and unfolding it gives you the inner panel's last rotation, not the one you
-   * were just looking at — so a landscape session came back landscape only by coincidence, and a
-   * portrait one came back landscape. Carrying the rotation across makes the posture control change
-   * one thing at a time, which is what a physical hinge does.
-   *
-   * The rotation is re-applied rather than pre-set: the panels swap during the change, and a lock
-   * written before it is overwritten by whatever the incoming panel had.
-   */
   async setPosture(deviceId: string, postureId: string): Promise<void> {
-    // Not behind `posturing`, which only the wire handler takes: every caller in production arrives as `input:posture`,
-    // and a caller of this entry point orders its own changes. The keyguard step made a change ~1.5 s longer.
-    const { serial, before } = await this.beginPosture(deviceId, postureId)
-    // `deviceStates` is keyed by session and this entry point takes a device, so the device's live state is looked
-    // up: `finishPosture` needs it to tell a body-drawn (gRPC) emulator, which must never get a lock, from one on
-    // scrcpy. The capability's callers hold no viewer, so nothing is re-described to them here.
-    const live = [...this.deviceStates.values()].find((s) => s.deviceId === deviceId && s.boots.booted) ?? null
-    await this.finishPosture(live, serial, before)
-  }
-
-  /**
-   * Write the posture and wait for the **guest** to commit it — nothing more.
-   *
-   * Split from the rotation carry because the viewer holds the picture until `device:postures`
-   * says the device arrived, and that report used to wait for the carry's settling read as well.
-   * Measured on a Pixel 9 Pro Fold: the screen's own description was already on the wire at
-   * ~740ms while the posture report landed at ~1100ms, so the last ~380ms of every fold was the
-   * viewer waiting on a read whose answer it does not consume.
-   *
-   * The wait is a direct read of the thing that changed — `cmd device_state state` at 20ms a
-   * call — rather than an inference from the display settling. A commit that never arrives falls
-   * out after `POSTURE_COMMIT_TIMEOUT_MS`, and the report then says what the device really is.
-   */
-  private async beginPosture(deviceId: string, postureId: string): Promise<{ serial: string; before: 0 | 90 | 180 | 270 | null }> {
-    const serial = this.adb.getSerial(deviceId)
-    if (!serial) throw new PlatformError(`No device for ${deviceId}`)
-    // Checked against the list rather than passed through. The list is what the *guest* says it
-    // supports, filtered to what the emulator console can actually reach — so an id outside it is
-    // either unknown or a posture tapflow cannot move the device into, and both would read as a
-    // change that silently did nothing.
-    const postures = await this.listPostures(deviceId)
-    if (!postures.some((p) => p.id === postureId)) {
-      throw new PlatformError(`Unknown posture "${postureId}" for ${deviceId}`)
-    }
-    const before = (await this.adb.getDisplayMetrics(serial).catch(() => null))?.rotation ?? null
-    const lockedBefore = (await this.adb.keyguardState(serial).catch(() => null))?.showing
-    await this.adb.setPosture(serial, postureId)
-    const started = Date.now()
-    // Measured against the clock, not by adding up the sleeps: each pass also costs a read, so
-    // counting only the gaps overran the constant this promises by a third.
-    while (Date.now() - started < POSTURE_COMMIT_TIMEOUT_MS) {
-      const current = await this.adb.deviceState(serial).then(parseCurrentPosture).catch(() => null)
-      if (current === postureId) {
-        logger.info(`posture ${postureId}: guest committed in ${Date.now() - started}ms`)
-        // Before the report goes out, because the report is what a flow's `setPosture` waits for: its next step must
-        // find the app, not the keyguard.
-        await this.dismissFoldKeyguard(serial, postures[0]!.id === postureId, lockedBefore)
-        return { serial, before }
-      }
-      await new Promise((resolve) => setTimeout(resolve, POSTURE_COMMIT_POLL_MS))
-    }
-    logger.warn(`posture ${postureId}: guest did not commit within ${POSTURE_COMMIT_TIMEOUT_MS}ms`)
-    return { serial, before }
-  }
-
-  /**
-   * Take down the keyguard a fold put up, and only that one.
-   *
-   * Folding asks the device to sleep, and Android 15 and later answer with a keyguard that a swipe dismisses
-   * ("Swipe up to continue") instead of sleeping: `FoldGracePeriodProvider` in `PowerManagerService`. The setting
-   * that would turn it off, `fold_lock_behavior_setting`, is read only where `config_fold_lock_behavior` is on, and
-   * the emulator images leave it off — measured, setting it changed nothing, and neither did
-   * `locksettings set-disabled` (a secure lock's switch) or `svc power stayon`. So every fold left a flow's next
-   * step facing the keyguard instead of the app, and a tester swiping it away by hand.
-   *
-   * `wm dismiss-keyguard` is what Appium's `dismissKeyguard` sends. It passes only the keyguard that needs no
-   * credential, so a **secure** one is left as it is: dismissing it would raise the PIN entry, which is not ours to
-   * open. A keyguard that was **already up** before the change is left too — a person locked that device, and a
-   * fold is not a reason to unlock it. Read back, because a write that did nothing reads the same as one that worked.
-   */
-  private async dismissFoldKeyguard(serial: string, closing: boolean, lockedBefore: boolean | undefined): Promise<void> {
-    if (lockedBefore !== false) return
-    const read = () => this.adb.keyguardState(serial).catch(() => null)
-    const sleep = () => new Promise((resolve) => setTimeout(resolve, KEYGUARD_POLL_MS))
-    const appearBy = Date.now() + (closing ? KEYGUARD_APPEAR_MS : 0)
-    let keyguard = await read()
-    while (!keyguard?.showing && Date.now() < appearBy) {
-      await sleep()
-      keyguard = await read()
-    }
-    if (!keyguard?.showing) return
-    if (keyguard.secure) {
-      logger.info('posture: the change put up a secure keyguard, which is left for the credential')
-      return
-    }
-    await this.adb.dismissKeyguard(serial).catch((e: unknown) => logger.warn(`could not dismiss the keyguard: ${(e as Error).message}`))
-    const goneBy = Date.now() + KEYGUARD_DISMISS_MS
-    while (Date.now() < goneBy) {
-      if ((await read())?.showing === false) {
-        logger.info('posture: dismissed the keyguard the change put up')
-        return
-      }
-      await sleep()
-    }
-    logger.warn(`posture: the keyguard the change put up was still showing ${KEYGUARD_DISMISS_MS}ms after dismissing it`)
-  }
-
-  /**
-   * Put the panel back into the orientation the tester was already in.
-   *
-   * **Each panel remembers its own rotation, and a person does not think of it that way.** Folding
-   * a device held sideways and unfolding it gives you the inner panel's last rotation, not the one
-   * you were just looking at — so a landscape session came back landscape only by coincidence, and
-   * a portrait one came back landscape. Carrying the rotation across makes the posture control
-   * change one thing at a time, which is what a physical hinge does.
-   *
-   * The rotation is re-applied rather than pre-set: the panels swap during the change, and a lock
-   * written before it is overwritten by whatever the incoming panel had.
-   *
-   * **Off the critical path, and it still settles.** It needs the rotation the *incoming* panel
-   * settled on, which a single reading taken mid-fold gets wrong. That duplicates the settling the
-   * frame-driven reconcile is doing at the same moment; sharing one would mean waiting on that
-   * reconcile's completion, and the duplicate is now background work that delays nothing a viewer
-   * sees. Left deliberately rather than by omission.
-   */
-  private async finishPosture(state: DeviceState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void> {
-    // Not on gRPC: its viewer draws the body, which a fold does not move, and Android picks the new panel's
-    // rotation from the sensor; carrying a lock across is what made apps stop following the body.
-    // **On an emulator, only a scrcpy session carries a lock** — the one backend whose viewer toggles. Asked as "is it
-    // scrcpy", not "is it gRPC": a gRPC stream that is restarting has no client for a moment, and an emulator with
-    // no session streams over gRPC when it next streams; both draw the body, and a lock there is what made apps stop
-    // following it. A real device has no body and keeps the carry.
-    if (before === null) return
-    if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
-    const after = await this.settled.read(serial)
-    if (!after || after.rotation === before) return
-    // Asked again after the settling read: a boot can replace scrcpy with gRPC in that second, after its
-    // `DeviceRotation` has freed the lock this would write back.
-    if (serial.startsWith('emulator-') && !state?.backend.scrcpySession) return
-    const quarter = (before / 90) as 0 | 1 | 2 | 3
-    logger.info(`posture: carrying rotation ${before} across`)
-    await this.adb.setRotation(serial, quarter)
-      .then(() => { if (state) this.rotation.lockWritten(state.deviceId, serial) })
-      .catch((e: unknown) => logger.warn(`could not carry the rotation across: ${(e as Error).message}`))
-    // **And say so, for the same reason `input:rotate` does.** A rotation changes the correction
-    // the viewer applies but not the frame's dimensions — the capture is the skin, which does not
-    // move — so nothing in the stream reveals it, and an idle screen sends no frame either. It
-    // also leaves the screen's `rotation` stale, which is what `toDevicePx` maps every tap through. The
-    // report had already gone out by now, so without this the picture is shown a quarter turn out
-    // until the watcher's next tick, and taps land there too.
-    await state?.screen.refresh(serial)
-  }
-
-  /** Tell the viewer which postures exist and which one the device is in. Sent at boot and after a
-   *  change, so a viewer that joined late is not left without the control. */
-  private async sendPostures(state: DeviceState): Promise<void> {
-    const [postures, current] = await Promise.all([
-      this.listPostures(state.deviceId),
-      this.getPosture(state.deviceId),
-    ])
-    this.sendMsg({
-      type: 'device:postures',
-      sessionId: state.sessionId,
-      payload: { postures, currentId: current?.id ?? null },
-    })
-  }
-
-  /**
-   * Start every session from the same place: unfolded and upright.
-   *
-   * **A device remembers.** The posture and the rotation lock survive the session that set them, so
-   * a viewer opening a device inherits whatever the last one left — and two people describing "the
-   * same" screen can be describing different states. That is not only confusing to use; it made the
-   * orientation arithmetic impossible to pin down, because no reading could be attributed to a
-   * state either party could name.
-   *
-   * Best effort: a device with no postures just gets the rotation, and a failure to reach either is
-   * logged rather than failing the boot. The session is usable in the state it is in.
-   */
-  private async normaliseOnBoot(state: DeviceState, serial: string, owns: () => boolean = () => true): Promise<void> {
-    // Not run for a restart, and the caller decides that rather than a flag on the state: a restart is
-    // not a boot — the tester is mid-test — but a shared flag also read as a restart for a *new* boot
-    // arriving while an old restart waited, which then inherited the last session's posture.
-    //
-    // `owns` between steps: these are writes to the device, and a boot that was overtaken must not fold
-    // or rotate the device the newer one is setting up.
-    const postures = await this.listPostures(state.deviceId)
-    if (!owns()) return
-    const open = bootPostureId(postures)
-    const folded = open !== null && open !== (await this.getPosture(state.deviceId))?.id
-    if (!owns()) return
-    if (folded) {
-      await this.adb.setPosture(serial, open)
-        .catch((e: unknown) => logger.warn(`could not unfold on boot: ${(e as Error).message}`))
-      // `setPosture` records why: a lock written while the panels are swapping is overwritten by
-      // whatever the incoming panel had. Paid only on the rare boot that inherits a folded device
-      // — the settling read is what kept the stream waiting when it ran on every boot.
-      await this.settled.read(serial)
-    }
-    // **No rotation lock any more.** This used to lock a foldable to 0, because a posture change was unreadable
-    // from an unknown starting state while the viewer drew Android's display. A gRPC viewer now draws the body,
-    // which folding does not move (measured), and Android rotates the display itself; the body was stood up
-    // before the stream started (`DeviceRotation`), and the lock is what kept apps from following it.
+    return this.postures.setPosture(deviceId, postureId)
   }
 
   private sendDeviceInfo(state: DeviceState, device: Device): void {
@@ -1181,8 +947,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // onto a still screen then sends nothing, the decoder never reports a size, and the viewer sits
     // on "Waiting for stream…" until something moves. Measured: it cleared only after a few manual
     // rotations, which is exactly "until a frame arrives".
-    // **A restart is not a boot** — see `normaliseOnBoot`.
-    if (!opts.restart) await this.normaliseOnBoot(state, serial, owns)
+    // **A restart is not a boot** — see `DevicePostures.unfoldForBoot`.
+    if (!opts.restart) await this.postures.unfoldForBoot(state.deviceId, serial, owns)
     if (!owns()) throw new StreamSuperseded()
     // None is a failure, and the caller goes on with scrcpy: another emulator's port shows, and touches, that one.
     const port = grpcPortOf(serial, state.grpcPort)
@@ -1632,7 +1398,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       await this.networkRequests.clearAtBoot(state, boot.isStale)
       if (boot.isStale()) { this.abandonBoot(state, boot, sessionId, requestId); return }
       state.screen.sendChrome()
-      void this.sendPostures(state)
+      void this.postures.report(state)
       state.boots.booted = true
       // What each touch hits, while this person is recorded or an MCP client armed it — decided at the boot for a
       // person, as iOS: turning capturing on mid-session is observed from the next boot. An MCP client arms a running
@@ -2225,39 +1991,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'input:posture': {
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) break
-        const { postureId } = msg.payload as { postureId: string }
-        // No ack by declaration (same as `input:rotate`), so a failure is reported by the posture
-        // list that follows saying the device did not move, rather than by an error nobody awaits.
-        // **Reported the moment the guest commits, not when the whole change finishes.** The
-        // viewer's control is held until `device:postures` says the device arrived; the rotation
-        // carry that follows needs a settling read the viewer never consumes, and waiting for it
-        // added ~380ms to every fold. Nothing on this side records the posture — `sendPostures`
-        // reads the device, which is also what makes a fold performed outside tapflow show up.
-        // **One at a time.** The report now goes out before the carry finishes, which is what
-        // puts the control back within reach while the first change is still settling — so the
-        // second press would read its `before` from a panel mid-swap and the two carries would
-        // land in arbitrary order. Dropped rather than queued: a second request during a fold is
-        // a double-press, and the posture it asks for is the one already arriving.
-        if (state.posturing) {
-          logger.info(`posture ${postureId}: a change is already in flight, ignoring`)
-          break
-        }
-        state.posturing = true
-        const folded = (async () => {
-          let carry: { serial: string; before: 0 | 90 | 180 | 270 | null } | null = null
-          try {
-            carry = await this.beginPosture(state.deviceId, postureId)
-          } catch (e: unknown) {
-            logger.warn(`setPosture(${postureId}): ${(e as Error).message}`)
-          }
-          // Sent on the failure path too, so a change that could not happen reports what the
-          // device really is rather than leaving the control with nothing to go on.
-          await this.sendPostures(state)
-          if (carry) await this.finishPosture(state, carry.serial, carry.before)
-        })()
-          .catch((e: unknown) => logger.warn(`posture ${postureId}: ${(e as Error).message}`))
-          .finally(() => { state.posturing = false })
-        this.actions.track(state.deviceId, folded)
+        const folded = this.postures.fold(state, (msg.payload as { postureId: string }).postureId)
+        if (folded) this.actions.track(state.deviceId, folded)
         break
       }
       case 'input:button': {

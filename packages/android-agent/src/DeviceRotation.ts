@@ -37,7 +37,7 @@ export interface DeviceRotationDeps {
  * its console. A real device, and for a viewer's toggle an emulator streaming without gRPC, is locked to a rotation instead.
  *
  * **One per agent, and every turn of a device goes through its one queue here**, whoever asks. It outlives a relay
- * reconnect with the turns already in it. A lock a fold carries across is `AndroidAgent`'s to write, outside the queue, and
+ * reconnect with the turns already in it. A lock a fold carries across is `DevicePostures`'s to write, outside the queue, and
  * it says so here (`lockWritten`).
  */
 export class DeviceRotation {
@@ -211,7 +211,7 @@ export class DeviceRotation {
    * left turned by an earlier session — or by one whose undo never arrived, as on a reload — would
    * otherwise stream sideways under an upright frame. Only a device that is already **locked** to a
    * turn is touched: `wm user-rotation lock` is persistent device state, and writing one onto an
-   * auto-rotating AVD would take auto-rotate away from it outside tapflow too (see `normaliseOnBoot`).
+   * auto-rotating AVD would take auto-rotate away from it outside tapflow too (see `DevicePostures.unfoldForBoot`).
    * Replacing one lock with another takes nothing away. An unreadable lock is left alone.
    */
   private async uprightOnBoot(serial: string): Promise<void> {
@@ -225,7 +225,7 @@ export class DeviceRotation {
    *  not stop the ones behind it.
    *
    *  **No timeout, unlike iOS.** A hung `adb` would hold this device's queue and the boot waiting on it.
-   *  The boot already awaits other `adb` calls with none (`normaliseOnBoot`), and bounding them means a
+   *  The boot already awaits other `adb` calls with none (`DevicePostures.unfoldForBoot`), and bounding them means a
    *  timeout on `AdbRunner.exec` for every caller — a change to make once a hang has been seen. */
   private enqueue(deviceId: string, step: () => Promise<void>): Promise<void> {
     const next = (this.queues.get(deviceId) ?? Promise.resolve())

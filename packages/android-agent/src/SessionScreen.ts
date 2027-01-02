@@ -481,7 +481,7 @@ export class SessionScreen {
     // several times over, so the device was not in a state either of us could name.
     //
     // This is the form that matches every reading taken from a *known* state, and the session now
-    // starts from one — see `normaliseOnBoot`. The landscape case is tracked separately rather than
+    // starts from one — see `DevicePostures.unfoldForBoot`. The landscape case is tracked separately rather than
     // fitted to readings that contradict each other.
     // `SKIN_DEGREES` is keyed by the emulator's own enum, and an entry it does not carry gives
     // `undefined` — which propagates as `NaN` through the arithmetic below and out to the viewer
