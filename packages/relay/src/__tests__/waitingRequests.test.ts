@@ -465,6 +465,13 @@ describe('a request still waiting when something goes away', () => {
       return agent
     }
 
+    /** The agent's connection drops. Held, not ended: the relay has seen the close once it arms the hold. */
+    async function away(agent: WebSocket) {
+      const watcher = await open()
+      agent.close()
+      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agentHolds: Map<unknown, unknown> }).agentHolds.size).toBe(1) })
+    }
+
     it('is asked when the window ends', async () => {
       const agent = await owed()
       await vi.advanceTimersByTimeAsync(450)
@@ -482,10 +489,7 @@ describe('a request still waiting when something goes away', () => {
 
     it('is dropped when its agent is away by then, and not asked when it comes back', async () => {
       const agent = await owed()
-      const watcher = await open()
-      agent.ws.close()
-      // Held, not ended: the relay has seen the close once it arms the hold.
-      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agentHolds: Map<unknown, unknown> }).agentHolds.size).toBe(1) })
+      await away(agent.ws)
       await vi.advanceTimersByTimeAsync(500)
       const back = await register()
       expect(back.sessionId).toBe(agent.sessionId)
@@ -494,6 +498,13 @@ describe('a request still waiting when something goes away', () => {
 
     it('leaves no timer behind when the relay stops', async () => {
       await owed()
+      await stop()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('leaves no timer behind when the relay stops while its agent is away', async () => {
+      const agent = await owed()
+      await away(agent.ws)
       await stop()
       expect(vi.getTimerCount()).toBe(0)
     })
