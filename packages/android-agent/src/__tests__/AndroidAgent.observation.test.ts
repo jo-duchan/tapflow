@@ -16,13 +16,15 @@ vi.mock('../TouchWatch', () => ({
   }),
 }))
 
-import { AndroidAgent, toNaturalPoint } from '../AndroidAgent'
+import { AndroidAgent } from '../AndroidAgent'
+import { toNaturalPoint } from '../SessionScreen'
 import type { AdbWrapper } from '../AdbWrapper'
 import type { TouchWatchDeps } from '../TouchWatch'
+import type { TestScreen } from './screenOf'
 import { serve } from './servedBy'
 
 const ID = 'avd:Pixel'
-type State = { boots: { booted: boolean }; backend: unknown; rotation: number | null; videoWidth: number; videoHeight: number }
+type State = { boots: { booted: boolean }; backend: unknown; screen: TestScreen }
 
 function setup() {
   made.length = 0
@@ -34,12 +36,12 @@ function setup() {
   Object.assign(internals, {
     ws: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (d: string) => { sent.push(JSON.parse(d) as Record<string, unknown>) }, close: () => {} },
     openStreamWs: async () => ({ readyState: WebSocket.OPEN, close: () => {} }), startVideoStream: async () => {}, networkRequests: { clearAtBoot: async () => {}, reportReady: () => {} },
-    sendPostures: async () => {}, deviceLean: { reconcile: async () => {} }, sendChrome: () => {},
+    sendPostures: async () => {}, deviceLean: { reconcile: async () => {} },
   })
   const register = () => {
     internals.initDeviceStates!([{ deviceId: ID, sessionId: 's1' }])
     const state = internals.deviceStates.get('s1')!
-    Object.assign(state, { videoWidth: 1000, videoHeight: 2000 })
+    Object.assign(state.screen, { videoWidth: 1000, videoHeight: 2000, sendChrome: () => {} })
     state.boots.booted = true
     serve(state.backend, { scrcpySession: { stop: () => {}, control: { isReady: () => true, touchDown: () => undefined, touchMove: () => undefined, touchUp: () => undefined, touchCancel: () => undefined } } })
     return state
@@ -120,7 +122,7 @@ describe('AndroidAgent: observing touches', () => {
   it('a turned device\'s touch is told as drawn, and in its portrait space', async () => {
     const s = setup()
     await s.arm()
-    s.state().rotation = 90
+    s.state().screen.rotation = 90
     await s.down(0.25, 0.6)
     const portrait = toNaturalPoint(90, 0.25, 0.6)
     expect(portrait).not.toEqual({ x: 0.25, y: 0.6 })

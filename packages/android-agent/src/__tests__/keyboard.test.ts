@@ -4,7 +4,7 @@ import { fieldResponseOf, keyboardStateOf, toFrameRect } from '../keyboard'
 const screen = { width: 1000, height: 2000 }
 
 describe('toFrameRect', () => {
-  // `AndroidAgent.fromFrame` turns a frame point onto the screen with `toNaturalPoint(turn)`; this is its inverse, so a
+  // `SessionScreen.fromFrame` turns a frame point onto the screen with `toNaturalPoint(turn)`; this is its inverse, so a
   // frame point inside the frame rect lands inside the screen rect.
   const toScreen = (turn: 0 | 90 | 180 | 270, x: number, y: number) => {
     switch (turn) {

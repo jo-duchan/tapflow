@@ -6,7 +6,7 @@ status: stable
 
 # Why a folded foldable's taps land on the wrong icon, and which size fixes it
 
-> Read this before changing how `AndroidAgent.toDevicePx` scales a normalised point, or before
+> Read this before changing how `SessionScreen.toDevicePx` scales a normalised point, or before
 > "correcting" `toNaturalPoint`. The rotation maths is not the bug and was suspected three times.
 
 ## The symptom, and why it reads as a rotation bug

@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dirname, '..', '..')
-const AGENT = join(ROOT, 'packages/android-agent/src/AndroidAgent.ts')
+const AGENT = join(ROOT, 'packages/android-agent/src/SessionScreen.ts')
 const VIEWER = join(ROOT, 'packages/dashboard/components/device/AndroidViewer.tsx')
 
 /** The `name:` fields of the agent's `ANDROID_BUTTONS` array. */

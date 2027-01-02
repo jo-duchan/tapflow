@@ -266,7 +266,7 @@ export function AndroidViewer({
   // They were one effect, with the chrome in its dependency list. That did the opposite of what
   // its comment claimed: an arriving description re-ran the effect, cleared the pending timer and
   // armed a fresh one, so a fast agent produced a *longer* blank than a slow one — and on the
-  // gRPC path, where the chrome waits on `stableDisplayMetrics` (3 samples, 300ms apart), the
+  // gRPC path, where the chrome waits on `SettledDisplay` (3 samples, 300ms apart), the
   // release the comment described could not happen at all.
   useEffect(() => {
     if (!rotatePending) return

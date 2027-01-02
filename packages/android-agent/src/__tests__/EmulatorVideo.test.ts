@@ -173,7 +173,7 @@ describe('EmulatorVideo', () => {
   })
 
   // A foldable swaps which physical display is on, so the frame size changes mid-stream — and the
-  // agent de-normalises touches with `state.videoWidth/Height`, which on the gRPC path came from
+  // agent de-normalises touches with the screen's `videoWidth/Height`, which on the gRPC path came from
   // `adb wm size` once at boot. Measured on a Pixel 9 Pro Fold: `wm size` reports the natural
   // 2076x2152 while the live display is 2152x2076, so touches landed rotated 90° counter-clockwise
   // before anyone folded anything. This callback is how the size reaches the agent.

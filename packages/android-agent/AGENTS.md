@@ -133,13 +133,13 @@ the portrait/landscape toggle and never sends `bodyRotation` — its frames are 
 - **Read before every turn, confirm every step** (`turnBodyTo`): the console accelerometer
   (`readBodyRotation`, no gRPC needed) says where the body is, `emu rotate` runs the needed number of times,
   and each step is read back. A remembered start is #910's shape; a lost step is put right by the next read.
-  `state.body` is whichever came last of that read and a frame's skin.
+  `SessionScreen.body` is whichever came last of that read and a frame's skin.
 - **Touches stay in the display's space unless they say otherwise.** MCP's `tap` divides by `adb screencap`
   (the display), flows tap uiautomator bounds (the display), and older dashboards send the display, so a point
   with no `space` goes through `toDevicePx`'s `toNaturalPoint(rotation)` as before. A first design inverted
   every point by the skin and would have moved every one of those taps.
 - **The dashboard's body mode sends the frame's own point, marked `space: 'frame'`** (`fromFrame`). The agent
-  turns it by the newest frame's skin (`state.latestFrame`), which follows a turn within a frame, rather than
+  turns it by the newest frame's skin (`SessionScreen`'s `latestFrame`), which follows a turn within a frame, rather than
   by the chrome's correction, which follows 0.6–3.6 s later. Turned in the dashboard by that correction instead,
   a touch in that window landed a quarter off, so the dashboard dropped them, and the tester felt input stall
   after every turn. `fromFrame` turns by `skin − rotation` and `toDevicePx` by `rotation`, so the two compose

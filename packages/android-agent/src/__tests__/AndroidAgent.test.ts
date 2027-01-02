@@ -145,7 +145,8 @@ vi.mock('../emulator/EmulatorVideo', () => ({
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflowio/agent-core/utils'
-import { AndroidAgent, parseSpsFromNal, toNaturalPoint } from '../AndroidAgent'
+import { AndroidAgent, parseSpsFromNal } from '../AndroidAgent'
+import { toNaturalPoint } from '../SessionScreen'
 import { isPosturable, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { SkinRotation } from '../emulator/EmulatorGrpcClient'
 import type { AppObservation } from '../AppObservation'
@@ -156,6 +157,7 @@ import { EmulatorVideo } from '../emulator/EmulatorVideo'
 import { EmulatorGrpcClient } from '../emulator/EmulatorGrpcClient'
 import { SessionBoots } from '../SessionBoots'
 import { pickAndroidBackend } from '../SessionBackend'
+import { screenOn, tiedTo, withScreen, type TestScreen } from './screenOf'
 import { serve, servedBy } from './servedBy'
 import { findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 import { isAudioSupported, launchMuteOnlyTap } from '@tapflowio/audiotap-helper'
@@ -182,29 +184,10 @@ interface TestState {
     } | null
   }
   streamWs: WebSocket | null
-  videoWidth: number
-  videoHeight: number
-  /** What `session:chrome` carries — the rotated size the viewer shows. */
-  displayWidth: number
-  displayHeight: number
-  /** Quarter turns from natural to what Android draws; null on the scrcpy backend. */
-  rotation: 0 | 90 | 180 | 270 | null
-  /** Quarter turns the viewer applies to the video to match the screen. */
-  streamRotation: 0 | 90 | 180 | 270
-  reconciling: boolean
-  screenWatch: ReturnType<typeof setInterval> | null
-  landscape: boolean
+  screen: TestScreen
   boots: SessionBoots
   deviceId: string
-  /** The skin orientation the last frame reported. */
-  skin: SkinRotation | null
-  /** The newest frame, recorded as it arrives — ahead of the reconcile that writes `skin`. */
-  latestFrame: { w: number; h: number; skin: SkinRotation | null } | null
-  /** The grid injected touches land in; null falls back to the panel size. */
-  touchRange: { width: number; height: number } | null
   posturing: boolean
-  /** The panel's corner radius in device pixels. */
-  cornerRadiusPx: number
 }
 
 /** The boots of a made-up session state: nothing under way. */
@@ -225,14 +208,9 @@ interface AndroidAgentInternals {
   cleanupDeviceState(state: TestState): void
   finishPosture(state: TestState | null, serial: string, before: 0 | 90 | 180 | 270 | null): Promise<void>
   handleRelayMessage(msg: unknown): void
-  reconcileScreen(state: TestState, serial: string, frameW: number, frameH: number, skin: SkinRotation | null): Promise<boolean>
-  toDevicePx(state: TestState, x: number, y: number): { px: number; py: number }
   normaliseOnBoot(state: TestState, serial: string): Promise<void>
   uprightOnBoot(serial: string): Promise<void>
-  watchScreen(state: TestState, serial: string, skin: SkinRotation): void
   prepareBody(state: TestState, serial: string, upright: boolean): Promise<void>
-  sendChrome(state: TestState): void
-  reconcileSerial(state: TestState, serial: string, w: number, h: number, skin: SkinRotation | null): Promise<boolean>
 }
 const internals = (agent: AndroidAgent): AndroidAgentInternals =>
   agent as unknown as AndroidAgentInternals
@@ -1999,9 +1977,7 @@ describe('AndroidAgent', () => {
       }
       const sessions = () => vi.mocked(ScrcpySession).mock.results.map((r) => r.value as { stop: ReturnType<typeof vi.fn> })
       const videos = () => vi.mocked(EmulatorVideo).mock.results.map((r) => r.value as { stop: ReturnType<typeof vi.fn> })
-      const stateOf = (agent: AndroidAgent) => internals(agent).deviceStates.values().next().value as TestState & {
-        rotation: number | null; skin: unknown
-      }
+      const stateOf = (agent: AndroidAgent) => internals(agent).deviceStates.values().next().value as TestState
       // Read per test, not when this block is collected: the suite's `beforeAll` pins scrcpy after that.
       let pinned: string | undefined
       beforeEach(() => { pinned = process.env.TAPFLOW_ANDROID_BACKEND })
@@ -2107,8 +2083,8 @@ describe('AndroidAgent', () => {
 
         reading.open()
         expect((await superseded)['requestId']).toBe('rq-a')
-        expect(stateOf(agent).rotation).toBeNull()
-        expect(stateOf(agent).skin).toBeNull()
+        expect(stateOf(agent).screen.rotation).toBeNull()
+        expect(stateOf(agent).screen.skin).toBeNull()
 
         agent.disconnect(); browser.close()
       })
@@ -2925,8 +2901,8 @@ describe('AndroidAgent', () => {
       await waitForType(browser, 'device:ready')
       // scrcpy mock reports a 1080×2400 display; touch coords map against these.
       await vi.waitFor(() => expect(getState().backend.scrcpySession).not.toBeNull(), { timeout: 1000 })
-      expect(getState().videoWidth).toBe(1080)
-      expect(getState().videoHeight).toBe(2400)
+      expect(getState().screen.videoWidth).toBe(1080)
+      expect(getState().screen.videoHeight).toBe(2400)
     })
 
     afterEach(async () => {
@@ -3115,7 +3091,7 @@ describe('AndroidAgent', () => {
         vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
         await bootWith({ observed: true, touchObservations: true })
         const state = getState()
-        state.videoWidth = 0
+        state.screen.videoWidth = 0
         serve(state.backend, { touchHelper: { touchStart: vi.fn(), touchMove: vi.fn(), touchEnd: vi.fn(async () => 'delivered'), touchCancel: vi.fn(), pinchEnd: vi.fn(), pressButton: vi.fn(), stop: vi.fn() } })
         inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
         expect((state.backend.touchHelper as unknown as { touchStart: ReturnType<typeof vi.fn> }).touchStart).toHaveBeenCalled()
@@ -3196,11 +3172,11 @@ describe('AndroidAgent', () => {
 
       // Body mode measures the pointer on the frame and says so. The turn is the newest frame's skin, so a touch
       // right after a turn lands where it was aimed while the chrome still describes the turn before.
-      // Mutation: drop `fromFrame` from either handler, or read `state.skin` (the chrome's) instead of the frame's.
+      // Mutation: drop `fromFrame` from either handler, or read the screen's `skin` (the chrome's) instead of the frame's.
       describe('a point measured on the frame', () => {
         it('is turned by the frame\'s skin', () => {
           const control = getState().backend.scrcpySession!.control
-          getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
+          getState().screen.latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           // frame (0.1,0.2) on a body a quarter clockwise is screen (0.2,0.9): 216, 2160
           expect(control.touchDown).toHaveBeenCalledWith(0, 216, 2160)
@@ -3210,14 +3186,14 @@ describe('AndroidAgent', () => {
 
         it('lands the same while the screen\'s rotation still lags the frame', () => {
           const control = getState().backend.scrcpySession!.control
-          Object.assign(getState(), { latestFrame: { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }, rotation: 90 })
+          Object.assign(getState().screen, { latestFrame: { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }, rotation: 90 })
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenCalledWith(0, 216, 2160)
         })
 
         it('is not turned by a stale chrome skin', () => {
           const control = getState().backend.scrcpySession!.control
-          Object.assign(getState(), { latestFrame: { w: 1080, h: 2400, skin: 'PORTRAIT' }, skin: 'REVERSE_LANDSCAPE' })
+          Object.assign(getState().screen, { latestFrame: { w: 1080, h: 2400, skin: 'PORTRAIT' }, skin: 'REVERSE_LANDSCAPE' })
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenCalledWith(0, 108, 480)
         })
@@ -3226,7 +3202,7 @@ describe('AndroidAgent', () => {
           const control = getState().backend.scrcpySession!.control
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2, space: 'frame' } })
           expect(control.touchDown).toHaveBeenLastCalledWith(0, 108, 480)
-          getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
+          getState().screen.latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
           inject({ type: 'input:touch:start', payload: { x: 0.1, y: 0.2 } })
           expect(control.touchDown).toHaveBeenLastCalledWith(0, 108, 480)
         })
@@ -3252,7 +3228,7 @@ describe('AndroidAgent', () => {
 
       it('turns both fingers of a frame pinch by the frame\'s skin', () => {
         const control = getState().backend.scrcpySession!.control
-        getState().latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
+        getState().screen.latestFrame = { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' }
         const payload = { f0: { x: 0.2, y: 0.3 }, f1: { x: 0.8, y: 0.9 }, space: 'frame' }
         inject({ type: 'input:pinch:start', payload })
         // f0 → screen (0.3,0.8): 324, 1920 · f1 → (0.9,0.2): 972, 480
@@ -3297,10 +3273,10 @@ describe('AndroidAgent', () => {
       // An older dashboard sends no target, and toggles.
       it('toggles landscape and asks the device to rotate to canonical landscape (3)', async () => {
         const rotateSpy = vi.spyOn(adb, 'setRotation')
-        expect(getState().landscape).toBe(false)
+        expect(getState().screen.landscape).toBe(false)
 
         inject({ type: 'input:rotate' })
-        await vi.waitFor(() => expect(getState().landscape).toBe(true))
+        await vi.waitFor(() => expect(getState().screen.landscape).toBe(true))
         expect(rotateSpy).toHaveBeenCalledWith('emulator-5554', 3)
       })
 
@@ -3310,7 +3286,7 @@ describe('AndroidAgent', () => {
         inject({ type: 'input:rotate' })
         await vi.waitFor(() => expect(rotateSpy).toHaveBeenCalledTimes(2))
         expect(rotateSpy).toHaveBeenNthCalledWith(2, 'emulator-5554', 0)
-        expect(getState().landscape).toBe(false)
+        expect(getState().screen.landscape).toBe(false)
       })
 
       // #910: a target is safe to repeat, which is what makes the viewer's unmount undo correct
@@ -3324,7 +3300,7 @@ describe('AndroidAgent', () => {
         inject({ type: 'input:rotate', payload: { orientation: 'portrait' } })
         await vi.waitFor(() => expect(rotateSpy).toHaveBeenCalledTimes(3))
         expect(rotateSpy.mock.calls.map((c) => c[1])).toEqual([3, 3, 0])
-        expect(getState().landscape).toBe(false)
+        expect(getState().screen.landscape).toBe(false)
       })
 
       // Each `setRotation` is its own adb process. Without the queue, the second starts before the
@@ -3356,7 +3332,7 @@ describe('AndroidAgent', () => {
         inject({ type: 'input:rotate', payload: { orientation: 'landscape' } })
         await vi.waitFor(() => expect(rotateSpy).toHaveBeenCalledTimes(1))
         await new Promise((r) => setTimeout(r, 10))
-        expect(getState().landscape).toBe(false)
+        expect(getState().screen.landscape).toBe(false)
         inject({ type: 'input:rotate' })
         await vi.waitFor(() => expect(rotateSpy).toHaveBeenCalledTimes(2))
         expect(rotateSpy).toHaveBeenLastCalledWith('emulator-5554', 3)
@@ -3368,12 +3344,12 @@ describe('AndroidAgent', () => {
       // Mutations: reset `landscape` on a restart too; stand the device up on a restart too.
       it('keeps the memory, and the device, across a stream restart', async () => {
         inject({ type: 'input:rotate', payload: { orientation: 'landscape' } })
-        await vi.waitFor(() => expect(getState().landscape).toBe(true))
+        await vi.waitFor(() => expect(getState().screen.landscape).toBe(true))
         vi.mocked(adb.getUserRotation).mockResolvedValue({ mode: 'lock', rotation: 3 })
         const rotateSpy = vi.spyOn(adb, 'setRotation')
         rotateSpy.mockClear()
         await internals(agent).restartVideoStream(getState())
-        expect(getState().landscape).toBe(true)
+        expect(getState().screen.landscape).toBe(true)
         expect(rotateSpy).not.toHaveBeenCalled()
       })
 
@@ -5005,7 +4981,7 @@ describe('AndroidAgent', () => {
       // client, not lazily on first touch, is what makes that unreachable.
       grpcDisplaySize = { width: 2076, height: 2152 }
       await bootDevice()
-      expect(getState().touchRange).toEqual({ width: 2076, height: 2152 })
+      expect(getState().screen.touchRange).toEqual({ width: 2076, height: 2152 })
       expect(vi.mocked(EmulatorVideo).mock.invocationCallOrder[0]).toBeGreaterThan(0)
     })
 
@@ -5013,7 +4989,7 @@ describe('AndroidAgent', () => {
       grpcDisplaySize = null
       await bootDevice()
       // Not a boot failure: `toDevicePx` falls back to the panel, which is what it always used.
-      expect(getState().touchRange).toBeNull()
+      expect(getState().screen.touchRange).toBeNull()
       expect(getState().backend.emulatorVideo).not.toBeNull()
     })
 
@@ -5026,8 +5002,8 @@ describe('AndroidAgent', () => {
       expect(getState().backend.grpcClient).not.toBeNull()
       expect(getState().backend.scrcpySession).toBeNull() // gRPC path never opens scrcpy
       // native screen size from adb drives the touch-mapping dimensions
-      expect(getState().videoWidth).toBe(1080)
-      expect(getState().videoHeight).toBe(2400)
+      expect(getState().screen.videoWidth).toBe(1080)
+      expect(getState().screen.videoHeight).toBe(2400)
     })
 
     // Another emulator can take the port this device's emulator had: a stream opened there shows, and touches, that one.
@@ -5900,10 +5876,10 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
   /** **Carries no posture.** Which panel is lit shows up in the metrics alone — an earlier
    *  version passed a posture id here to feed a per-posture offset, and the posture-exception
    *  test below is what holds that the correction never reads one. */
-  const stateFor = () => ({
+  const stateFor = () => withScreen<TestState>({
     videoWidth: 0, videoHeight: 0, displayWidth: 0, displayHeight: 0, rotation: null, streamRotation: 0,
     reconciling: false, screenWatch: null, skin: null,
-  }) as unknown as TestState
+  })
 
   /** `dumpsys window displays` as the device prints it. */
   const metrics = (nat: string, cur: string, rot: number) =>
@@ -5922,13 +5898,13 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const agent = agentWith(metrics('2076x2152', '2152x2076', 270))
     const state = stateFor()  // unfolded
 
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
     // gRPC input takes natural pixels (measured); the viewer frames what Android draws.
-    expect([state.videoWidth, state.videoHeight]).toEqual([2076, 2152])
-    expect([state.displayWidth, state.displayHeight]).toEqual([2152, 2076])
-    expect(state.rotation).toBe(270)
+    expect([state.screen.videoWidth, state.screen.videoHeight]).toEqual([2076, 2152])
+    expect([state.screen.displayWidth, state.screen.displayHeight]).toEqual([2152, 2076])
+    expect(state.screen.rotation).toBe(270)
     // 270 − 270 = 0: Android has already turned the content to meet the skin, so nothing is left.
-    expect(state.streamRotation).toBe(0)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('follows a fold, where Android rotates back to 0 on a different panel', async () => {
@@ -5937,13 +5913,13 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
 
     // The frame still arrives 2424x1080 — the emulator's physical orientation — and must not be
     // what decides this, which is why the frame size is passed only as a fallback.
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')).toBe(true)
-    expect([state.videoWidth, state.videoHeight]).toEqual([1080, 2424])
-    expect([state.displayWidth, state.displayHeight]).toEqual([1080, 2424])
-    expect(state.rotation).toBe(0)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')).toBe(true)
+    expect([state.screen.videoWidth, state.screen.videoHeight]).toEqual([1080, 2424])
+    expect([state.screen.displayWidth, state.screen.displayHeight]).toEqual([1080, 2424])
+    expect(state.screen.rotation).toBe(0)
     // 270 − 0 = 270. The skin stayed put while Android rotated back to 0, so the whole skin
     // offset is left to undo.
-    expect(state.streamRotation).toBe(270)
+    expect(state.screen.streamRotation).toBe(270)
   })
 
   it('corrects itself on a later pass rather than staying wrong', async () => {
@@ -5960,13 +5936,13 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const state = stateFor()
 
     // A pass that lands entirely inside the lag: every reading agrees, and all of them are early.
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
-    expect(state.streamRotation).toBe(270)  // the early reading's answer, a quarter turn out
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
+    expect(state.screen.streamRotation).toBe(270)  // the early reading's answer, a quarter turn out
 
     // The device finishes rotating; the next pass reports the change so the viewer is told.
     reads.mockResolvedValue(settled)
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
-    expect(state.streamRotation).toBe(0)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('is not fooled by two readings that agree inside the lag', async () => {
@@ -5985,12 +5961,12 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const agent = new AndroidAgent({}, adb)
     const state = stateFor()
 
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
 
     // A pair would have stopped at the second reading — rotation 0, correction 270 — and left the
     // picture a quarter turn from where it belongs.
-    expect(state.rotation).toBe(270)
-    expect(state.streamRotation).toBe(0)
+    expect(state.screen.rotation).toBe(270)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('waits for the display to settle rather than reading mid-fold', async () => {
@@ -6007,13 +5983,13 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const agent = new AndroidAgent({}, adb)
     const state = stateFor()
 
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
 
     // Three reads: the mid-fold one, then two that agree.
     expect(reads.mock.calls.length).toBeGreaterThanOrEqual(3)
-    expect(state.rotation).toBe(270)
+    expect(state.screen.rotation).toBe(270)
     // Settled: 270 − 270 = 0. The mid-fold reading (rot 0) would have given 270.
-    expect(state.streamRotation).toBe(0)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('follows the skin the emulator reports rather than assuming one', async () => {
@@ -6023,10 +5999,10 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const agent = agentWith(metrics('1080x2424', '1080x2424', 0))
     const state = stateFor()
 
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 1080, 2424, 'PORTRAIT')
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 1080, 2424, 'PORTRAIT')
 
     // Skin upright, screen upright: nothing to undo, and the frame arrives the same way round.
-    expect(state.streamRotation).toBe(0)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('undoes the screen\'s turn, because the capture does not follow it', async () => {
@@ -6039,13 +6015,13 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     // half-turned picture at rotation 270 in both postures, measured on an app screen.
     const agent = agentWith(metrics('1080x2424', '2424x1080', 90))
     const state = stateFor()
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 1080, 2424, 'PORTRAIT')
-    expect(state.streamRotation).toBe(270)   // 0 − 90
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 1080, 2424, 'PORTRAIT')
+    expect(state.screen.streamRotation).toBe(270)   // 0 − 90
 
     const other = stateFor()
     const agent2 = agentWith(metrics('1080x2424', '2424x1080', 270))
-    await internals(agent2).reconcileScreen(other, 'emulator-5554', 1080, 2424, 'PORTRAIT')
-    expect(other.streamRotation).toBe(90)    // 0 − 270
+    await screenOn(agent2, other).reconcileScreen('emulator-5554', 1080, 2424, 'PORTRAIT')
+    expect(other.screen.streamRotation).toBe(90)    // 0 − 270
   })
 
   it('needs no posture-specific exception — one rule covers every measurement', async () => {
@@ -6054,31 +6030,31 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     // offset made folding turn the picture all by itself.
     const folded0 = agentWith(metrics('1080x2424', '1080x2424', 0))
     const a = stateFor()
-    await internals(folded0).reconcileScreen(a, 'emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
-    expect(a.streamRotation).toBe(270)   // 270 − 0
+    await screenOn(folded0, a).reconcileScreen('emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
+    expect(a.screen.streamRotation).toBe(270)   // 270 − 0
 
     const folded270 = agentWith(metrics('1080x2424', '2424x1080', 270))
     const b = stateFor()
-    await internals(folded270).reconcileScreen(b, 'emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
-    expect(b.streamRotation).toBe(0)     // 270 − 270
+    await screenOn(folded270, b).reconcileScreen('emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
+    expect(b.screen.streamRotation).toBe(0)     // 270 − 270
 
     const open0 = agentWith(metrics('2076x2152', '2076x2152', 0))
     const c = stateFor()
-    await internals(open0).reconcileScreen(c, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
-    expect(c.streamRotation).toBe(270)   // 270 − 0 — the same as folded at 0, which is the point
+    await screenOn(open0, c).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
+    expect(c.screen.streamRotation).toBe(270)   // 270 − 0 — the same as folded at 0, which is the point
   })
 
   it('does not turn the picture just because the posture changed', async () => {
     // What the offset broke: at a fixed rotation, folding must leave the correction alone.
     const folded = agentWith(metrics('1080x2424', '1080x2424', 0))
     const f = stateFor()
-    await internals(folded).reconcileScreen(f, 'emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
+    await screenOn(folded, f).reconcileScreen('emulator-5554', 2424, 1080, 'REVERSE_LANDSCAPE')
 
     const open = agentWith(metrics('2076x2152', '2076x2152', 0))
     const o = stateFor()
-    await internals(open).reconcileScreen(o, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
+    await screenOn(open, o).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')
 
-    expect(o.streamRotation).toBe(f.streamRotation)
+    expect(o.screen.streamRotation).toBe(f.screen.streamRotation)
   })
 
   it('reports no change when nothing moved', async () => {
@@ -6086,8 +6062,8 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const state = stateFor()
     // Paired with its own mutation: the first call must return true, so the false below is a
     // settled state rather than a call that did nothing.
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(false)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(true)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 2152, 2076, 'REVERSE_LANDSCAPE')).toBe(false)
   })
 
   it('treats an unknown skin as no correction rather than a NaN nobody can apply', async () => {
@@ -6096,9 +6072,9 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     // the viewer's `rotate(NaNdeg)` — a correction that silently does nothing, with nothing said.
     const agent = agentWith(metrics('1080x2424', '1080x2424', 0))
     const state = stateFor()
-    await internals(agent).reconcileScreen(
-      state, 'emulator-5554', 1080, 2424, 'TENT' as unknown as SkinRotation)
-    expect(state.streamRotation).toBe(0)
+    await screenOn(agent, state).reconcileScreen(
+      'emulator-5554', 1080, 2424, 'TENT' as unknown as SkinRotation)
+    expect(state.screen.streamRotation).toBe(0)
   })
 
   it('falls back to the frame size when the metrics cannot be read', async () => {
@@ -6107,9 +6083,9 @@ describe('reconcileScreen (the wiring, not the arithmetic)', () => {
     const agent = new AndroidAgent({}, adb)
     const state = stateFor()
 
-    expect(await internals(agent).reconcileScreen(state, 'emulator-5554', 1080, 2424, 'REVERSE_LANDSCAPE')).toBe(true)
-    expect([state.videoWidth, state.videoHeight]).toEqual([1080, 2424])
-    expect(state.rotation).toBe(0)
+    expect(await screenOn(agent, state).reconcileScreen('emulator-5554', 1080, 2424, 'REVERSE_LANDSCAPE')).toBe(true)
+    expect([state.screen.videoWidth, state.screen.videoHeight]).toEqual([1080, 2424])
+    expect(state.screen.rotation).toBe(0)
   })
 })
 
@@ -6153,12 +6129,12 @@ describe('standing a device up on boot', () => {
 })
 
 describe('what a rotation does on each backend', () => {
-  const stateOn = (backend: 'grpc' | 'scrcpy') => ({
+  const stateOn = (backend: 'grpc' | 'scrcpy') => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: null, streamRotation: 0, skin: null, reconciling: false, screenWatch: null,
     backend: servedBy(backend === 'grpc' ? { grpcClient: {} } : { scrcpySession: { control: {} } }),
-  }) as unknown as TestState
+  })
 
   const rotate = async (backend: 'grpc' | 'scrcpy') => {
     const adb = mockAdb(true)
@@ -6170,7 +6146,7 @@ describe('what a rotation does on each backend', () => {
     })
     const agent = new AndroidAgent({}, adb)
     const state = stateOn(backend)
-    internals(agent).deviceStates.set('s1', state)
+    internals(agent).deviceStates.set('s1', tiedTo(agent, state))
     internals(agent).handleRelayMessage({ type: 'input:rotate', sessionId: 's1' })
     // A microtask drain is not enough: the gRPC path turns the body and reads it back after a real 50 ms poll
     // (`BODY_TURN_POLL_MS`), then samples `dumpsys` (`TAPFLOW_METRICS_GAP_MS=1` here). A floor, not a promise: the gRPC
@@ -6187,9 +6163,9 @@ describe('what a rotation does on each backend', () => {
   it('does not hold the next rotation while the screen is re-read', async () => {
     const adb = mockAdb(true)
     const agent = new AndroidAgent({}, adb)
-    vi.spyOn(agent as unknown as { reconcileSerial(): Promise<boolean> }, 'reconcileSerial')
-      .mockReturnValue(new Promise<boolean>(() => {}))
-    internals(agent).deviceStates.set('s1', stateOn('grpc'))
+    const state = tiedTo(agent, stateOn('grpc'))
+    vi.spyOn(state.screen, 'reconcileSerial').mockReturnValue(new Promise<boolean>(() => {}))
+    internals(agent).deviceStates.set('s1', state)
     internals(agent).handleRelayMessage({ type: 'input:rotate', sessionId: 's1', payload: { orientation: 'landscape' } })
     internals(agent).handleRelayMessage({ type: 'input:rotate', sessionId: 's1', payload: { orientation: 'portrait' } })
     // On gRPC the body turns: a quarter to landscape, then three more round to upright.
@@ -6209,8 +6185,8 @@ describe('what a rotation does on each backend', () => {
     expect(metrics).not.toHaveBeenCalled()
     // And `toDevicePx` says this backend must never carry a rotation: its frames are natural
     // already, so applying one double-maps every tap.
-    expect(state.rotation).toBeNull()
-    expect(state.displayWidth).toBe(1080)
+    expect(state.screen.rotation).toBeNull()
+    expect(state.screen.displayWidth).toBe(1080)
   })
 
   it('does re-describe it on gRPC, which is what makes the button feel immediate', async () => {
@@ -6218,26 +6194,26 @@ describe('what a rotation does on each backend', () => {
     const { metrics, state } = await rotate('grpc')
     // Waited for, not timed: the body's 50 ms poll left the helper's 60 ms about 7 ms to spare, and a slow CI runner
     // used it up (the Node 22 job on #1230).
-    await vi.waitFor(() => expect(state.rotation).toBe(270))
+    await vi.waitFor(() => expect(state.screen.rotation).toBe(270))
     expect(metrics).toHaveBeenCalled()
-    expect(state.displayWidth).toBe(2400)
+    expect(state.screen.displayWidth).toBe(2400)
   })
 })
 
-describe('clearGrpcState — every teardown that can come back on scrcpy', () => {
-  const grpcLeftovers = () => ({
+describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
+  const grpcLeftovers = () => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(), appLogs: { stop: () => {} },
     emulatorAudio: null,
     streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
-  }) as unknown as TestState
+  })
   const cleared = (state: TestState) => {
-    expect(state.rotation).toBeNull()
-    expect(state.skin).toBeNull()
-    expect(state.touchRange).toBeNull()
-    expect(state.streamRotation).toBe(0)
-    expect(state.cornerRadiusPx).toBe(0)
+    expect(state.screen.rotation).toBeNull()
+    expect(state.screen.skin).toBeNull()
+    expect(state.screen.touchRange).toBeNull()
+    expect(state.screen.streamRotation).toBe(0)
+    expect(state.screen.cornerRadiusPx).toBe(0)
   }
 
   it('clears them on the auto-restart, which is a whole separate path', async () => {
@@ -6294,8 +6270,8 @@ describe('a posture change reports as soon as the guest commits', () => {
       send: (d: string) => { if ((JSON.parse(d) as { type: string }).type === 'device:postures') order.push('device:postures') },
     }
     // On scrcpy: the rotation carry these tests time runs only there.
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) } as unknown as TestState
-    internals(agent).deviceStates.set('s1', state)
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) })
+    internals(agent).deviceStates.set('s1', tiedTo(agent, state))
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
     return order
   }
@@ -6355,8 +6331,8 @@ describe('a fold takes down the keyguard it put up', () => {
       readyState: 1,
       send: (d: string) => { if ((JSON.parse(d) as { type: string }).type === 'device:postures') order.push('device:postures') },
     }
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true) } as unknown as TestState
-    internals(agent).deviceStates.set('s1', state)
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true) })
+    internals(agent).deviceStates.set('s1', tiedTo(agent, state))
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: target } })
     return { order, dismiss }
   }
@@ -6423,9 +6399,9 @@ describe('what the delta review found', () => {
     // backend it belonged to and keeps a dead stream's skin alive for the session.
     const agent = new AndroidAgent({}, mockAdb(true))
     const timer = setInterval(() => {}, 60_000)
-    const state = { deviceId: 'avd:Pixel_8_API_34', screenWatch: timer, backend: servedBy() } as unknown as TestState
-    ;(agent as unknown as { clearGrpcState(s: TestState): void }).clearGrpcState(state)
-    expect(state.screenWatch).toBeNull()
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', screenWatch: timer, backend: servedBy() })
+    screenOn(agent, state).forgetGrpc()
+    expect(state.screen.screenWatch).toBeNull()
     clearInterval(timer)
   })
 
@@ -6442,13 +6418,13 @@ describe('what the delta review found', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
-    const state = {
+    const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), landscape: true, boots: bootsOf(true),
       reconciling: false, screenWatch: null,
-    } as unknown as TestState
+    })
     const start = (restart: boolean) => (agent as unknown as {
       startGrpcVideoStream(s: TestState, ws: unknown, serial: string, owns: () => boolean, o: { restart: boolean }): Promise<void>
-    }).startGrpcVideoStream(state, { readyState: 1, send: () => {} }, 'emulator-5554', () => true, { restart })
+    }).startGrpcVideoStream(tiedTo(agent, state), { readyState: 1, send: () => {} }, 'emulator-5554', () => true, { restart })
 
     try {
       await start(true)
@@ -6458,7 +6434,7 @@ describe('what the delta review found', () => {
       await start(false)
       expect(setPosture).toHaveBeenCalled()
     } finally {
-      if (state.screenWatch) clearInterval(state.screenWatch)
+      state.screen.stopWatching()
     }
   })
 
@@ -6469,11 +6445,11 @@ describe('what the delta review found', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValue(metrics(270))
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
-    const state = {
+    const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), backend: servedBy({ grpcClient: {} }),
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424,
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
-    } as unknown as TestState
+    })
 
     await internals(agent).finishPosture(state, 'emulator-5554', 0)
 
@@ -6502,8 +6478,8 @@ describe('what the delta review found', () => {
     const setPosture = vi.spyOn(adb, 'setPosture').mockImplementation(
       () => new Promise((r) => setTimeout(r, 120)))
     const agent = new AndroidAgent({}, adb)
-    const state = { deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), posturing: false } as unknown as TestState
-    internals(agent).deviceStates.set('s1', state)
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), posturing: false })
+    internals(agent).deviceStates.set('s1', tiedTo(agent, state))
 
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '2' } })
     internals(agent).handleRelayMessage({ type: 'input:posture', sessionId: 's1', payload: { postureId: '1' } })
@@ -6526,22 +6502,20 @@ describe('what the delta review found', () => {
     const pinned = process.env.TAPFLOW_ANDROID_BACKEND
     process.env.TAPFLOW_ANDROID_BACKEND = 'grpc'
     const agent = new AndroidAgent({}, adb)
-    const state = {
+    const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', backend: servedBy(), boots: bootsOf(true),
       reconciling: false, screenWatch: null,
-    } as unknown as TestState
+    })
     try {
       await (agent as unknown as {
         startGrpcVideoStream(s: TestState, ws: unknown, serial: string): Promise<void>
-      }).startGrpcVideoStream(state, { readyState: 1, send: () => {} }, 'emulator-5554')
-      if (state.screenWatch) clearInterval(state.screenWatch)
+      }).startGrpcVideoStream(tiedTo(agent, state), { readyState: 1, send: () => {} }, 'emulator-5554')
+      state.screen.stopWatching()
       const opts = grpcVideoOptions as GrpcVideoOptions | null
       expect(opts?.onSizeChange).toBeTypeOf('function')
       reads.mockClear()
       // One already running, one arriving behind it. Dropped, the second read never happens.
-      const first = (agent as unknown as {
-        reconcileSerial(s: TestState, serial: string, w: number, h: number, skin: string): Promise<boolean>
-      }).reconcileSerial(state, 'emulator-5554', 1080, 2400, 'PORTRAIT')
+      const first = state.screen.reconcileSerial('emulator-5554', 1080, 2400, 'PORTRAIT')
       opts!.onSizeChange!(2152, 2076, 'REVERSE_LANDSCAPE', 0)
       await first
       await new Promise((r) => setTimeout(r, 200))
@@ -6558,17 +6532,16 @@ describe('what the delta review found', () => {
     // settling pass each — seconds — for a value that did not change between them.
     const adb = mockAdb(true)
     const reads = vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValue(metrics(0))
-    const agent = new AndroidAgent({}, adb) as unknown as {
-      reconcileSerial(s: TestState, serial: string, w: number, h: number, skin: string): Promise<boolean>
-    }
-    const state = {
+    const agent = new AndroidAgent({}, adb)
+    const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), reconciling: false,
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424,
       rotation: 0, streamRotation: 0, skin: 'PORTRAIT', cornerRadiusPx: 0,
-    } as unknown as TestState
-    const running = agent.reconcileSerial(state, 'emulator-5554', 1080, 2424, 'PORTRAIT')
-    const second = agent.reconcileSerial(state, 'emulator-5554', 1080, 2424, 'PORTRAIT')
-    const third = agent.reconcileSerial(state, 'emulator-5554', 1080, 2424, 'PORTRAIT')
+    })
+    const screen = screenOn(agent, state)
+    const running = screen.reconcileSerial('emulator-5554', 1080, 2424, 'PORTRAIT')
+    const second = screen.reconcileSerial('emulator-5554', 1080, 2424, 'PORTRAIT')
+    const third = screen.reconcileSerial('emulator-5554', 1080, 2424, 'PORTRAIT')
     expect(second).toBe(third)
     expect(second).not.toBe(running)
     await Promise.all([running, second, third])
@@ -6583,13 +6556,13 @@ describe('the screen watch is cheap while nothing moves', () => {
     const adb = mockAdb(true)
     const metrics = vi.spyOn(adb, 'getDisplayMetrics').mockImplementation(metricsImpl)
     const agent = new AndroidAgent({}, adb)
-    const state = {
+    const state = withScreen<TestState>({
       deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', boots: bootsOf(true), reconciling: false,
       screenWatch: null, skin: 'PORTRAIT',
       videoWidth: 1080, videoHeight: 2424, displayWidth: 1080, displayHeight: 2424, rotation: 0,
       streamRotation: 0, cornerRadiusPx: 0,
-    } as unknown as TestState
-    internals(agent).watchScreen(state, 'emulator-5554', 'PORTRAIT')
+    })
+    screenOn(agent, state).watch('emulator-5554', 'PORTRAIT', () => true)
     return { metrics, state }
   }
 
@@ -6604,7 +6577,7 @@ describe('the screen watch is cheap while nothing moves', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(metrics).toHaveBeenCalledTimes(1)
     // And the tick released its guard, so the next one is not skipped.
-    expect(state.reconciling).toBe(false)
+    expect(state.screen.reconciling).toBe(false)
   })
 
   it('still settles when the display did move, which is the whole point of the poll', async () => {
@@ -6629,14 +6602,14 @@ describe('the corner radius on the wire', () => {
       readyState: 1,
       send: (d: string) => sent.push(JSON.parse(d) as Record<string, unknown>),
     }
-    ;(agent as unknown as { sendChrome(s: TestState): void }).sendChrome(state)
+    screenOn(agent, state).sendChrome()
     const chrome = sent.find((m) => m['type'] === 'session:chrome')
     return (chrome?.['payload'] as Record<string, unknown> | undefined)?.['cornerRadius']
   }
-  const folded = (displayWidth: number, displayHeight: number) => ({
+  const folded = (displayWidth: number, displayHeight: number) => withScreen<TestState>({
     sessionId: 's1', backend: servedBy(), cornerRadiusPx: 115, displayWidth, displayHeight,
     streamRotation: 0, videoWidth: 1080, videoHeight: 2424,
-  }) as unknown as TestState
+  })
 
   it('is a fraction of the width the viewer lays out, so it survives a rotation', () => {
     const agent = new AndroidAgent({}, mockAdb())
@@ -6680,7 +6653,7 @@ describe('normaliseOnBoot', () => {
   it('unfolds a device the last session left folded', async () => {
     const { adb, agent } = agentIn('CLOSED')
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: true } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
     await internals(agent).normaliseOnBoot(state, 'emulator-5554')
 
@@ -6691,7 +6664,7 @@ describe('normaliseOnBoot', () => {
   it('leaves an already unfolded device alone', async () => {
     const { adb, agent } = agentIn('HALF_OPENED')
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: false } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: false })
 
     await internals(agent).normaliseOnBoot(state, 'emulator-5554')
 
@@ -6705,7 +6678,7 @@ describe('normaliseOnBoot', () => {
   it('writes no rotation lock on a foldable\'s boot', async () => {
     const { adb, agent } = agentIn('HALF_OPENED')
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: true } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
     await internals(agent).normaliseOnBoot(state, 'emulator-5554')
 
@@ -6721,7 +6694,7 @@ describe('normaliseOnBoot', () => {
       return { natural: { width: 1080, height: 2424 }, current: { width: 1080, height: 2424 }, rotation: 0 }
     })
     vi.spyOn(adb, 'setRotation').mockImplementation(async () => { order.push('rotation') })
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: false } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: false })
 
     await internals(agent).normaliseOnBoot(state, 'emulator-5554')
 
@@ -6745,7 +6718,7 @@ describe('normaliseOnBoot', () => {
     const setRotation = vi.spyOn(adb, 'setRotation').mockResolvedValue(undefined)
     const setPosture = vi.spyOn(adb, 'setPosture').mockResolvedValue(undefined)
     const agent = new AndroidAgent({}, adb)
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: true } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
     await internals(agent).normaliseOnBoot(state, 'emulator-5554')
 
@@ -6753,14 +6726,14 @@ describe('normaliseOnBoot', () => {
     expect(setPosture).not.toHaveBeenCalled()
     // Paired with the foldable case above, which asserts both writes DO happen — so this is a
     // decision about postures, not a test that passes because nothing ran.
-    expect(state.landscape).toBe(true)
+    expect(state.screen.landscape).toBe(true)
   })
 
   it('does not fail the boot when the device refuses either write', async () => {
     const { adb, agent } = agentIn('CLOSED')
     vi.spyOn(adb, 'setPosture').mockRejectedValue(new Error('KO: unknown command'))
     vi.spyOn(adb, 'setRotation').mockRejectedValue(new Error('device offline'))
-    const state = { deviceId: 'avd:Pixel_8_API_34', landscape: true } as unknown as TestState
+    const state = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', landscape: true })
 
     // A device tapflow cannot steer is still a device somebody is waiting to look at.
     await expect(internals(agent).normaliseOnBoot(state, 'emulator-5554')).resolves.toBeUndefined()
@@ -6798,41 +6771,41 @@ describe('toNaturalPoint', () => {
 // `toNaturalPoint` being correct proves nothing about the input path using it. Measured twice on
 // this branch: deleting the call left every test green.
 describe('toDevicePx (the input wiring)', () => {
-  const stateFor = (rotation: 0 | 90 | 180 | 270 | null) => ({
+  const stateFor = (rotation: 0 | 90 | 180 | 270 | null) => withScreen<TestState>({
     videoWidth: 2076, videoHeight: 2152, backend: servedBy(), rotation,
-  }) as unknown as TestState
+  })
 
   it('maps through the display rotation', () => {
     const agent = new AndroidAgent({}, mockAdb())
-    expect(internals(agent).toDevicePx(stateFor(270), 0, 0)).toEqual({ px: 0, py: 2152 })
+    expect(screenOn(agent, stateFor(270)).toDevicePx(0, 0)).toEqual({ px: 0, py: 2152 })
   })
 
   it('is a plain scale at rotation 0, and on the scrcpy backend where it is null', () => {
     const agent = new AndroidAgent({}, mockAdb())
     const plain = { px: Math.round(0.25 * 2076), py: Math.round(0.75 * 2152) }
-    expect(internals(agent).toDevicePx(stateFor(0), 0.25, 0.75)).toEqual(plain)
-    expect(internals(agent).toDevicePx(stateFor(null), 0.25, 0.75)).toEqual(plain)
+    expect(screenOn(agent, stateFor(0)).toDevicePx(0.25, 0.75)).toEqual(plain)
+    expect(screenOn(agent, stateFor(null)).toDevicePx(0.25, 0.75)).toEqual(plain)
   })
 
   it('differs from the unrotated scale — the pair that makes the test above mean something', () => {
     const agent = new AndroidAgent({}, mockAdb())
-    expect(internals(agent).toDevicePx(stateFor(270), 0.25, 0.75))
-      .not.toEqual(internals(agent).toDevicePx(stateFor(null), 0.25, 0.75))
+    expect(screenOn(agent, stateFor(270)).toDevicePx(0.25, 0.75))
+      .not.toEqual(screenOn(agent, stateFor(null)).toDevicePx(0.25, 0.75))
   })
 
   // The folded Pixel 9 Pro Fold. The panel is 1080x2424 and the emulator still has display 0 at
   // 2076x2152 — the unfolded size, which is also `hw.lcd`. Both axes disagree, and the reason the
   // bug hid for so long is that unfolded they agree exactly.
-  const folded = (over: Partial<Record<string, unknown>> = {}) => ({
+  const folded = (over: Partial<Record<string, unknown>> = {}) => withScreen<TestState>({
     videoWidth: 1080, videoHeight: 2424, rotation: 270,
     touchRange: { width: 2076, height: 2152 }, backend: servedBy({ grpcClient: {} }), ...over,
-  }) as unknown as TestState
+  })
 
   it('scales by the emulator\'s display, not the guest\'s panel, on the gRPC backend', () => {
     const agent = new AndroidAgent({}, mockAdb())
     // The measured tap: viewer 0.3785,0.7113 → natural 0.7113,0.6215. Divided by the panel that
     // is px 768,1507, and a tap on Camera opened the app one row above it.
-    expect(internals(agent).toDevicePx(folded(), 0.3785, 0.7113))
+    expect(screenOn(agent, folded()).toDevicePx(0.3785, 0.7113))
       .toEqual({ px: Math.round(0.7113 * 2076), py: Math.round(0.6215 * 2152) })
   })
 
@@ -6840,7 +6813,7 @@ describe('toDevicePx (the input wiring)', () => {
     const agent = new AndroidAgent({}, mockAdb())
     // Same state, no gRPC client. scrcpy's control channel takes the frame's own pixels, so
     // applying the emulator's display size there would break the backend that works.
-    expect(internals(agent).toDevicePx(folded({ backend: servedBy() }), 0.3785, 0.7113))
+    expect(screenOn(agent, folded({ backend: servedBy() })).toDevicePx(0.3785, 0.7113))
       .toEqual({ px: Math.round(0.7113 * 1080), py: Math.round(0.6215 * 2424) })
   })
 
@@ -6848,19 +6821,18 @@ describe('toDevicePx (the input wiring)', () => {
     const agent = new AndroidAgent({}, mockAdb())
     // A device that does not answer is still a device somebody is tapping on, and the panel size
     // is what this did before — wrong on a folded foldable, right everywhere else.
-    expect(internals(agent).toDevicePx(folded({ touchRange: null }), 0.3785, 0.7113))
+    expect(screenOn(agent, folded({ touchRange: null })).toDevicePx(0.3785, 0.7113))
       .toEqual({ px: Math.round(0.7113 * 1080), py: Math.round(0.6215 * 2424) })
   })
 
   it('is the identity when the two agree, which is every phone and every unfolded foldable', () => {
     const agent = new AndroidAgent({}, mockAdb())
-    const same = {
-      videoWidth: 2076, videoHeight: 2152, rotation: 0,
-      touchRange: { width: 2076, height: 2152 }, backend: servedBy({ grpcClient: {} }),
-    } as unknown as TestState
-    const panel = { ...same, touchRange: null } as unknown as TestState
-    expect(internals(agent).toDevicePx(same, 0.25, 0.75))
-      .toEqual(internals(agent).toDevicePx(panel, 0.25, 0.75))
+    const at = (touchRange: { width: number; height: number } | null) => withScreen<TestState>({
+      videoWidth: 2076, videoHeight: 2152, rotation: 0, touchRange, backend: servedBy({ grpcClient: {} }),
+    })
+    const same = at({ width: 2076, height: 2152 }), panel = at(null)
+    expect(screenOn(agent, same).toDevicePx(0.25, 0.75))
+      .toEqual(screenOn(agent, panel).toDevicePx(0.25, 0.75))
   })
 })
 
@@ -6906,7 +6878,7 @@ describe('PosturableAgent (the wiring)', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValueOnce(before).mockResolvedValue(after)
     const agent = new AndroidAgent({}, adb)
     // On scrcpy, where the viewer's toggle is the rotation — the only backend this carry is for.
-    internals(agent).deviceStates.set('s1', { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) } as unknown as TestState)
+    internals(agent).deviceStates.set('s1', withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) }))
 
     await agent.setPosture('avd:Pixel_8_API_34', '1')
 
@@ -6941,7 +6913,7 @@ describe('PosturableAgent (the wiring)', () => {
   it('carries no lock when the stream turns gRPC while the carry settles', async () => {
     const adb = posturableAdb()
     const dm = await import('../displayMetrics')
-    const live = { deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) }
+    const live = withScreen<TestState>({ deviceId: 'avd:Pixel_8_API_34', boots: bootsOf(true), backend: servedBy({ scrcpySession: {} }) })
     vi.spyOn(adb, 'getDisplayMetrics')
       .mockResolvedValueOnce(dm.parseDisplayMetrics('    init=2076x2152 cur=2152x2076\n mRotation=ROTATION_270'))
       .mockImplementation(async () => {
@@ -6949,7 +6921,7 @@ describe('PosturableAgent (the wiring)', () => {
         return dm.parseDisplayMetrics('    init=1080x2424 cur=1080x2424\n mRotation=ROTATION_0')
       })
     const agent = new AndroidAgent({}, adb)
-    internals(agent).deviceStates.set('s1', live as unknown as TestState)
+    internals(agent).deviceStates.set('s1', live)
 
     await agent.setPosture('avd:Pixel_8_API_34', '1')
 
@@ -7002,12 +6974,12 @@ describe('PosturableAgent (the wiring)', () => {
 
 // The body-turning model (four-way rotation): an emulator streaming over gRPC turns its body and says how far.
 describe('an emulator\'s body', () => {
-  const grpcState = (body: 0 | 90 | 180 | 270 | null = null) => ({
+  const grpcState = (body: 0 | 90 | 180 | 270 | null = null, over: Record<string, unknown> = {}) => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', sessionId: 's1', landscape: false, boots: bootsOf(true),
     videoWidth: 1080, videoHeight: 2400, displayWidth: 1080, displayHeight: 2400,
     rotation: 0, streamRotation: 0, skin: null, body, reconciling: false, screenWatch: null, cornerRadiusPx: 0,
-    backend: servedBy({ grpcClient: {} }),
-  }) as unknown as TestState
+    backend: servedBy({ grpcClient: {} }), ...over,
+  })
   const sentChromes = (agent: AndroidAgent) => {
     const sent: Array<Record<string, unknown>> = []
     ;(agent as unknown as { ws: { readyState: number; send(d: string): void } }).ws = {
@@ -7021,8 +6993,8 @@ describe('an emulator\'s body', () => {
   it('reports how far the body is turned on gRPC, and nothing on scrcpy', () => {
     const agent = new AndroidAgent({}, mockAdb(true))
     const sent = sentChromes(agent)
-    internals(agent).sendChrome(grpcState(90))
-    internals(agent).sendChrome({ ...grpcState(90), backend: servedBy() } as unknown as TestState)
+    screenOn(agent, grpcState(90)).sendChrome()
+    screenOn(agent, grpcState(90, { backend: servedBy() })).sendChrome()
     expect(sent[0]!['bodyRotation']).toBe(90)
     expect('bodyRotation' in sent[1]!).toBe(false)
   })
@@ -7034,8 +7006,8 @@ describe('an emulator\'s body', () => {
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValue({ natural: { width: 1080, height: 2400 }, current: { width: 1080, height: 2400 }, rotation: 0 })
     const agent = new AndroidAgent({}, adb)
     const state = grpcState(0)
-    await internals(agent).reconcileScreen(state, 'emulator-5554', 2400, 1080, 'REVERSE_LANDSCAPE')
-    expect((state as unknown as { body: number }).body).toBe(90)
+    await screenOn(agent, state).reconcileScreen('emulator-5554', 2400, 1080, 'REVERSE_LANDSCAPE')
+    expect(state.screen.body).toBe(90)
   })
 
   // A rotate's pass asks with the skin last *committed*; the frame that turned arrived first and is the truth.
@@ -7045,11 +7017,11 @@ describe('an emulator\'s body', () => {
     const adb = mockAdb(true)
     vi.spyOn(adb, 'getDisplayMetrics').mockResolvedValue({ natural: { width: 1080, height: 2400 }, current: { width: 1080, height: 2400 }, rotation: 0 })
     const agent = new AndroidAgent({}, adb)
-    const state = { ...grpcState(0), skin: 'PORTRAIT', latestFrame: { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' } } as unknown as TestState
-    await internals(agent).reconcileSerial(state, 'emulator-5554', 1080, 2400, 'PORTRAIT')
-    expect((state as unknown as { skin: string }).skin).toBe('REVERSE_LANDSCAPE')
-    expect((state as unknown as { streamRotation: number }).streamRotation).toBe(270)
-    expect((state as unknown as { body: number }).body).toBe(90)
+    const state = grpcState(0, { skin: 'PORTRAIT', latestFrame: { w: 2400, h: 1080, skin: 'REVERSE_LANDSCAPE' } })
+    await screenOn(agent, state).reconcileSerial('emulator-5554', 1080, 2400, 'PORTRAIT')
+    expect(state.screen.skin).toBe('REVERSE_LANDSCAPE')
+    expect(state.screen.streamRotation).toBe(270)
+    expect(state.screen.body).toBe(90)
   })
 
   // A quarter clockwise or anticlockwise from where the body reads, and an older viewer's landscape met by
@@ -7057,10 +7029,11 @@ describe('an emulator\'s body', () => {
   it('turns the body from a fresh reading, a quarter at a time', async () => {
     const adb = mockAdb(true)
     const agent = new AndroidAgent({}, adb)
-    vi.spyOn(agent as unknown as { reconcileSerial(): Promise<boolean> }, 'reconcileSerial').mockResolvedValue(false)
-    internals(agent).deviceStates.set('s1', grpcState(0))
+    const state = tiedTo(agent, grpcState(0))
+    vi.spyOn(state.screen, 'reconcileSerial').mockResolvedValue(false)
+    internals(agent).deviceStates.set('s1', state)
     const rotate = (payload: unknown) => internals(agent).handleRelayMessage({ type: 'input:rotate', sessionId: 's1', payload })
-    const held = () => (internals(agent).deviceStates.get('s1') as unknown as { body: number }).body
+    const held = () => internals(agent).deviceStates.get('s1')!.screen.body
     rotate({ direction: 'clockwise' })
     await vi.waitFor(() => expect(held()).toBe(90)) // confirmed, not merely sent
     body(adb).at = 270 // turned in the emulator's own controls
@@ -7086,7 +7059,7 @@ describe('an emulator\'s body', () => {
     body(adb).at = 90
     const s2 = grpcState(90)
     await (agent as unknown as { turnBodyTo(s: TestState, serial: string, want: number): Promise<unknown> }).turnBodyTo(s2, 'emulator-5554', 0)
-    expect((s2 as unknown as { body: number }).body).toBe(90)
+    expect(s2.screen.body).toBe(90)
   }, 10_000)
 
   // Earlier tapflow versions locked the rotation and a lock cannot be told from one a person chose: freed the
@@ -7110,7 +7083,7 @@ describe('an emulator\'s body', () => {
     const agent = new AndroidAgent({ rotationLockMemory: { freed: () => false, markFreed: () => { throw new Error('EROFS') }, forget: () => {} } }, adb)
     const state = grpcState()
     await internals(agent).prepareBody(state, 'emulator-5554', false)
-    expect((state as unknown as { body: number }).body).toBe(90)
+    expect(state.screen.body).toBe(90)
     expect(warn.mock.calls.flat().join(' ')).not.toContain('could not free')
   })
 
@@ -7123,7 +7096,7 @@ describe('an emulator\'s body', () => {
     const left = grpcState()
     await internals(agent).prepareBody(left, 'emulator-5554', false)
     expect(body(adb).at).toBe(270)
-    expect((left as unknown as { body: number }).body).toBe(270)
+    expect(left.screen.body).toBe(270)
     await internals(agent).prepareBody(grpcState(), 'emulator-5554', true)
     expect(body(adb).at).toBe(0)
   })
