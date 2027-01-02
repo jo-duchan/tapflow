@@ -316,7 +316,7 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
   dashboard — the person's own `flow run` or MCP client borrowing the device included, since the record would otherwise
   have a hole in it; a `device:shutdown` forwarded to the agent (the dashboard sends one on Back and on unmount, and
   `settleShutdown` then cancels the countdown, so hanging the seal on the countdown alone left it alive for days); a
-  cold `device:ready`; `idleShutdown`; a member removed under Settings → Team; `removeSession` — **not** `forgetSessionState`, which `session:leave` also runs, so
+  cold `device:ready`; `DeviceLifecycle.idleShutdown`; a member removed under Settings → Team; `removeSession` — **not** `forgetSessionState`, which `session:leave` also runs, so
   a borrowing MCP client leaving would take the person's record with it. A reload or a dropped socket keeps it.
 - **Read back with the browser cookie only** (`api/captures.ts`, `requireAuth`). `requireViewAuth` would take the
   person's own `view` PAT, which is what their MCP server and CI hold, and hand typed passwords to a model. Anyone but the

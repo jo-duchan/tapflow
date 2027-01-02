@@ -343,8 +343,6 @@ describe('browser-inbound routing matches the protocol union', () => {
       'never',
       // `Watchers.forward`: one text for every watcher, of the agent's frame as it arrived.
       'raw',
-      // An HTTP body: the relay's status.
-      '{…}',
     ].sort())
   })
 

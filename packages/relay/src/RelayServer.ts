@@ -7,16 +7,15 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
-import type { DeviceDetails } from './types.js'
-import type { AdmissionRefusal, ChromePayload, LeaseRefusalReason, PosturesPayload } from '@tapflowio/protocol'
-import { forgetLastBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
+import type { AdmissionRefusal, LeaseRefusalReason } from '@tapflowio/protocol'
+import { forgetLastBoot } from './admission/lastBoot.js'
 import type { GateTiming } from './admission/HostBootGate.js'
 import { BOOT_REFUSAL_MESSAGES, BootAdmission } from './admission/BootAdmission.js'
 import { automatedCapOverride, DeviceCapacity } from './admission/DeviceCapacity.js'
 import { classifyBoot } from './admission/classifyBoot.js'
 import { hostKeyOf } from './admission/hostKey.js'
 import { chooseLease, type LeaseCandidate, type LeaseHost } from './admission/leaseChoice.js'
-import { directionOf, parseInbound, readyFacts } from '@tapflowio/protocol/validate'
+import { directionOf, parseInbound } from '@tapflowio/protocol/validate'
 import type { ParsedInbound, ParseResult } from '@tapflowio/protocol/validate'
 import { Router, json } from './router.js'
 import { requireViewAuth, requireAuth } from './middleware/auth.js'
@@ -78,6 +77,8 @@ import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { Watchers } from './Watchers.js'
 import { AppLogRelay } from './AppLogRelay.js'
 import { bundleOfBuild, Installs } from './Installs.js'
+import { DeviceDescription } from './DeviceDescription.js'
+import { DeviceLifecycle } from './DeviceLifecycle.js'
 import { DeviceRequests } from './DeviceRequests.js'
 import { InputRelay } from './InputRelay.js'
 import { Launches } from './Launches.js'
@@ -85,7 +86,7 @@ import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
-import { DEVICE_NOT_SESSIONS, ownershipRefusal, refuseMalformed } from './refusals.js'
+import { ownershipRefusal, refuseMalformed } from './refusals.js'
 import { SocketCredentials } from './SocketCredentials.js'
 import { HEARTBEAT_MS, SocketLiveness } from './SocketLiveness.js'
 import { runStartupChecks } from './startupChecks.js'
@@ -204,6 +205,8 @@ export class RelayServer {
    *  180s horizon; production always takes the default. */
   private readonly pendingBootTtlMs: number
   private readonly boots: BootAdmission
+  private readonly description: DeviceDescription
+  private readonly lifecycle: DeviceLifecycle
   private readonly capacity: DeviceCapacity
   private readonly corsAllowed: Set<string>
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
@@ -320,6 +323,21 @@ export class RelayServer {
       dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
       isExternal: (ws) => this.wsExternal.get(ws) ?? false,
     }, options.bootGate)
+    this.description = new DeviceDescription(this.sessions, this.captures, this.watchers)
+    this.lifecycle = new DeviceLifecycle({
+      sessions: this.sessions,
+      boots: this.boots,
+      pendingBoots: this.pendingBoots,
+      installs: this.installs,
+      captures: this.captures,
+      captureRelay: this.captureRelay,
+      appLogs: this.appLogs,
+      watchers: this.watchers,
+      shutdownRequesters: this.shutdownRequesters,
+      mayShutDown: (ws, session) => this.mayShutDown(ws, session),
+      reachableTargetWithoutOwnership: (sessionId) => this.reachableTargetWithoutOwnership(sessionId),
+      whoIs: (ws) => ({ user: this.userOf(ws), label: this.holderLabel(ws), name: this.personName(ws) }),
+    })
     this.router = new Router()
     this.registerRoutes()
     // WebCodecs는 secure context(HTTPS)에서만 동작 — tls가 주어지면 https로 종단하고 WSS가 자동 승계한다.
@@ -902,7 +920,7 @@ export class RelayServer {
       if (this.stopping) return
       for (const held of this.sessions.getByBrowserSocket(ws)) {
         this.captureRelay.disarm(held)
-        this.sessions.clearBrowser(held.id, () => this.idleShutdown(held.id))
+        this.sessions.clearBrowser(held.id, () => this.lifecycle.idleShutdown(held.id))
         // Spent, as on a leave: the countdown just started is the one it would have handed back.
         held.idleResumeOnLeave = false
         this.watchers.tell(held.id, { type: 'watch:holder-left', sessionId: held.id })
@@ -1098,7 +1116,7 @@ export class RelayServer {
           const resume = leaving?.idleResumeOnLeave === true
           if (leaving) this.captureRelay.disarm(leaving)
           // Cleared after, not before: `clearBrowser` reads it to record whose countdown this is.
-          this.sessions.clearBrowser(msg.sessionId, resume ? () => this.idleShutdown(msg.sessionId) : undefined)
+          this.sessions.clearBrowser(msg.sessionId, resume ? () => this.lifecycle.idleShutdown(msg.sessionId) : undefined)
           if (leaving) leaving.idleResumeOnLeave = false
           this.forgetSessionState(msg.sessionId)
           this.boots.event({ kind: 'browser-closed', sessionId: msg.sessionId })
@@ -1119,158 +1137,14 @@ export class RelayServer {
       }
 
       // ── Agent → Browser ────────────────────────────────────────────────────
-      case 'session:chrome': {
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        // A turn or a fold: the points before and after it are in different frames.
-        this.captures.recordChrome(session.id, captureHolder(session), raw['payload'])
-        // **Off `raw`, and still a cast — deliberately both.**
-        //
-        // `session:chrome` is Envelope tier, so the parser proved `type` and `sessionId` and nothing
-        // about this value; reading it from `raw` is what makes that visible at the line rather than
-        // in a header. The old comment here promised a validator would replace the cast. It did not,
-        // and the reason is worth having instead of the promise: `ChromePayload` is a **closed
-        // two-member union** while `AgentRegister.platform` is `string`, open so that a third-party
-        // platform can register through `AgentRegistry.register()` (root AGENTS.md, OCP). Validating
-        // this would refuse a platform the repo promises to support — and refusing costs more than a
-        // dropped frame: skipping `setChromeData` also
-        // empties what the re-join replay reads. It is no longer true that this arrives once per boot,
-        // either — a foldable re-sends it when the screen changes under the session — so the cost of
-        // a refusal is a viewer stuck with the previous screen's bezel rather than one frame.
-        // The relay never looks inside; the viewer does, and it is where the variants are already
-        // told apart.
-        this.sessions.setChromeData(session.id, raw['payload'] as ChromePayload)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.watchers.forward(session.id, raw)
-        break
-      }
-      case 'device:postures': {
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        // Cached for the same reason `session:chrome` is: a viewer that re-joins (a tab reload, a
-        // socket blip) gets the session's state replayed, and without this the posture control would
-        // simply be missing until the device was rebooted — with the picture still fine, which is
-        // the hardest kind of gap to diagnose.
-        this.sessions.setPostures(session.id, raw['payload'] as PosturesPayload)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.watchers.forward(session.id, raw)
-        break
-      }
-      case 'session:deviceInfo': {
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        // See `session:chrome` above for why this one is a cast off `raw` too.
-        this.sessions.setDeviceInfo(session.id, raw['payload'] as DeviceDetails)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.watchers.forward(session.id, raw)
-        break
-      }
-      case 'device:booting': {
-        // clear cached device data so reconnecting browser doesn't get stale chrome
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        this.sessions.clearDeviceCache(session.id)
-        this.sessions.setDeviceServiceTier(session.id, undefined)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.watchers.forward(session.id, raw)
-        break
-      }
-      case 'device:boot-error': {
-        // A correlated reply answers a tracked boot, whatever else it does — so the entry goes
-        // even when nobody is left to forward to. An id-less frame answers no request, so it
-        // clears nothing.
-        this.pendingBoots.settle(msg.sessionId, msg.requestId)
-        this.boots.event({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
-        const session = this.sessions.get(msg.sessionId)
-        if (session) undoLastBoot(session, msg.requestId)
-        // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
-        // is gone, and left raised this would keep the relay from taking a listed status for the device (#1410). A
-        // correlated one is left alone: it may answer a boot that a newer, ready one replaced.
-        if (session && msg.requestId === undefined) this.sessions.setReadySent(session.id, false)
-        if (session?.browserSocket?.readyState === WebSocket.OPEN) {
-          // `reason` is the relay's word that the Mac is busy, and clients wait out any frame carrying one. An agent's
-          // boot failure is a failure, so a `reason` an agent put on it does not reach them.
-          const { reason: _agentReason, ...fromAgent } = raw
-          session.browserSocket.send(JSON.stringify(fromAgent))
-        }
-        break
-      }
-      case 'device:shutdown-done': {
-        this.boots.event({ kind: 'shutdown-done', sessionId: msg.sessionId })
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        this.sessions.updateDeviceStatus(session.id, 'shutdown')
-        this.sessions.setReadySent(session.id, false)
-        this.sessions.setDeviceServiceTier(session.id, undefined)
-        this.installs.forget(session, 'The device shut down')
-        this.sessions.settleShutdown(session.id)
-        forgetLastBoot(session)
-        session.evictingAt = undefined
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.shutdownRequesters.answer(session, msg.requestId, raw)
-        break
-      }
-      case 'device:shutdown-error': {
-        // The agent's half of the pair (#455). Device status is left alone: the shutdown was attempted
-        // and not confirmed, so the device may well still be running.
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        // An eviction the agent could not carry out: the device may still be up, so it is up again as far as the cap
-        // and the next boot's classification are concerned.
-        if (session.evictingAt !== undefined) {
-          session.evictingAt = undefined
-          this.sessions.updateDeviceStatus(session.id, 'booted')
-        }
-        this.sessions.undoShutdown(session.id)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.shutdownRequesters.answer(session, msg.requestId, raw)
-        break
-      }
-      case 'device:ready': {
-        // The one inbound member whose `sessionId` is declared optional, and it is a reasoned deferral
-        // rather than an oversight — see `DeviceReady`. So this is a real guard, not a dropped `!`:
-        // an agent that omits it resolves no session here, exactly as before.
-        if (msg.sessionId === undefined) break
-        // Correlated only: a replay or an old agent's id-less ready answers no tracked boot.
-        this.pendingBoots.settle(msg.sessionId, msg.requestId)
-        const session = this.sessions.get(msg.sessionId)
-        if (!session) break
-        const facts = readyFacts(raw)
-        // Anything other than a warm ready: the device came up from off, possibly after something outside tapflow shut
-        // it down (Simulator.app, DeviceHub, a crash), and iOS's zombie recovery erases on the way. An agent that does
-        // not say is counted as cold, which costs a reinstall and nothing worse. Handled before the ready is forwarded,
-        // so the install the viewer sends in answer to it already meets no record.
-        // `pendingInstall` is left: every client installs after a ready, so none is in flight across a cold boot, and one
-        // that were would settle itself with its own done or error.
-        if (facts.cold !== false) this.installs.coldReady(session)
-        // The steps were taken on a device that has since been off; replaying them would start somewhere else.
-        if (facts.cold !== false) this.captures.seal(session.id)
-        if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
-        settleLastBoot(session, msg.requestId, facts.cold, Date.now())
-        this.boots.event({ kind: 'ready', hostKey: hostKeyOf(session), sessionId: session.id, cold: facts.cold })
-        this.sessions.updateDeviceStatus(session.id, 'booted')
-        this.sessions.setReadySent(session.id, true)
-        // Again on every ready: an agent that restarted has lost the watch, and one that did not changes nothing.
-        this.appLogs.sync(session, { resend: true })
-        this.captureRelay.bootReady(session, msg.requestId)
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        this.watchers.forward(session.id, raw)
-        break
-      }
+      case 'session:chrome': this.description.chrome(msg, raw); break
+      case 'device:postures': this.description.postures(msg, raw); break
+      case 'session:deviceInfo': this.description.deviceInfo(msg, raw); break
+      case 'device:booting': this.lifecycle.booting(msg, raw); break
+      case 'device:boot-error': this.lifecycle.bootFailed(msg, raw); break
+      case 'device:shutdown-done': this.lifecycle.shutdownDone(msg, raw); break
+      case 'device:shutdown-error': this.lifecycle.shutdownFailed(msg, raw); break
+      case 'device:ready': this.lifecycle.ready(msg, raw); break
       case 'app:log:run':
       case 'app:log':          this.appLogs.pass(ws, msg, raw); break
       case 'input:type-done':
@@ -1329,78 +1203,7 @@ export class RelayServer {
         this.handleLease(ws, msg)
         break
       }
-      case 'device:shutdown': {
-        // Deliberately **un**correlated: the relay sends this itself from the idle timer, with no browser and
-        // no id behind it, so a correlator cannot be required and an absent one is not an error.
-        //
-        // Addressing used to have no gate either, on the grounds that an unaddressed shutdown resolves no
-        // session and is dropped by the miss, so a gate would buy only its log. That reasoning is now moot
-        // rather than wrong: the schema declares `sessionId` required, so the parser refuses the frame and
-        // the log it would have bought is the one `InboundRejections` writes.
-        //
-        // **`reachableTargetWithoutOwnership`, not `dispatchTarget`** — that clause is #527, and its blocker is in
-        // the dashboard, not here. What this fixes is the other half: until #542 this case resolved the
-        // session inline and dropped the frame when it could not, making it the only browser-originated
-        // command the relay never answers. `mcp-server`'s `shutdownDevice` waits 30s on `device:shutdown-done`
-        // and then reports `Request timed out` with no cause, which is the silence, not a diagnosis.
-        const session = this.sessions.get(msg.sessionId)
-        // A watcher's gate comes first: `mayShutDown` passes anyone while the session is unheld, and the
-        // holder's reconnect grace is exactly that — so a watch page closing at that moment would power
-        // off the device an agent is in the middle of testing.
-        if (session && this.sessions.isWatching(ws, session.id)) {
-          sendTo(ws, {
-            type: 'device:shutdown-error',
-            sessionId: msg.sessionId,
-            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
-            message: 'This connection is watching the session and cannot shut its device down.',
-          })
-          break
-        }
-        if (session && !this.mayShutDown(ws, session)) {
-          sendTo(ws, {
-            type: 'device:shutdown-error',
-            sessionId: msg.sessionId,
-            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
-            message: ownershipRefusal(session),
-          })
-          break
-        }
-        const target = this.reachableTargetWithoutOwnership(msg.sessionId)
-        if (!target.ok) {
-          // Echoed, and the relay is the producer — the same obligation `device:boot-error` carries and for
-          // the same reason: an MCP caller that receives a diagnosis uncorrelated reads it as unsolicited
-          // and waits out the deadline anyway, so the answer arrives and is discarded. `requestId` is
-          // optional on both sides here, so an absent one stays absent rather than being invented.
-          sendTo(ws, {
-            type: 'device:shutdown-error',
-            sessionId: msg.sessionId,
-            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
-            message: target.message,
-          })
-          break
-        }
-        // **The device is the session's, never the frame's.** The gates above judge `sessionId` alone, and the agent
-        // acts on `payload.deviceId`: a caller allowed to shut down its own session could otherwise name another
-        // device on the same agent, held by someone else, and power it off.
-        if (msg.payload.deviceId !== target.session.deviceId) {
-          sendTo(ws, {
-            type: 'device:shutdown-error',
-            sessionId: msg.sessionId,
-            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
-            message: DEVICE_NOT_SESSIONS,
-          })
-          break
-        }
-        this.shutdownRequesters.remember(ws, target.session.id, msg.requestId)
-        // Here and not at the top: a refused shutdown ends nobody's wait (#1087).
-        this.sessions.noteShutdown(target.session.id, { user: this.userOf(ws), label: this.holderLabel(ws), name: this.personName(ws) })
-        // The dashboard shuts the device down on Back and when it unmounts, and that cancels the countdown the wait would
-        // have ended on — so the capture ends here, not only when the countdown runs out.
-        this.captures.seal(target.session.id)
-        this.appLogs.forgetLaunch(target.session.id)
-        target.session.agentSocket.send(JSON.stringify(msg))
-        break
-      }
+      case 'device:shutdown': this.lifecycle.requestShutdown(ws, msg); break
       // Door checks, one policy per request: an uncorrelatable request is not forwarded, not rebuilt and
       // not answered, because every reply these produce declares `requestId` as required.
       case 'app:install': this.installs.request(ws, msg); break
@@ -2131,21 +1934,6 @@ export class RelayServer {
   private watchUrlField(sessionId: string): { watchUrl?: string } {
     const base = forTeammates(resolvePublicBaseUrl(config, this.options.tunnel))
     return base === null ? {} : { watchUrl: `${base}/automation/sessions/${encodeURIComponent(sessionId)}` }
-  }
-
-  /** Shut the device down because nobody is watching it any more. The idle timer's payload, hoisted out
-   *  of the close handler so the release loop there reads as one line per session. */
-  private idleShutdown(sessionId: string): void {
-    // The person did not come back in time: before the early return, since a capture outlives an agent that is away.
-    this.captures.seal(sessionId)
-    const session = this.sessions.get(sessionId)
-    if (session?.agentSocket.readyState !== WebSocket.OPEN) return
-    this.sessions.noteShutdownSent(session.id)
-    sendTo(session.agentSocket, {
-      type: 'device:shutdown',
-      sessionId: session.id,
-      payload: { deviceId: session.deviceId },
-    })
   }
 
   /** Where a browser-role command can be dispatched, or what its sender needs to be told instead.
