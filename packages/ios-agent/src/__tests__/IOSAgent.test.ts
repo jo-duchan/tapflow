@@ -2269,14 +2269,14 @@ describe('IOSAgent', () => {
         const t = await setup()
         await t.boot(true, 1)
         t.send('capture:observe', 'o1', { on: false }); await t.settled()
-        let release!: () => void
+        let release: (() => void) | undefined
         t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o2', { on: false })
         t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
         // The boot moves the device's boot count at once; released after it, the install finds itself stale.
         t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true })
-        await new Promise((r) => setTimeout(r, 20))
-        release()
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 2000 })
+        release!()
         await vi.waitFor(() => expect(t.sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
         await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-error')).toBe(true), { timeout: 2000 })
         expect(t.order).toEqual([])

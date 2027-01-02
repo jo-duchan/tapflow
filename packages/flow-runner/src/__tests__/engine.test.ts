@@ -66,9 +66,13 @@ const iosChrome = (...buttons: ChromeButton[]): ChromeData => ({
   screenCornerRadius: 0, logicalWidth: 1, logicalHeight: 1, buttons,
 })
 
-const OPTS = { pollIntervalMs: 1, defaultTimeoutMs: 20 }
 /** A clock that only moves when slept on: for a run whose touch waits out a screen change (#1505) not to wait in real time. */
 const virtualClock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms } } }
+/** The step's time passes only in the engine's own sleeps, so its 20 ms are 20 polls however busy the machine is. On the
+ *  real clock a busy CI runner spent them inside the first read, and a step gave up before the read the test was about. */
+const OPTS = { pollIntervalMs: 1, defaultTimeoutMs: 20, clock: virtualClock() }
+/** For a device that is itself slow: its time passes outside the engine's sleeps. */
+const REAL_TIME = { pollIntervalMs: 1, defaultTimeoutMs: 20 }
 
 const flowOf = (yaml: string) => parseFlow(yaml, 'test.yaml')
 
@@ -697,7 +701,7 @@ describe('runFlow — where a touch on an element lands', () => {
       signal?.addEventListener('abort', () => reject(new TransientQueryError('reach query failed: aborted')))
     }))
     const started = Date.now()
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), driver, { ...OPTS, defaultTimeoutMs: 500 })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), driver, { ...REAL_TIME, defaultTimeoutMs: 500 })
     expect(result.steps[0]).toMatchObject({ status: 'passed', reach: 'unchecked' })
     expect(driver.calls).toEqual([['tap', 0.5, 0.909]])
     // Not under the floor that leaves a late element time to be asked, and nowhere near the relay's own deadline.
@@ -782,7 +786,7 @@ describe('runFlow — where a touch on an element lands', () => {
     const slow = withReach(reachable([0.1, 0.885]))
     // The first answer lands past the step's deadline (a reach is given at least REACH_FLOOR_MS, 2 s).
     slow.reach = vi.fn(async () => { await new Promise((r) => setTimeout(r, 200)); return [reachable([0.1, 0.885])] })
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), slow, { ...OPTS, defaultTimeoutMs: 150 })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), slow, { ...REAL_TIME, defaultTimeoutMs: 150 })
     expect(result).toMatchObject({ status: 'failed', failureKind: 'product' })
     const m = /^"Row 13" was reached, but the device answered too slowly to confirm the point before the timeout \(a reach took (\d+\.\d) s, a read of the screen (\d+\.\d) s\)$/.exec(result.steps[0]!.message ?? '')
     expect(m).not.toBeNull()
