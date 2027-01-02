@@ -17,7 +17,6 @@ import { classifyBoot } from './admission/classifyBoot.js'
 import { hostKeyOf } from './admission/hostKey.js'
 import { chooseLease, type LeaseCandidate, type LeaseHost } from './admission/leaseChoice.js'
 import { directionOf, parseInbound, readyFacts } from '@tapflowio/protocol/validate'
-import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import type { ParsedInbound, ParseResult } from '@tapflowio/protocol/validate'
 import { Router, json } from './router.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
@@ -28,7 +27,6 @@ import { isCsrfBlocked, isCrossSiteWebSocket } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
-import { mergeLaunch } from './lib/launchDefaults.js'
 import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRuntime } from './lib/publicUrl.js'
 import { getDb } from './db.js'
 import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
@@ -81,6 +79,7 @@ import { Watchers } from './Watchers.js'
 import { AppLogRelay } from './AppLogRelay.js'
 import { bundleOfBuild, Installs } from './Installs.js'
 import { InputRelay } from './InputRelay.js'
+import { Launches } from './Launches.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
@@ -274,8 +273,6 @@ export class RelayServer {
   private readonly corsAllowed: Set<string>
   /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
   private readonly warnedLegacyInstaller = new Set<string>()
-  /** `<bundle id>:<what was left out>` already warned about. Bounded by the config's keys, two reasons each. */
-  private readonly warnedDroppedDefaults = new Set<string>()
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
@@ -285,6 +282,7 @@ export class RelayServer {
   private readonly captureRelay: CaptureRelay
   private readonly appLogs: AppLogRelay
   private readonly installs: Installs
+  private readonly launches: Launches
   private readonly inputs: InputRelay
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
@@ -349,6 +347,14 @@ export class RelayServer {
     })
     this.appLogs = new AppLogRelay(this.sessions, bundleOfBuild)
     this.inputs = new InputRelay(this.sessions, this.captures, this.watchers, this.captureRelay, (ws, session) => this.ownsSession(ws, session))
+    this.launches = new Launches({
+      sessions: this.sessions,
+      launchDefaults: options.launchDefaults,
+      appLogs: this.appLogs,
+      captures: this.captures,
+      watchers: this.watchers,
+      ownsSession: (ws, session) => this.ownsSession(ws, session),
+    })
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -681,17 +687,6 @@ export class RelayServer {
   /** The tunnel listener's address, or null when this relay was given no `tunnelPort`. */
   tunnelAddress() {
     return this.tunnelServer?.address() ?? null
-  }
-
-  // Once per app and reason: an app shared by iOS and Android with an env default would otherwise warn on every
-  // Android launch.
-  private warnDroppedDefaults(bundleId: string, dropped: 'all' | 'env'): void {
-    const key = `${bundleId}:${dropped}`
-    if (this.warnedDroppedDefaults.has(key)) return
-    this.warnedDroppedDefaults.add(key)
-    logger.warn(dropped === 'all'
-      ? `${bundleId}: launched without its launch defaults — the device's tapflow agent is too old to pass them`
-      : `${bundleId}: launched without its env defaults — the device's tapflow agent cannot set an app's environment (Android, or an older agent)`)
   }
 
   // Terminate sockets that missed the previous pong; ping the rest. Covers all roles via wss.clients.
@@ -1627,7 +1622,7 @@ export class RelayServer {
       // Door checks, one policy per request: an uncorrelatable request is not forwarded, not rebuilt and
       // not answered, because every reply these produce declares `requestId` as required.
       case 'app:install': this.installs.request(ws, msg); break
-      case 'app:launch':  this.handleBrowserAppLaunch(ws, msg); break
+      case 'app:launch':  this.launches.request(ws, msg); break
       case 'open-url': {
         // **At the door, before either branch.** A correlator is required on this request, and the
         // relay has two things it could do with one that lacks it — forward it, or answer it — so
@@ -2910,80 +2905,6 @@ export class RelayServer {
       `[relay] agent ${identity} predates build downloading. If it is not on the same machine as ` +
       'this relay, installing a build will fail — update the agent to match the relay.',
     )
-  }
-
-  /** Relay looks up bundle_id from DB. Same correlation rules as `Installs.request`. */
-  private handleBrowserAppLaunch(ws: WebSocket, msg: Inbound<'app:launch'>): void {
-    const sessionId = msg.sessionId
-    const { requestId } = msg
-    // Closing over the narrowed correlator covers all four failure exits at once. It does **not** cover a
-    // fifth: a throw out of `getDb().prepare(…).get(…)` — SQLITE_BUSY, a closed db, I/O — unwinds to the
-    // message-loop catch and answers nothing at all. Pre-existing and unchanged here, but "every exit
-    // carries the request's id" would be false.
-    const fail = (message: string, reason?: 'agent-outdated') =>
-      sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message, ...(reason ? { reason } : {}) })
-
-    const session = this.sessions.get(sessionId)
-    if (!session) return fail('Session not found')
-    // Ownership only, and **not** `dispatchTarget`: that resolver also decides agent liveness, and using it
-    // here would move the `agent offline` check ahead of the build lookup below — changing which of two
-    // simultaneous problems the caller is told about. Until L5c this branch asked whether the session
-    // existed and not who was asking, so a socket that never joined could install a build onto a device
-    // someone else was testing, with the reply going to that session's browser rather than to it.
-    if (!this.ownsSession(ws, session)) return fail(ownershipRefusal(session))
-
-    // See `Installs.request` — the door refuses a malformed id and answers it.
-    const build = getDb()
-      .prepare('SELECT bundle_id FROM builds WHERE id = ?')
-      .get(msg.buildId) as { bundle_id: string | null } | undefined
-    if (!build?.bundle_id) return fail('Bundle ID not available for this build')
-
-    if (session.agentSocket.readyState !== WebSocket.OPEN) return fail('agent offline')
-
-    // The door checked the shape; this is the same rule every producer applies, answered with the key and the reason.
-    const problem = launchOptionsProblem({ arguments: msg.arguments, env: msg.env })
-    if (problem) return fail(problem)
-    const caller = compactLaunchOptions({ arguments: msg.arguments, env: msg.env })
-    // An agent that predates the options ignores both fields and launches without them, then answers done.
-    if (caller && !hasCapability(session.agentCapabilities, 'launch-options')) {
-      return fail('This device\'s tapflow agent is too old to pass launch arguments. Update tapflow on the Mac running it', 'agent-outdated')
-    }
-    if (msg.restart && !hasCapability(session.agentCapabilities, 'launch-restart')) {
-      return fail('This device\'s tapflow agent is too old to restart the app. Update tapflow on the Mac running it', 'agent-outdated')
-    }
-    // `Object.hasOwn` is not needed: a Map holds only what the config named, whatever the uploaded id is called.
-    const merged = mergeLaunch(this.options.launchDefaults?.get(build.bundle_id), caller, {
-      options: hasCapability(session.agentCapabilities, 'launch-options'),
-      env: hasCapability(session.agentCapabilities, 'launch-env'),
-    })
-    if (merged.dropped) this.warnDroppedDefaults(build.bundle_id, merged.dropped)
-    // Each side passed on its own; together they can exceed the limits.
-    const together = merged.options && caller ? launchOptionsProblem(merged.options) : null
-    if (together) return fail(`${together}, counting this app's launch defaults in tapflow.config.json`)
-    const options = merged.options
-
-    // See `Installs.request` — the correlator rides across the rebuild, and only a test says the
-    // value is the request's.
-    // Before the launch, so the app's first lines have a watch to land in. Normally there is one already, from the
-    // install; this covers an app installed before the relay last started.
-    const watched = hasCapability(session.agentCapabilities, 'app-log-watch')
-    if (watched) this.appLogs.sync(session, { bundleId: build.bundle_id })
-    sendTo(session.agentSocket, {
-      type: 'app:launch',
-      sessionId,
-      requestId,
-      // `restart` is kept out of the merge: it is the caller's, but the defaults beside it are still only defaults, which
-      // the agent may leave out.
-      payload: {
-        bundleId: build.bundle_id, ...options, ...(msg.restart ? { restart: true } : {}),
-        ...(merged.defaultsOnly ? { defaultsOnly: true } : {}),
-      },
-    })
-    if (!watched) {
-      this.appLogs.launched(sessionId, requestId, ws)
-    }
-    this.captures.recordInput(sessionId, captureHolder(session), msg)
-    this.watchers.tellAction(sessionId, { kind: 'launch' })
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
