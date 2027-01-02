@@ -262,7 +262,7 @@ export class Installs {
     }
   }
 
-  /** The device came up from off. `RelayServer` says which readies count, and why `pendingInstall` is left. */
+  /** The device came up from off. `DeviceLifecycle.ready` says which readies count, and why `pendingInstall` is left. */
   coldReady(session: Session): void {
     session.installed = undefined
     // An install an agent drop left unanswered went to the device before it was off: its success no longer says
