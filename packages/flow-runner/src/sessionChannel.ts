@@ -838,8 +838,8 @@ export abstract class SessionChannel {
   /**
    * Turn the device to `orientation`, resolving once a chrome says it is held that way. Sends nothing when the latest
    * chrome already does. Waits for **the chrome that names the target**, not the first one: an Android body coming
-   * upright sends two to four on the way (measured). The waiter is registered before the turn is sent, so a fast
-   * answer is not missed. Not the app's orientation — a portrait-locked app stays portrait, and that is right: the
+   * upright sends two to four on the way (measured). The turn is sent and its waiter registered in the same tick, so a
+   * fast answer is not missed. Not the app's orientation — a portrait-locked app stays portrait, and that is right: the
    * step turns the device, as the dashboard's Rotate does.
    */
   async setOrientation(sessionId: string, orientation: 'portrait' | 'landscape', timeoutMs: number): Promise<void> {
@@ -851,12 +851,13 @@ export abstract class SessionChannel {
       throw new DeviceLacksError(this.failed(sessionId, `setOrientation: this is ${which}, which does not report which way it is held, so a turn could not be confirmed`).message)
     }
     if (now === orientation) return
+    // Sent before the wait is registered: a send that throws then leaves no wait behind to reject with nobody listening.
+    this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
     const turned = this.waitFor(
       (m) => m['type'] === 'session:chrome' && m['sessionId'] === sessionId && typeof m['payload'] === 'object' && m['payload'] !== null
         && chromeOrientation(m['payload'] as ChromePayload) === orientation,
       timeoutMs, `turn to ${orientation}`, sessionId,
     )
-    this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
     try {
       await turned
     } catch (e) {
@@ -893,11 +894,11 @@ export abstract class SessionChannel {
     }
     const target = (posture === 'folded' ? list.postures[0] : list.postures[1])!.id
     if (list.currentId === target) return
+    this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
     const arrived = this.waitFor(
       (m) => m['type'] === 'device:postures' && m['sessionId'] === sessionId && isPostures(m['payload']) && m['payload'].currentId === target,
       timeoutMs, `posture ${posture}`, sessionId,
     )
-    this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
     try {
       await arrived
     } catch (e) {

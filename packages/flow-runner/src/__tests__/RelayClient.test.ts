@@ -2287,6 +2287,16 @@ describe('RelayClient.setOrientation / setPosture — wait for the state, not th
     expect((err as Error).message).toMatch(/offers 3 postures/)
     expect(err).not.toBeInstanceOf(DeviceLacksError)
   })
+
+  // A wait left behind by a send that threw used to reject later with nobody listening, which ends the process. It would
+  // also take the answer to the next turn, as the two wait for the same message.
+  it('leaves no wait behind when the request could not be sent', async () => {
+    const { client } = await relay([{ type: 'session:chrome', payload: iosChrome(0) }, two('closed')], () => [])
+    client.disconnect()
+    await expect(client.setOrientation('s1', 'landscape', 30)).rejects.toThrow('not connected to relay')
+    await expect(client.setPosture('s1', 'unfolded', 30)).rejects.toThrow('not connected to relay')
+    expect(client['waiters']).toEqual([])
+  })
 })
 
 describe('RelayClient.screenshot — the format it asks for', () => {

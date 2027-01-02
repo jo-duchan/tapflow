@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A run video download that the viewer abandons no longer keeps the video file open on the relay.** Each abandoned download kept one file descriptor open until the relay restarted, and enough of them stopped the relay from accepting connections. This is hardening rather than a vulnerability, since it needs a team member's credentials (see `SECURITY.md`). Thanks to @m0nk3ygod for the report.
 - **An Android app that closes no longer leaves a warning in the agent's log.** Its log stream now ends at the next check, about a second after the app closes. It used to stay for three checks and end with `app log stream failed`.
 - **An install that stops because the build download failed cleans up after itself and says why.** On a busy Mac the agent could delete its temporary folder while the file in it was still being opened. The folder was then left on the Mac, and the install could fail with an `ENOTEMPTY` error instead of the reason, such as a build larger than the relay said.
+- **A lost relay connection no longer ends the MCP server when a flow turns or folds the device.** When the connection was down as a flow reached `setOrientation` or `setPosture`, the step failed at once, but the server exited a few seconds later, sometimes during an unrelated tool call. `tapflow flow run` could end the same way, with exit code 1 instead of 2.
 
 ## [0.39.1] - 2026-12-30
 
