@@ -34,7 +34,7 @@ import { sources } from './sourceFiles.mjs'
 // *innermost enclosing function*, which is coarse in one direction: a function that consults the record
 // anywhere before a construction passes every construction after it. Three functions have more than one
 // cause call and are therefore only weakly held — both `awaitInputAck`s and `flow-runner`'s `queryUITree`.
-// Everything else in these two files has exactly one, so reverting it is caught. Measured that way rather
+// Everything else in the clients has exactly one, so reverting it is caught. Measured that way rather
 // than asserted: the four sites this change fixed are each the only cause call in their function. And the
 // coarseness is narrowed from the other side — the constructed message must **interpolate** something, so
 // a function that reads the record and then throws a constant does not pass on the strength of the read.
@@ -68,8 +68,9 @@ const SELF_DESCRIBING = new Set([
 ])
 
 /** What counts as reaching the cause. `failed()` appends the note; the others *are* the record. Reached on the class
- *  itself or through what it was given (`this.sessions.failed`), so the rule follows a method out of its file. */
-const CAUSE = /this\.(?:\w+\.)*(failed|sessionNote|lifecycle|terminatedReason)\b/
+ *  itself or through what it was given (`this.sessions.failed`), so the rule follows a method out of its file.
+ *  The two methods have to be *called*: a count or a flag named `failed` on some other object is no cause. */
+const CAUSE = /this\.(?:\w+\.)*(?:(?:failed|sessionNote)\(|lifecycle\b)/
 const FAILED_CALL = /this\.(?:\w+\.)*failed\(/g
 
 /** The message has to *carry* something, not merely sit near a cause call. Reading the record and then
@@ -87,6 +88,9 @@ const FILES = [
     // Measured, and the floor is the measurement rather than a round number: this program's parser failures
     // were all *partial* losses, every one of which left a non-empty result behind.
     //
+    // Raise all three when a count grows. They are also what notices a method moved to a file where its parameter is
+    // called something other than `sessionId`, which the rules below then judge as nobody's session.
+    //
     // `connectDevice` is missing from the `failed()` count on purpose: it builds its note inline, because
     // `sessionNote` ranks `away` and `needsReboot` above `terminated` and only `terminated` can be true of
     // a session this client no longer holds — which is the only state a *refused* join can be in. Same
@@ -94,7 +98,6 @@ const FILES = [
     failedCalls: 33,
     constructions: 38,
     sessionScoped: 26,
-    exempt: [],
   },
   {
     // The session half of the client: waiters, inputs, the lifecycle record. Split out of `RelayClient` so a
@@ -105,12 +108,9 @@ const FILES = [
     // Every construction here is session-scoped: the connection failures that had no session to name stayed in
     // `RelayClient` with the socket. The other half of the split is held by that file's entry instead.
     unscoped: false,
-    // **Empty, and it started as one entry.** The plan reserved a line-anchored escape for this package's
-    // `awaitInputAck` wrapper, which deliberately appends no note because the `e.message` it interpolates
-    // already carries one. Reading cause from the enclosing function made the escape unnecessary — and
-    // that is a weakening, not a win, so it is named here rather than left as an absence: that wrapper is
-    // one of the three constructions this check holds only weakly (see the header).
-    exempt: [],
+    // `awaitInputAck`'s wrapper here appends no note of its own, because the `e.message` it interpolates already carries
+    // one. It passes because cause is read from the enclosing function, so it is one of the three constructions this check
+    // holds only weakly (see the header).
   },
   {
     // What stays on the Node side: the connection, join, boot, lease and the REST reads. Its waits go through the
@@ -118,7 +118,6 @@ const FILES = [
     pkg: '@tapflowio/flow-runner (relay client)',
     paths: ['packages/flow-runner/src/RelayClient.ts'],
     failedCalls: 3,
-    exempt: [],
     ownsWaiters: false,
   },
 ]
@@ -244,7 +243,7 @@ function constructions(src, path) {
 }
 
 describe('a session-scoped failure carries what the client knows about the session', () => {
-  for (const { pkg, paths, failedCalls, constructions: least = 6, sessionScoped = 4, exempt, ownsWaiters = true, unscoped = true } of FILES) {
+  for (const { pkg, paths, failedCalls, constructions: least = 6, sessionScoped = 4, ownsWaiters = true, unscoped = true } of FILES) {
     describe(pkg, () => {
       const files = paths.map((path) => ({ path, src: code(path) }))
       const built = files.flatMap(({ path, src }) => constructions(src, path))
@@ -259,7 +258,7 @@ describe('a session-scoped failure carries what the client knows about the sessi
         // is back to being what it says it is.
         expect(files.flatMap(({ src }) => src.match(FAILED_CALL) ?? []).length).toBeGreaterThanOrEqual(failedCalls)
         // Both halves of the scope split have to be non-empty, or the filter above is doing nothing and
-        // every offender disappears into "not session-scoped". Measured: each file has both.
+        // every offender disappears into "not session-scoped". Measured: each entry has both.
         expect(built.filter((b) => b.sessionScoped).length, 'too little was judged session-scoped').toBeGreaterThanOrEqual(sessionScoped)
         if (unscoped) expect(built.filter((b) => !b.sessionScoped).length, 'everything was judged session-scoped').toBeGreaterThanOrEqual(1)
       })
@@ -267,7 +266,6 @@ describe('a session-scoped failure carries what the client knows about the sessi
       it('every bare Error construction reaches a cause', () => {
         const offenders = built
           .filter(bare)
-          .filter((b) => !exempt.some((e) => b.context.includes(e)))
           .filter((b) => !NOT_THE_SESSIONS.includes(named(b)))
           .map((b) => `${b.path}:${b.line} — new ${b.cls}(…) with no session note in reach`)
         expect(offenders).toEqual([])
@@ -362,10 +360,9 @@ describe('a session-scoped failure carries what the client knows about the sessi
     })
   }
 
-  // `FILES` is a list, and the counts above are floors, so a method moved to a new file with its bare `Error`
-  // would leave both as they are. Every other source of the two packages is read too, and what it builds is
-  // either judged by being in `FILES` or named here with why the session has nothing to add.
-  it('no other file in either package builds a session-scoped failure this check does not judge', () => {
+  // The floors above would not notice a method moved to a file no entry names, with its bare `Error`. So every source of
+  // both packages is read here. In a file no entry names, a session-scoped failure is owed a reason whatever it says.
+  it('every session-scoped failure in either package is judged or named with a reason', () => {
     const listed = new Set(FILES.flatMap((f) => f.paths))
     const all = ['packages/mcp-server/src', 'packages/flow-runner/src'].flatMap((d) => sources(d))
     for (const path of listed) expect(all).toContain(path)
@@ -385,10 +382,13 @@ describe('a session-scoped failure carries what the client knows about the sessi
     expect(settling.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('there is no line-anchored escape hatch', () => {
-    // The mechanism is kept because a future site may genuinely need one, and emptiness is the fence: an
-    // entry appearing here is a claim that a session-scoped failure should carry no cause, and it should
-    // have to be argued in a diff rather than added to a list that already has members.
-    expect(FILES.flatMap((f) => f.exempt)).toEqual([])
+  it('no file that talks to the relay for a session is excused', () => {
+    // The list excuses a line from the rule, so it must not become the way past it. These files answer for a flow or a tool
+    // call and hold no record of a session. A client file appearing here has to be argued in a diff.
+    expect([...new Set(NOT_THE_SESSIONS.map((l) => l.split(': ')[0]))].sort()).toEqual([
+      'packages/flow-runner/src/SocketFlowDriver.ts',
+      'packages/flow-runner/src/capture/replay.ts',
+      'packages/mcp-server/src/tools.ts',
+    ])
   })
 })
