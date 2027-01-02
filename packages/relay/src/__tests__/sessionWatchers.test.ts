@@ -234,6 +234,38 @@ describe('session watchers', () => {
     expect(fromAgent.filter((m) => m['type'] === 'stream:request-idr').length).toBeGreaterThan(0)
   })
 
+  it('asks the agent for a keyframe when a watch begins on a live device', async () => {
+    const { agent, sessionId, fromAgent } = await registerAgent()
+    agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'dev0' } }))
+    await barrier(agent)
+    // A holder that takes no stream asks for none, so the one below is the watcher's.
+    const mcp = await socket('mcp1')
+    await joinWithoutStream(mcp, sessionId)
+    const viewer = await socket(undefined, 1)
+    expect(await watch(viewer, sessionId)).toBeNull()
+    await settle(viewer, agent)
+    expect(fromAgent.filter((m) => m['type'] === 'stream:request-idr')).toHaveLength(1)
+  })
+
+  // Whether a slow link is waiting for a keyframe is kept per watcher. Kept past the watch, the next one would begin
+  // by waiting.
+  it.each<[string, (w: { viewer: WebSocket; mcp: WebSocket; sessionId: string }) => void]>([
+    ['it stops watching', ({ viewer, sessionId }) => viewer.send(JSON.stringify({ type: 'watch:stop', sessionId }))],
+    ['its socket closes', ({ viewer }) => viewer.close()],
+    ['the holder leaves', ({ mcp, sessionId }) => mcp.send(JSON.stringify({ type: 'session:leave', sessionId }))],
+  ])('keeps nothing of a watcher once %s', async (_how, end) => {
+    const { stream, sessionId } = await registerAgent()
+    const mcp = await socket('mcp1')
+    await join(mcp, sessionId, 'mcp')
+    const viewer = await socket(undefined, 1)
+    await watch(viewer, sessionId)
+    await frame(stream, jpeg(), viewer)
+    const kept = (server as unknown as { streams: { watcherDroppers: Map<unknown, unknown> } }).streams.watcherDroppers
+    expect(kept.size).toBe(1)
+    end({ viewer, mcp, sessionId })
+    await vi.waitFor(() => expect(kept.size).toBe(0))
+  })
+
   // ── A2: what the holder does, told to its watchers ──────────────────────────────────────────────────
   /** A watched MCP session, and every frame its watcher receives, raw. */
   async function watched(capabilities?: string[], kind: 'mcp' | 'flow-runner' = 'mcp') {
@@ -537,6 +569,50 @@ describe('session watchers', () => {
     await waitForType(viewer, 'device:ready')
     await waitForType(mcp, 'input:done')
     expect(await waitForTypeOrNull(viewer, 'input:done', 100)).toBeNull()
+  })
+
+  it('passes on what the agent says of the device while it is watched', async () => {
+    const { sessionId, agent, raw, settled } = await watched()
+    const said = [
+      { type: 'session:chrome', sessionId, payload: { bezel: 'chrome' } },
+      { type: 'session:deviceInfo', sessionId, payload: { model: 'info' } },
+      { type: 'device:postures', sessionId, payload: { current: 'flat', postures: [] } },
+    ]
+    for (const m of said) agent.send(JSON.stringify(m))
+    await settled()
+    expect(raw.map((r) => JSON.parse(r) as unknown).filter((m) => said.some((s) => s.type === (m as { type: string }).type))).toEqual(said)
+  })
+
+  it('tells a watcher the agent came back', async () => {
+    const { sessionId, agent, viewer } = await watched()
+    // Open before the first goes, so that only its message has to arrive within the grace.
+    const again = new WebSocket(`ws://127.0.0.1:${port}`)
+    await waitForOpen(again)
+    const away = waitForType(viewer, 'session:agent-away')
+    const back = waitForType(viewer, 'session:rebound')
+    agent.close()
+    await away
+    again.send(JSON.stringify({
+      type: 'agent:register', platform: 'ios', agentName: 'mac',
+      devices: [{ id: 'dev0', name: 'iPhone', platform: 'ios', status: 'shutdown' }],
+    }))
+    expect(await back).toMatchObject({ sessionId, capabilities: [] })
+  })
+
+  it('tells the apps the holder cleared, installed and launched', async () => {
+    const w = await watched(['run-reset'])
+    const file = path.join(tmpDir, 'app.apk')
+    fs.writeFileSync(file, 'x')
+    const appId = getDb().prepare("INSERT INTO apps (name, platform) VALUES ('Watched', 'ios')").run().lastInsertRowid
+    const buildId = Number(getDb().prepare("INSERT INTO builds (app_id, bundle_id, file_path, platform) VALUES (?, 'com.x', ?, 'ios')").run(appId, file).lastInsertRowid)
+    w.send({ type: 'app:clear-state', requestId: 'r1', payload: { bundleId: 'com.x' } })
+    w.send({ type: 'device:run-reset', requestId: 'r2', payload: { apps: [] } })
+    w.send({ type: 'device:run-reset', requestId: 'r3', payload: { apps: ['com.x'] } })
+    w.send({ type: 'app:install', requestId: 'r4', buildId })
+    w.send({ type: 'app:launch', requestId: 'r5', buildId })
+    await w.settled()
+    await vi.waitFor(() => expect(w.actions()).toHaveLength(4))
+    expect(w.actions()).toEqual([{ kind: 'clear-state' }, { kind: 'clear-state' }, { kind: 'install' }, { kind: 'launch' }])
   })
 
   // The holder's reconnect grace: the session is unheld, `mayShutDown` would pass anyone, and a watch page

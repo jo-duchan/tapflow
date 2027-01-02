@@ -62,8 +62,8 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
   })
 
   it('ignores an install failure for a request it did not make', () => {
-    // Reachable: `handleBrowserAppInstall` never checks that the sender holds the session, and the agent's
-    // reply goes to whoever holds `browserSocket`. So an `mcp-server` install on this session lands here.
+    // Reachable: the agent's reply goes to whoever holds the session by then, so the answer to an install
+    // asked for before this viewer joined lands here.
     live(7)
     act(() => { deliver!({ type: 'app:install-error', sessionId: 'mine', requestId: 'someone-elses', message: 'Build not found' }) })
     expect(screen.queryByText(/Install failed/)).not.toBeInTheDocument()
