@@ -20,7 +20,7 @@ const makeSock = (readyState: number = WebSocket.OPEN): MockSocket => ({
 // Internal surface poked by these tests (mirrors the `as unknown as {...}` idiom in RelayServer.test.ts).
 type HeartbeatInternals = {
   wss: WebSocketServer
-  lastPongAt: WeakMap<object, number>
+  liveness: { lastPongAt: WeakMap<object, number> }
   heartbeatTimer: ReturnType<typeof setInterval> | null
   runHeartbeat: (clients?: Iterable<unknown>) => void
 }
@@ -31,7 +31,7 @@ const sweep = (server: RelayServer, socks: MockSocket[]) => internals(server).ru
  *  tolerates". The flag it replaced read `false` for every live socket for the length of a ping round
  *  trip, which was harmless while it only decided termination and is not once occupancy reads it. */
 const setAlive = (server: RelayServer, sock: MockSocket, alive: boolean) =>
-  internals(server).lastPongAt.set(sock, alive ? Date.now() : Date.now() - 10 * 60_000)
+  internals(server).liveness.lastPongAt.set(sock, alive ? Date.now() : Date.now() - 10 * 60_000)
 
 describe('RelayServer — WebSocket heartbeat (#313)', () => {
   let tmpDir: string
@@ -156,7 +156,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
 
       // Force the server-side socket to look dead, then run a real sweep.
       const serverWs = [...internals(server).wss.clients][0]
-      internals(server).lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
+      internals(server).liveness.lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
       internals(server).runHeartbeat()
 
       await closed // terminate() fired the close handler
@@ -228,7 +228,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       const sock = makeSock()
       diag(server).wsRoles.set(sock, 'agent')
       diag(server).agentNames.set(sock, 'mac-mini')
-      diag(server).lastPongAt.set(sock, Date.now() - 52_000)
+      diag(server).liveness.lastPongAt.set(sock, Date.now() - 52_000)
       sweep(server, [sock])
       expect(sock.terminate).toHaveBeenCalledTimes(1)
       expect(diag(server).log.lines.join('\n')).toMatch(/heartbeat terminated agent mac-mini — last pong 52s ago/)
@@ -297,7 +297,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       const ws = await register('mac-mini')
       const closed = new Promise<void>((r) => ws.on('close', () => r()))
       const serverWs = [...diag(server).wss.clients][0]
-      diag(server).lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
+      diag(server).liveness.lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
       diag(server).runHeartbeat()
       await closed
       await new Promise((r) => setTimeout(r, 50))

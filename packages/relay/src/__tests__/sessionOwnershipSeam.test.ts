@@ -791,10 +791,10 @@ describe('session ownership seam', () => {
 
     const internals = server as unknown as {
       sessions: { get(id: string): { browserSocket: object | null } | undefined }
-      lastPongAt: WeakMap<object, number>
+      liveness: { lastPongAt: WeakMap<object, number> }
     }
     const holderWs = internals.sessions.get(sessionId)!.browserSocket!
-    internals.lastPongAt.set(holderWs, Date.now() - 10 * 60_000)
+    internals.liveness.lastPongAt.set(holderWs, Date.now() - 10 * 60_000)
 
     const other = await browserSocket('tab-b')
     other.send(JSON.stringify({ type: 'session:start', sessionId }))
@@ -821,11 +821,11 @@ describe('session ownership seam', () => {
     expect(await listOn(holder), 'the holder should not be locked out of its own device').toBe(false)
 
     // And the same liveness rule the join uses — otherwise the card flashes free while a join is refused.
-    const internals = server as unknown as { lastPongAt: WeakMap<object, number> }
+    const internals = server as unknown as { liveness: { lastPongAt: WeakMap<object, number> } }
     const holderWs = (server as unknown as {
       sessions: { get(id: string): { browserSocket: object } | undefined }
     }).sessions.get(sessionId)!.browserSocket
-    internals.lastPongAt.set(holderWs, Date.now() - 10 * 60_000)
+    internals.liveness.lastPongAt.set(holderWs, Date.now() - 10 * 60_000)
     expect(await listOn(stranger), 'a holder that stopped answering does not keep the card locked').toBe(false)
 
     agent.close(); holder.close(); stranger.close()
