@@ -111,11 +111,11 @@ export class CaptureRelay {
   }
 
   /**
-   * The device is ready. A boot sets observation by what it was sent, after any `capture:observe` that reached the agent while it ran: an
-   * `off` from a holder that left mid-boot, an `on` sent after the boot. Put right once, to the last of those (pre-PR
-   * review). Only that boot's own ready reads its snapshot, and only an MCP holder's word moves it: a person's
-   * observation is the boot's decision, and a Verify's pause would otherwise turn it off with nothing to turn it
-   * back on (CodeRabbit, #1243).
+   * The device is ready. A boot sets observation by what it was sent, after any `capture:observe` that reached the
+   * agent while it ran: an `off` from a holder that left mid-boot, an `on` sent after the boot. Put right once, to the
+   * last of those (pre-PR review). Only that boot's own ready reads its snapshot, and only an MCP holder's word moves
+   * it: a person's observation is the boot's decision, and a Verify's pause would otherwise turn it off with nothing to
+   * turn it back on (CodeRabbit, #1243).
    */
   bootReady(session: Session, requestId: string | undefined): void {
     const atBoot = session.bootArmed && session.bootArmed.requestId === requestId ? session.bootArmed : undefined
