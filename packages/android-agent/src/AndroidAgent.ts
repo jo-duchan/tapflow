@@ -8,14 +8,12 @@ import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemo
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
   AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
-  InputPinchStart, InputTouchStart,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import fs from 'fs'
 import path from 'path'
 import { tmpdir } from 'os'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
-import { outcomeMessage, wireReason, type InputOutcome } from './inputOutcome.js'
 import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
@@ -51,10 +49,11 @@ import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
-import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
+import { pickAndroidBackend, scrcpyForced, SessionBackend, type StreamHandles } from './SessionBackend.js'
 import { ScreenReads } from './ScreenReads.js'
 import { DevicePostures } from './DevicePostures.js'
 import { DeviceRotation, type RotateRequest } from './DeviceRotation.js'
+import { noSessionAnswer, SessionInput, type ButtonPress, type KeyPress, type PinchPoints, type SessionInputDeps, type TouchPoint } from './SessionInput.js'
 import { SessionScreen } from './SessionScreen.js'
 import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -183,6 +182,8 @@ interface DeviceState {
   backend: SessionBackend
   /** Its device's screen: sizes, how it is turned, and what the viewer is told of it. */
   screen: SessionScreen
+  /** What its viewer does to the device by hand. */
+  input: SessionInput
   /** Its device's network, as last observed. */
   network: ObservedNetwork
   streamWs: WebSocket | null
@@ -191,9 +192,6 @@ interface DeviceState {
   grpcPort: number | null             // gRPC port this device's emulator was launched with; null if we didn't launch it
   secureContext: boolean // viewer context → downscale tier (native / 1280 / 1000)
   external: boolean
-  lastTouchPx: { x: number; y: number }
-  /** The gesture in progress and the backend that opened it (#487). See `gestureOwner`. */
-  gesture: { kind: 'touch' | 'pinch' } & GestureBackend | null
   restarting: boolean
 }
 
@@ -235,9 +233,6 @@ const LAUNCH_SLOW_MS = 10_000
 // class through nothing at all. `AgentRegistry.test.ts` once declared `implements DeviceAgent`
 // while missing two members — the clause only works when something checks it, and here that is the
 // compiler.
-/** Which backend serves a gesture — tagged, because the two are told apart by role, not by class. */
-type GestureBackend = { via: 'channel'; owner: PointerControl } | { via: 'helper'; owner: AndroidTouchHelper }
-
 /** Thrown by a stream start whose boot or restart was overtaken. A readable marker only — every
  *  catcher decides on `owns`, because a start that lost can also fail with an ordinary error. */
 class StreamSuperseded extends Error {
@@ -254,6 +249,7 @@ const EMULATOR_GONE_RESTART =
 export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly adb: AdbWrapper
   private readonly appLogsDeps: SessionAppLogsDeps
+  private readonly inputDeps: SessionInputDeps
   private readonly launcher: EmulatorLauncher
   private ws: WebSocket | null = null
   private relayFeatures: RelayAgentFeature[] = []
@@ -360,6 +356,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.settled = new SettledDisplay(this.adb)
     this.screenReads = new ScreenReads({ adb: this.adb, actions: this.actions, send: (m) => this.sendMsg(m) })
     this.keys = new KeyPresses(this.adb)
+    this.inputDeps = {
+      adb: this.adb, keys: this.keys, observation: this.observation,
+      isBooted: (deviceId) => this.isBooted(deviceId), send: (message) => this.sendMsg(message),
+    }
     this.gboard = new GboardLanguage({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.typer = new TextTyper({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.clipboard = new DeviceClipboard({ adb: this.adb, send: (m) => this.sendMsg(m) })
@@ -553,6 +553,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     registeredSessions.forEach(({ deviceId, sessionId }) => {
       const boots = new SessionBoots()
       const backend = new SessionBackend()
+      const screen = new SessionScreen({
+        sessionId, adb: this.adb, settled: this.settled, backend, booted: () => boots.booted, send: (m) => this.sendMsg(m),
+      })
       const state: DeviceState = {
         sessionId,
         deviceId,
@@ -561,9 +564,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           sessionId, deviceId, booted: () => boots.booted, current: () => this.deviceStates.get(sessionId) === state,
         }, this.appLogsDeps),
         backend,
-        screen: new SessionScreen({
-          sessionId, adb: this.adb, settled: this.settled, backend, booted: () => boots.booted, send: (m) => this.sendMsg(m),
-        }),
+        screen,
+        input: new SessionInput({ sessionId, deviceId, boots, backend, screen }, this.inputDeps),
         network: {},
         streamWs: null,
         emulatorAudio: null,
@@ -571,8 +573,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         grpcPort: null,
         secureContext: false,
         external: false,
-        lastTouchPx: { x: 0, y: 0 },
-        gesture: null,
         restarting: false,
       }
       this.deviceStates.set(sessionId, state)
@@ -689,7 +689,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     state.boots.booted = false
     state.streamWs?.close()
     state.streamWs = null
-    state.gesture = null
+    state.input.forgetGesture()
     // A restart still waiting to start belongs to the stream torn down above; it will see it was
     // overtaken and return. Left set, the next stream's own death would not restart it until then.
     state.restarting = false
@@ -724,11 +724,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         osVersion: device.osVersion ?? '',
       },
     })
-  }
-
-  // Fire-and-forget a pointer call: gRPC methods are async (swallow rejection), scrcpy sync (no-op).
-  private fire(r: void | Promise<void>): void {
-    if (r) r.catch(() => {})
   }
 
   // Port to launch the emulator with (`-grpc <port>`, unsecured localhost). A plain `-grpc` endpoint
@@ -917,7 +912,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   // gRPC emulator backend: capture via EmulatorVideo (gRPC streamScreenshot + Mac VT encode) through
-  // the shared pump. Input is routed to the gRPC client in handleRelayMessage. No auto-restart —
+  // the shared pump. Input reaches the gRPC client through `SessionInput`. No auto-restart —
   // the backend is torn down with the device state.
   private async startGrpcVideoStream(
     state: DeviceState, streamWs: WebSocket, serial: string,
@@ -1542,14 +1537,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
-  // Ack a terminal input. `input:done` = the input reached a live channel on a booted device (not a
-  // landing guarantee — `adb shell input` and HID are both fire-and-forget once accepted).
-  // Everything else is `input:error` with the reason, because collapsing the reasons would report a
-  // dead channel for an input we simply do not implement. See inputOutcome.ts.
-  // `isStale` is taken by the caller when the message arrives, before
-  // it awaits the dispatch. Taking it here would be too late: a reboot that started under that
-  // await would already have been counted, and caching `booted` across it poisons every later input
-  // on the session, since they all skip the verify.
   /** The correlator on an input an ack answers, or `null` if the frame cannot be attributed.
    *
    *  A local capture rather than a guard at the top of the dispatcher: a guard there would not narrow
@@ -1560,125 +1547,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (typeof msg.requestId === 'string' && msg.requestId !== '') return msg.requestId
     logger.warn(`${msg.type} without a usable requestId — dropped, its ack could not be attributed`)
     return null
-  }
-
-  // `requestId` joins `isStale` as a caller-captured parameter, for the same reason stated above it: state
-  // moves under the awaited dispatch, and a correlator read from shared state would answer one input with
-  // another's id — #499 rebuilt inside the agent.
-  private async ackInput(state: DeviceState, outcome: InputOutcome, isStale: () => boolean, requestId: string): Promise<void> {
-    // Only worth verifying the device when we believe we dispatched: every other outcome already
-    // knows why it failed, and asking adb would add a round trip to say the same thing.
-    const resolved: InputOutcome = outcome !== 'delivered'
-      ? outcome
-      : (state.boots.booted || (await this.isBooted(state.deviceId))) ? 'delivered' : 'not-booted'
-    if (resolved === 'delivered' && !isStale()) state.boots.booted = true // cache the verify
-    this.sendMsg(
-      resolved === 'delivered'
-        ? { type: 'input:done', sessionId: state.sessionId, requestId }
-        : { type: 'input:error', sessionId: state.sessionId, requestId, message: outcomeMessage(resolved), reason: wireReason(resolved) })
-  }
-
-  // A terminal input naming a session this agent holds no state for. `deviceStates` is never
-  // deleted, so this is an unregistered sessionId rather than an evicted one — and the relay only
-  // answers on an agent's behalf when the agent is *offline*, so nothing else would answer at all
-  // and the caller would wait out its own timeout.
-  private ackNoSession(sessionId: string, requestId: string): void {
-    // The `if (!sessionId) return` this used to open with is gone: the dispatcher now declares
-    // `sessionId: string`, so there is no undefined to guard against and the guard would have been a
-    // silent drop with nothing left that could reach it.
-    this.sendMsg({
-      type: 'input:error', sessionId, requestId, message: outcomeMessage('no-session'), reason: wireReason('no-session'),
-    })
-  }
-
-  // Await a pointer-channel write and turn it into an outcome. scrcpy's methods are synchronous and
-  // return void, so `await` is a no-op there and `isReady()` is the whole signal; gRPC rejects, with a
-  // deadline on input RPCs.
-  //
-  // The deadline is **not** a licence to retry, and this comment used to say it was. It cancels our
-  // call, not a request the emulator already applied — and since an unreachable emulator rejects on its
-  // own in 4ms, the case the deadline actually fires in is a connected-but-unresponsive emulator, where
-  // whether the input landed is unknowable and a retry can double it. AGENTS.md carries the full
-  // reasoning under "What the deadline does and does not buy".
-  /**
-   * Open a gesture on the backend that serves it now, and remember which one (#487).
-   *
-   * **Chosen once, when it opens.** The opening and closing frames used to pick their backend by
-   * different conditions — the opening ones also asked for `videoWidth` — and a stream restart puts
-   * the adb helper up before the pointer channel, so a gesture could open on the helper and close on
-   * the channel: a touch-up with no touch-down, answered `delivered`, and a helper left mid-gesture
-   * that tapped the abandoned position on the next end it received. iOS records the process that took
-   * the opening frame for the same reason (`TouchHelper.gestureProc`); this is that, by identity.
-   *
-   * One slot, and the last opener wins. A pinch left open under a new touch would keep its second
-   * pointer down on the channel, but no sender reaches that: the viewer always sends `pinch:end` on
-   * leaving pinch mode, and neither MCP nor the flow runner pinches.
-   */
-  private openGesture(state: DeviceState, kind: 'touch' | 'pinch'): GestureBackend | null {
-    const pc = state.backend.pointer
-    const backend: GestureBackend | null = pc && state.screen.sized ? { via: 'channel', owner: pc }
-      : state.backend.touchHelper ? { via: 'helper', owner: state.backend.touchHelper }
-      : null
-    state.gesture = backend ? { kind, ...backend } : null
-    return backend
-  }
-
-  /** The open gesture's backend, if it is of `kind` and that backend is still the one serving the
-   *  session — compared by identity, so a channel a restart replaced is not mistaken for its successor. */
-  private gestureOwner(state: DeviceState, kind: 'touch' | 'pinch'): GestureBackend | null {
-    const g = state.gesture
-    if (!g || g.kind !== kind) return null
-    const current = g.via === 'channel' ? g.owner === state.backend.pointer : g.owner === state.backend.touchHelper
-    return current ? g : null
-  }
-
-  /**
-   * Close the open gesture and say what to do with its end. **The record is released here, before any
-   * dispatch awaits** — the helper's end takes hundreds of ms, the viewer does not wait for acks between
-   * taps, and clearing it afterwards would erase the next tap's record.
-   *
-   * **Ownership before readiness**, as on iOS. A gesture whose backend a restart dropped is `no-gesture`
-   * even while nothing is up yet: its touch-down did land, and the stream heals by itself, so
-   * `channel-down` would toast "not reaching this device" and tell MCP to reconnect for nothing. Only
-   * with no gesture at all and no backend either is the channel what there is to report.
-   */
-  private closeGesture(
-    state: DeviceState,
-    kind: 'touch' | 'pinch',
-    // How a pointer left down on a replaced channel is let go: an up for an end, a cancel for a cancel (#1115) —
-    // an up there would complete the gesture the cancel exists to stop.
-    release: (pc: PointerControl) => void | Promise<void> = (pc) => (kind === 'touch' ? pc.touchUp(0, state.lastTouchPx.x, state.lastTouchPx.y) : pc.pinchEnd()),
-  ): GestureBackend | { via: 'none'; outcome: InputOutcome } {
-    // An end of the other kind closes nothing: a stray touch end must not take an open pinch's record
-    // with it, or the pinch's own end would find nothing and leave its second pointer down.
-    if (state.gesture && state.gesture.kind !== kind) return { via: 'none', outcome: 'no-gesture' }
-    const opened = state.gesture
-    const backend = this.gestureOwner(state, kind)
-    state.gesture = null
-    if (backend) return backend
-    // **Released anyway, and still answered `no-gesture`.** A gRPC client is stateless: whether a
-    // pointer is down is the emulator's state, and it outlives the client a restart replaced — left
-    // alone, the next tap's press arrives on a pointer already down and reads as a drag from here.
-    // Best effort, on whatever channel serves now; on scrcpy an unmatched release is harmless. With no
-    // channel up yet there is nothing to send it on. It goes on the new client's queue, which cannot order it
-    // after a press still in flight on the replaced one — a restart in mid-tap is the window.
-    const pc = state.backend.pointer
-    if (opened?.via === 'channel' && pc) {
-      this.fire(release(pc))
-    }
-    if (!opened && !pc && !state.backend.touchHelper) return { via: 'none', outcome: 'channel-down' }
-    return { via: 'none', outcome: 'no-gesture' }
-  }
-
-  private async dispatchTo(pc: PointerControl, write: () => void | Promise<void>): Promise<InputOutcome> {
-    if (!pc.isReady()) return 'channel-down'
-    try {
-      await write()
-      return 'delivered'
-    } catch (e) {
-      logger.error(`pointer dispatch failed: ${e instanceof Error ? e.message : String(e)}`)
-      return 'failed'
-    }
   }
 
   private async isBooted(deviceId: string): Promise<boolean> {
@@ -1844,139 +1712,39 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'input:touch:start': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const p = msg.payload as InputTouchStart['payload']
-        const { x, y } = state.screen.fromFrame(p.x, p.y, p.space)
-        const g = this.openGesture(state, 'touch')
-        let sent: void | Promise<void> = undefined
-        if (g?.via === 'helper') {
-          g.owner.touchStart(x, y)
-        } else if (g?.via === 'channel') {
-          const { px, py } = state.screen.toDevicePx(x, y)
-          state.lastTouchPx = { x: px, y: py }
-          sent = g.owner.touchDown(0, px, py)
-          this.fire(sent)
-        }
-        // After the down is sent: what it hit is asked off the touch's path, once the down has reached the device — a
-        // down queued behind a held up (`TouchWatch.heldUp`) would otherwise be asked about the screen before that up.
-        // Not on the adb fallback (`helper`), which plays the whole gesture once its end arrives, so the down's time is
-        // not when the app saw it.
-        if (g?.via === 'channel') this.observation.watchOf(state.deviceId)?.down(x, y, state.screen.toNatural(x, y), sent || undefined)
+        this.deviceStates.get(msg.sessionId)?.input.touchStart(msg.payload as TouchPoint)
         break
       }
       case 'input:touch:move': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const p = msg.payload as InputTouchStart['payload']
-        const { x, y } = state.screen.fromFrame(p.x, p.y, p.space)
-        // A move with no gesture behind it — or one whose backend has since been replaced — is not the
-        // gesture the tester made. Dropped, as iOS drops it.
-        const g = this.gestureOwner(state, 'touch')
-        if (g) this.observation.watchOf(state.deviceId)?.move(x, y)
-        if (g?.via === 'helper') {
-          g.owner.touchMove(x, y)
-        } else if (g?.via === 'channel') {
-          const { px, py } = state.screen.toDevicePx(x, y)
-          state.lastTouchPx = { x: px, y: py }
-          this.fire(g.owner.touchMove(0, px, py))
-        }
+        this.deviceStates.get(msg.sessionId)?.input.touchMove(msg.payload as TouchPoint)
         break
       }
       case 'input:touch:end': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        const closed = this.closeGesture(state, 'touch')
-        const watch = this.observation.watchOf(state.deviceId)
-        // A machine's tap (the relay's mark) observed on the gRPC channel: its up waits in the channel's queue for its
-        // down's hit, which it otherwise always beats (`TouchWatch.heldUp`). A person's tap is never held.
-        const owner = closed.via === 'channel' ? closed.owner : undefined
-        const held = owner?.holdUntil && (msg as { machine?: unknown }).machine === true ? watch?.heldUp() : undefined
-        if (closed.via === 'none') watch?.cancel()
-        else watch?.up(msg.sessionId, requestId, held)
-        const isStale = state.boots.staleAfterRestart()
-        const { x: upX, y: upY } = state.lastTouchPx
-        // terminal of a tap/swipe → ack the gesture, on what the dispatch actually reported
-        void (async () => {
-          const outcome = closed.via === 'none' ? closed.outcome
-            : closed.via === 'helper' ? await closed.owner.touchEnd()
-            : await this.dispatchTo(closed.owner, () => {
-              // In the same turn as the up, so a down sent while it waits queues behind it.
-              if (held) closed.owner.holdUntil?.(held)
-              return closed.owner.touchUp(0, upX, upY)
-            })
-          // A held up can outlive its channel (a stream restart replaces the client mid-wait): the pointer stays down on
-          // the emulator, which outlives the client, so the channel that serves now lets it go (design review). An up
-          // the old channel did deliver makes this a second, unmatched up, which is harmless (as in `closeGesture`).
-          const now = held && owner ? state.backend.pointer : null
-          if (now && now !== owner) this.fire(now.touchUp(0, upX, upY))
-          await this.ackInput(state, outcome, isStale, requestId)
-        })().catch((e) => logger.error('input:touch:end ack failed:', e))
+        if (!state) { this.sendMsg(noSessionAnswer(msg.sessionId, requestId)); break }
+        state.input.touchEnd(requestId, (msg as { machine?: unknown }).machine === true)
         break
       }
-      // A client leaving mid-gesture (#1115). Closed through `closeGesture` like an end — the record goes now, before
-      // anything awaits, so the end the client sends next finds nothing to complete — but cancelled rather than
-      // completed. No ack: the client is leaving, and that end is answered.
       case 'input:touch:cancel': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const { x, y } = state.lastTouchPx
-        this.observation.watchOf(state.deviceId)?.cancel()
-        const closed = this.closeGesture(state, 'touch', (pc) => pc.touchCancel(0, x, y))
-        if (closed.via === 'helper') closed.owner.touchCancel()
-        else if (closed.via === 'channel') {
-          const owner = closed.owner
-          void this.dispatchTo(owner, () => owner.touchCancel(0, x, y))
-        }
+        this.deviceStates.get(msg.sessionId)?.input.touchCancel()
         break
       }
       case 'input:pinch:start': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const p = msg.payload as InputPinchStart['payload']
-        const f0 = state.screen.fromFrame(p.f0.x, p.f0.y, p.space)
-        const f1 = state.screen.fromFrame(p.f1.x, p.f1.y, p.space)
-        const g = this.openGesture(state, 'pinch')
-        if (g?.via === 'helper') {
-          g.owner.pinchStart(f0.x, f0.y, f1.x, f1.y)
-        } else if (g?.via === 'channel') {
-          const { px: px1, py: py1 } = state.screen.toDevicePx(f0.x, f0.y)
-          const { px: px2, py: py2 } = state.screen.toDevicePx(f1.x, f1.y)
-          this.fire(g.owner.pinchStart(px1, py1, px2, py2))
-        }
+        this.deviceStates.get(msg.sessionId)?.input.pinchStart(msg.payload as PinchPoints)
         break
       }
       case 'input:pinch:move': {
-        const state = this.deviceStates.get(msg.sessionId)
-        if (!state) break
-        const p = msg.payload as InputPinchStart['payload']
-        const f0 = state.screen.fromFrame(p.f0.x, p.f0.y, p.space)
-        const f1 = state.screen.fromFrame(p.f1.x, p.f1.y, p.space)
-        const g = this.gestureOwner(state, 'pinch')
-        if (g?.via === 'helper') {
-          g.owner.pinchMove(f0.x, f0.y, f1.x, f1.y)
-        } else if (g?.via === 'channel') {
-          const { px: px1, py: py1 } = state.screen.toDevicePx(f0.x, f0.y)
-          const { px: px2, py: py2 } = state.screen.toDevicePx(f1.x, f1.y)
-          this.fire(g.owner.pinchMove(px1, py1, px2, py2))
-        }
+        this.deviceStates.get(msg.sessionId)?.input.pinchMove(msg.payload as PinchPoints)
         break
       }
       case 'input:pinch:end': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        const closed = this.closeGesture(state, 'pinch')
-        const isStale = state.boots.staleAfterRestart()
-        void (async () => this.ackInput(state,
-          closed.via === 'none' ? closed.outcome
-            : closed.via === 'helper' ? closed.owner.pinchEnd()   // 'unsupported' — the adb path has no pinch at all
-            : await this.dispatchTo(closed.owner, () => closed.owner.pinchEnd()),
-          isStale, requestId,
-        ))().catch((e) => logger.error('input:pinch:end ack failed:', e))
+        if (!state) { this.sendMsg(noSessionAnswer(msg.sessionId, requestId)); break }
+        state.input.pinchEnd(requestId)
         break
       }
       case 'input:rotate': {
@@ -1999,19 +1767,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        // Buttons go through the adb helper on BOTH backends — this is the path that actually runs
-        // a command in production, so its outcome is the one that matters most here.
-        // Destructuring inside the async body: doing it out here would throw synchronously on a
-        // malformed payload, and the ws dispatch swallows that, leaving the caller with no ack.
-        const isStale = state.boots.staleAfterRestart()
-        void (async () => {
-          const { name } = (msg.payload ?? {}) as { name?: string }
-          const helper = state.backend.touchHelper
-          if (name === undefined) return this.ackInput(state, 'malformed', isStale, requestId)
-          if (!helper) return this.ackInput(state, 'channel-down', isStale, requestId)
-          return this.ackInput(state, await helper.pressButton(name), isStale, requestId)
-        })().catch((e) => logger.error('input:button ack failed:', e))
+        if (!state) { this.sendMsg(noSessionAnswer(msg.sessionId, requestId)); break }
+        state.input.button(requestId, msg.payload as Partial<ButtonPress> | undefined)
         break
       }
       case 'stream:request-idr': {
@@ -2068,17 +1825,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
-        if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        const isStale = state.boots.staleAfterRestart()
-        void (async () => {
-          const serial = this.adb.getSerial(state.deviceId)
-          if (!serial) return this.ackInput(state, 'channel-down', isStale, requestId)
-          // `modifiers` is optional in the contract and iOS already defaults it; match that here so
-          // both agents read the same message the same way.
-          const { code, modifiers } = (msg.payload ?? {}) as { code?: string; modifiers?: number }
-          if (code === undefined) return this.ackInput(state, 'malformed', isStale, requestId)
-          return this.ackInput(state, await this.keys.press(serial, code, modifiers ?? 0), isStale, requestId)
-        })().catch((e) => logger.error('input:key ack failed:', e))
+        if (!state) { this.sendMsg(noSessionAnswer(msg.sessionId, requestId)); break }
+        state.input.key(requestId, msg.payload as Partial<KeyPress> | undefined)
         break
       }
       case 'screenshot:request': {

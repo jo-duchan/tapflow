@@ -4049,7 +4049,7 @@ describe('AndroidAgent', () => {
             .filter((m) => m.type === 'input:error')
           expect(acks).toHaveLength(1)
           expect(acks[0].message).toContain('no active session')
-          // `ackNoSession` has no `state` to hang a correlator on, so it must arrive as an argument.
+          // `noSessionAnswer` has no `state` to hang a correlator on, so it must arrive as an argument.
           expect(acks[0].requestId).toBe('rq-gone')
         })
       }
@@ -6209,7 +6209,7 @@ describe('what a rotation does on each backend', () => {
 describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
   const grpcLeftovers = () => withScreen<TestState>({
     deviceId: 'avd:Pixel_8_API_34', screenWatch: null, backend: servedBy(), appLogs: { stop: () => {} },
-    emulatorAudio: null,
+    emulatorAudio: null, input: { forgetGesture: () => {} },
     streamWs: null, boots: bootsOf(true), restarting: true,
     cornerRadiusPx: 115, rotation: 270, streamRotation: 180,
     skin: 'REVERSE_LANDSCAPE', touchRange: { width: 2076, height: 2152 },
@@ -6240,10 +6240,14 @@ describe('forgetGrpc — every teardown that can come back on scrcpy', () => {
     // divides by a grid this backend does not inject into.
     const agent = new AndroidAgent({}, mockAdb(true))
     const state = grpcLeftovers()
+    const forgetGesture = vi.fn()
+    Object.assign(state, { input: { forgetGesture } })
 
     internals(agent).cleanupDeviceState(state)
 
     cleared(state)
+    // Nor the gesture: its end would be sent to whatever channel serves next.
+    expect(forgetGesture).toHaveBeenCalledTimes(1)
   })
 })
 
