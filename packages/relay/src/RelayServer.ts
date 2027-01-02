@@ -37,7 +37,6 @@ export function clientClaimOf(url: string | undefined): string | null {
   return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
 }
 
-
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
 import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
@@ -166,9 +165,8 @@ export class RelayServer {
   private readonly credentials: SocketCredentials
   private readonly liveness = new SocketLiveness()
   private readonly proxyWarnings: ProxyWarnings
-  // Set by `stop()`. Its own `terminate()` loop fires a close for every socket, and a hold armed
-  // from there would outlive the server it belongs to — the exact hazard the clearing above it is
-  // for, arriving a few lines later.
+  // Set by `stop()`, whose `terminate()` loop fires a close for every socket: those closes say nothing about the
+  // agents, and must start no idle countdown and end no run. `AgentSockets` has a flag of its own for its holds.
   private stopping = false
   // True when the connection's remote IP is public (not loopback / private LAN) — the agent uses
   // this to downscale harder for bandwidth on external viewers.
@@ -640,7 +638,7 @@ export class RelayServer {
     this.agents.stop()
     this.networkStates.clear()
     this.shutdownRequesters.clear()
-    // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
+    // Same argument as in `AgentSockets.stop`: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
     this.pendingBoots.clear()
     this.installs.clear()
