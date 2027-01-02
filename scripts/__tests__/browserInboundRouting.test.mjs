@@ -240,9 +240,9 @@ describe('browser-inbound routing matches the protocol union', () => {
     // 32 with `app:log` and `app:log:run`, whose forward is in `AppLogRelay.pass`.
     expect(forwarded.size).toBe(32)
     const sends = (relaySrc.match(/browserSocket\.send\(JSON\.stringify\(raw\)\)/g) ?? []).length
-    // 7 single-label blocks + the 15-label block + the owner-gated block + the two in `AppLogRelay.pass`: a launch's
-    // stream and a watch's.
-    expect(sends).toBe(11)
+    // 7 single-label blocks + the 11-label block + the owner-gated block + `InputRelay.answered` + the two in
+    // `AppLogRelay.pass`: a launch's stream and a watch's.
+    expect(sends).toBe(12)
   })
 
   it('reads a case on one line by the method it calls, and never by the block after it', () => {
@@ -329,7 +329,7 @@ describe('browser-inbound routing matches the protocol union', () => {
     }
     const named = (name) => direct.filter((d) => d.to.replace(/[?!]/g, '').split('.').at(-1) === name)
     // To a browser: the frame as it arrived, never the parse product. To an agent: the parse product, or the relay's own.
-    expect(named('browserSocket').map((d) => d.arg).sort()).toEqual(['fromAgent', ...Array(11).fill('raw')])
+    expect(named('browserSocket').map((d) => d.arg).sort()).toEqual(['fromAgent', ...Array(12).fill('raw')])
     expect([...new Set(named('agentSocket').map((d) => d.arg))].sort()).toEqual(['msg', 'out'])
     const known = new Set([...named('browserSocket'), ...named('agentSocket')])
     expect(direct.filter((d) => !known.has(d)).map((d) => `${d.to} <- ${d.arg}`).sort()).toEqual([

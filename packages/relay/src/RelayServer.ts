@@ -9,8 +9,7 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
-import type { RelayedTouchEnd } from '@tapflowio/protocol'
-import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, MacAdmission, PosturesPayload } from '@tapflowio/protocol'
+import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, MacAdmission, PosturesPayload } from '@tapflowio/protocol'
 import { expireLastBoot, forgetLastBoot, noteColdBoot, settleLastBoot, undoLastBoot } from './admission/lastBoot.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
@@ -19,7 +18,7 @@ import { hostKeyOf } from './admission/hostKey.js'
 import { chooseLease, type LeaseCandidate, type LeaseHost } from './admission/leaseChoice.js'
 import { directionOf, parseInbound, readyFacts } from '@tapflowio/protocol/validate'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
-import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protocol/validate'
+import type { ParsedInbound, ParseResult } from '@tapflowio/protocol/validate'
 import { Router, json } from './router.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
@@ -68,30 +67,30 @@ import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, han
 import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
-import { CaptureStore, type Holder } from './capture/CaptureStore.js'
+import { CaptureStore } from './capture/CaptureStore.js'
 import { captureHolder } from './capture/holder.js'
 import { CaptureRelay } from './capture/CaptureRelay.js'
 import { FlowCapturePreference } from './capture/preference.js'
 import { DeviceReads } from './DeviceReads.js'
 import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
-import { mayHaveLanded } from './inputErrors.js'
 import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
 import { StreamRelay } from './StreamRelay.js'
 import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { Watchers } from './Watchers.js'
 import { AppLogRelay } from './AppLogRelay.js'
 import { bundleOfBuild, Installs } from './Installs.js'
+import { InputRelay } from './InputRelay.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
 import { ProxyWarnings } from './ProxyWarnings.js'
 import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
-import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
+import { DEVICE_NOT_SESSIONS, ownershipRefusal, refuseMalformed } from './refusals.js'
 import { HEARTBEAT_MS, SocketLiveness } from './SocketLiveness.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
 import { UploadedFiles } from './UploadedFiles.js'
-import { sendTo, type Acked, type Inbound, type Unacked } from './wire.js'
+import { sendTo, type Inbound } from './wire.js'
 
 const _parsedThreshold = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
 const RESOURCE_THRESHOLD = Number.isFinite(_parsedThreshold) ? _parsedThreshold : 80
@@ -286,6 +285,7 @@ export class RelayServer {
   private readonly captureRelay: CaptureRelay
   private readonly appLogs: AppLogRelay
   private readonly installs: Installs
+  private readonly inputs: InputRelay
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -348,6 +348,7 @@ export class RelayServer {
       ownsSession: (ws, session) => this.ownsSession(ws, session),
     })
     this.appLogs = new AppLogRelay(this.sessions, bundleOfBuild)
+    this.inputs = new InputRelay(this.sessions, this.captures, this.watchers, this.captureRelay, (ws, session) => this.ownsSession(ws, session))
     this.pendingBoots = new PendingBoots(this.sessions, this.pendingBootTtlMs)
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
@@ -1013,7 +1014,7 @@ export class RelayServer {
         // answered — without `view` it was already closed above. Harmless, and worth stating rather than implying
         // otherwise — such a socket already gets an answer on the well-formed path (`refuseInput` tells
         // it `not-session-owner`), and this reply says strictly less than that one.
-        if (inbound.reason === 'bad-payload') this.refuseMalformed(ws, inbound)
+        if (inbound.reason === 'bad-payload') refuseMalformed(ws, inbound)
         return
       }
       try {
@@ -1441,6 +1442,10 @@ export class RelayServer {
       }
       case 'app:log:run':
       case 'app:log':          this.appLogs.pass(ws, msg, raw); break
+      case 'input:type-done':
+      case 'input:type-error':
+      case 'input:done':
+      case 'input:error':      this.inputs.answered(msg, raw); break
       case 'app:install-done':
       case 'app:install-error':
       case 'app:launch-done':
@@ -1453,10 +1458,6 @@ export class RelayServer {
       case 'device:keyboard-set-error':
       case 'device:run-reset-done':
       case 'device:run-reset-error':
-      case 'input:type-done':
-      case 'input:type-error':
-      case 'input:done':
-      case 'input:error':
       case 'keyboard:toggled': {
         let landsAs: InstalledBuild | undefined
         if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
@@ -1473,13 +1474,6 @@ export class RelayServer {
           }
         }
         const session = this.sessions.get(msg.sessionId)
-        // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
-        // know, which protocol's rule reads the same way (a newer agent). That one records no ack, so its outcome stays
-        // unknown and Match replays it rather than skipping it as refused (#1398's follow-up).
-        if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')
-          && !(msg.type.endsWith('error') && mayHaveLanded(raw['reason']))) {
-          this.captures.recordAck(session.id, captureHolder(session), msg.requestId, msg.type.endsWith('-done') || msg.type === 'input:done')
-        }
         // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error' || msg.type === 'app:launch-done' || msg.type === 'app:clear-state-done')) {
           this.captures.noteAppDone(session.id, captureHolder(session), msg.requestId)
@@ -1755,7 +1749,7 @@ export class RelayServer {
         // address is now the schema's business rather than this clause's. What the split still buys is
         // unchanged and is the reason it exists: a correlator gate written into a shared body would have
         // reached these eight as well, dropping every opening and move frame with the answered five.
-        this.forwardUnacked(ws, msg)
+        this.inputs.pass(ws, msg)
         break
       }
       case 'input:touch:end':
@@ -1765,7 +1759,7 @@ export class RelayServer {
       case 'input:type': {
         // One policy at the door, as for the app commands: an uncorrelatable request is not forwarded and
         // not answered, because every reply it could produce declares `requestId` required.
-        this.handleAckedInput(ws, msg)
+        this.inputs.passAcked(ws, msg)
         break
       }
       // Kept out of the input:* chain above: these need their own error type, and the caller
@@ -2894,144 +2888,6 @@ export class RelayServer {
     // running an older build. That is unchanged from before this gate existed, but "unchanged" is not a
     // reason to carry it forward when the narrower rule costs one comparison.
     return session.ownerMinted && session.ownerUser === this.userOf(ws)
-  }
-
-  /** Input that no ack answers: opening and move frames, rotation, the keyboard-forwarding toggle.
-   *
-   *  Dropped rather than refused when unowned, and that asymmetry with `handleAckedInput` is the whole
-   *  reason these have their own clause: refusing means answering, and there is no waiter here to answer.
-   *  `clipboard:data`'s silent `break` is the precedent that fits — a frame nobody is waiting on. */
-  private forwardUnacked(ws: WebSocket, msg: Unacked): void {
-    const session = this.sessions.get(msg.sessionId)
-    if (session && !this.ownsSession(ws, session)) {
-      // **Deliberately silent.** A first draft logged here, which is one line per `input:touch:move` — the
-      // dashboard sends those per `pointermove`, so ~60/s for as long as a finger is down, unbounded and
-      // outside `logger`. It says nothing new either: a gesture's terminal frame goes through
-      // `handleAckedInput`, which answers, so a non-owner attempting real input is already visible there.
-      return
-    }
-    if (session?.agentSocket.readyState === WebSocket.OPEN) {
-      session.agentSocket.send(JSON.stringify(msg))
-      this.captures.recordInput(session.id, captureHolder(session), msg)
-      this.watchers.noteGesture(session, msg)
-    }
-  }
-
-  /** The five inputs an ack answers, so the five that carry a required correlator.
-   *
-   *  Every exit answers the sender. That is the rule this method exists to hold: a request with a waiter on
-   *  a 2s deadline must not be dropped silently, because the caller's fallback reports silence from a
-   *  session that has never acked as **success** (#457) — so a silent drop here would report an input that
-   *  never left the relay as landed, which is worse than the misrouting it replaced. */
-  private handleAckedInput(ws: WebSocket, msg: Acked): void {
-    // No `!`: the parameter is narrowed by the door, which is the parse now rather than a predicate.
-    const session = this.sessions.get(msg.sessionId)
-
-    if (session && !this.ownsSession(ws, session)) {
-      // `not-session-owner` rather than `channel-unavailable`, on that set's own rule — a reason exists per
-      // thing a consumer must do differently. That one means reconnect or re-join *this* session; this one
-      // means the caller does not hold it, so the move is to join first. It is also the only reason that can
-      // promise nothing reached the device, because the refusal happens here, before any agent saw the frame.
-      //
-      // **Two situations, one reason, different prose** — the treatment `#492` settled for the pair below.
-      // Someone else holding the session and nobody holding it want the same *action* (join, and if that is
-      // refused pick another device), so splitting the reason would grow the vocabulary for nothing. But one
-      // string cannot be true of both: telling a caller the session is in use when it is idle steers it off
-      // a device it could have had.
-      this.refuseInput(ws, msg, ownershipRefusal(session), 'not-session-owner')
-      return
-    }
-
-    if (session?.agentSocket.readyState === WebSocket.OPEN) {
-      // A machine's tap is marked for the agent, after the parse that strips the field from what a browser sent: an
-      // Android agent observing touches holds such a tap's up until its down was read (`RelayedTouchEnd`).
-      const out: Acked | RelayedTouchEnd = msg.type === 'input:touch:end' && isAiClientKind(session.holderKind) ? { ...msg, machine: true } : msg
-      session.agentSocket.send(JSON.stringify(out))
-      this.captures.recordInput(session.id, captureHolder(session), msg)
-      this.watchers.tellInput(session, msg)
-      this.captureRelay.noteSent(session, msg)
-      return
-    }
-
-    // A request that cannot be dispatched. Two situations reach here and only one is the agent's fault:
-    // the session may be held with a socket that is no longer open, or there may be no such session —
-    // evicted after the reconnect grace, or never valid. In the second the agent can be perfectly healthy,
-    // so `agent offline` is a wrong diagnosis, and it is the same pair `device:boot` tells apart above for
-    // the same reason. Same two strings as there.
-    //
-    // The reason is `channel-unavailable` either way, and that is the point rather than an approximation:
-    // the set is derived from what a consumer must do differently, and both of these want a reconnect or a
-    // re-join. The machine field was right for both while the prose was wrong for one (#492).
-    this.refuseInput(ws, msg, session ? 'agent offline' : 'Session not found', 'channel-unavailable')
-  }
-
-  /**
-   * Tells the sender its payload was refused, in the shape that request's own waiter reads.
-   *
-   * **This is what keeps the door from turning an answered failure into silence.** Before it, a
-   * malformed `open-url` reached the agent and the agent's own guard answered `open-url:error`;
-   * `IOSAgent.ts` says so beside that guard, and names this validation as what would take it over.
-   * Taking the responsibility without taking the answer would have been a regression — worst on the
-   * inputs, and not obviously: `awaitInputAck` reports silence from a session that has never acked as
-   * **success** (#457), so a dropped `input:key` reads to an MCP caller as an input that landed.
-   *
-   * The address and the correlator come from the envelope, which `parseInbound` judges separately from
-   * the payload for exactly this reason — a frame with a good envelope carries everything a reply
-   * needs. `reason: 'malformed'` is not a new member; the input vocabulary already had it, and until
-   * now only agents produced it.
-   *
-   * No ownership check, deliberately: the reply goes to the socket that sent the frame and says only
-   * that its own message was malformed, so it discloses nothing about the session. Every other refusal
-   * in this file answers a question about the session's state and is gated for that reason.
-   */
-  private refuseMalformed(ws: WebSocket, f: Extract<ParseFailure, { reason: 'bad-payload' }>): void {
-    if (ws.readyState !== WebSocket.OPEN) return
-    const { type, sessionId, requestId } = f
-    const message = `malformed ${type} payload`
-    switch (type) {
-      case 'device:boot':     sendTo(ws, { type: 'device:boot-error', sessionId, requestId, message }); break
-      case 'device:shutdown':
-        sendTo(ws, { type: 'device:shutdown-error', sessionId, ...(requestId === undefined ? {} : { requestId }), message }); break
-      case 'app:install':     sendTo(ws, { type: 'app:install-error', sessionId, requestId, message }); break
-      case 'app:launch':      sendTo(ws, { type: 'app:launch-error', sessionId, requestId, message }); break
-      case 'app:clear-state': sendTo(ws, { type: 'app:clear-state-error', sessionId, requestId, message }); break
-      case 'device:keyboard-set': sendTo(ws, { type: 'device:keyboard-set-error', sessionId, requestId, message }); break
-      case 'device:run-reset': sendTo(ws, { type: 'device:run-reset-error', sessionId, requestId, message }); break
-      case 'capture:observe': sendTo(ws, { type: 'capture:observe-error', sessionId, requestId, message }); break
-      case 'open-url':        sendTo(ws, { type: 'open-url:error', sessionId, requestId, message }); break
-      // Its waiters key on the `input:type-*` pair and ignore an `input:error` entirely — the same
-      // reason `refuseInput` below splits these two.
-      case 'input:type':
-        sendTo(ws, { type: 'input:type-error', sessionId, requestId, message, reason: 'malformed' }); break
-      case 'clipboard:read':
-      case 'clipboard:write': sendTo(ws, { type: 'clipboard:error', sessionId, requestId, message }); break
-      case 'network:set':     sendTo(ws, { type: 'network:error', sessionId, requestId, message }); break
-      // The four remaining acked inputs. A `default` rather than four labels because the union is
-      // closed and exhaustive: adding a fourteenth answerable request without a case here would land
-      // it on `input:error`, which `answerableRequestsAnswered` is what stops.
-      default:
-        sendTo(ws, { type: 'input:error', sessionId, requestId, message, reason: 'malformed' })
-    }
-  }
-
-  /** Answers the sender in the shape its waiter is keyed on.
-   *
-   *  `input:type` needs `input:type-error`, not `input:error` — its waiters in `mcp-server` and
-   *  `flow-runner` match on the `input:type-*` pair and ignore an `input:error` entirely. That is why
-   *  adding `input:type` to the terminal set was never the fix for it, and answering it properly here is
-   *  closes the gap `relay/AGENTS.md` recorded: before L5c an `input:type` on an offline agent got nothing
-   *  and burned its caller's full deadline. */
-  private refuseInput(
-    ws: WebSocket,
-    msg: Acked,
-    message: string,
-    reason: InputErrorReason,
-  ): void {
-    if (ws.readyState !== WebSocket.OPEN) return
-    const { sessionId, requestId } = { sessionId: msg.sessionId, requestId: msg.requestId }
-    sendTo(ws, msg.type === 'input:type'
-      ? { type: 'input:type-error', sessionId, requestId, message, reason }
-      : { type: 'input:error', sessionId, requestId, message, reason })
   }
 
   /**
