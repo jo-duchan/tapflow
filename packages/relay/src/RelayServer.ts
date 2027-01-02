@@ -80,7 +80,8 @@ import { RelayLog } from './RelayLog.js'
 import { ResourceHistory } from './ResourceHistory.js'
 import { ownershipRefusal, refuseMalformed } from './refusals.js'
 import { SocketCredentials } from './SocketCredentials.js'
-import { HEARTBEAT_MS, SocketLiveness } from './SocketLiveness.js'
+import { HeartbeatSweep } from './HeartbeatSweep.js'
+import { SocketLiveness } from './SocketLiveness.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
 import { UploadedFiles } from './UploadedFiles.js'
@@ -143,9 +144,6 @@ export class RelayServer {
   private runVideosDir: string = ''
   private purgeRecordingsTimer: ReturnType<typeof setInterval> | null = null
   private purgeBuildsTimer: ReturnType<typeof setInterval> | null = null
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  /** When the last heartbeat sweep ran, by the same clock `SocketLiveness` judges with. */
-  private lastSweepAt = 0
   private releaseStallWatch: (() => void) | null = null
   /**
    * Who each socket speaks for — `<userId>:<clientId>`, the key a session's ownership is compared against.
@@ -182,6 +180,7 @@ export class RelayServer {
   private readonly listing: DeviceListing
   private readonly agents: AgentSockets
   private readonly deviceLists: AgentDeviceLists
+  private readonly heartbeat: HeartbeatSweep
   private readonly capacity: DeviceCapacity
   private readonly corsAllowed: Set<string>
   private readonly uploadedFiles: UploadedFiles
@@ -347,6 +346,15 @@ export class RelayServer {
       shutdownRequesters: this.shutdownRequesters,
       log: this.log,
       removeSession: (sessionId) => this.removeSession(sessionId),
+    })
+    this.heartbeat = new HeartbeatSweep({
+      clients: () => this.wss.clients,
+      roleOf: (ws) => this.wsRoles.get(ws),
+      credentials: this.credentials,
+      liveness: this.liveness,
+      agents: this.agents,
+      deviceLists: this.deviceLists,
+      log: this.log,
     })
     this.router = new Router()
     this.registerRoutes()
@@ -575,10 +583,7 @@ export class RelayServer {
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
 
-    this.lastSweepAt = Date.now()
-    // periodic: relay-heartbeat
-    this.heartbeatTimer = setInterval(() => { this.noteLateSweep(); this.runHeartbeat() }, HEARTBEAT_MS)
-    this.heartbeatTimer.unref()
+    this.heartbeat.start()
     this.releaseStallWatch ??= acquireLoopStallWatch()
     this.proxyWarnings.stateRule()
 
@@ -632,7 +637,7 @@ export class RelayServer {
     if (this.purgeRecordingsTimer) { clearInterval(this.purgeRecordingsTimer); this.purgeRecordingsTimer = null }
     if (this.purgeBuildsTimer) { clearInterval(this.purgeBuildsTimer); this.purgeBuildsTimer = null }
     this.resourceHistory.stop()
-    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
+    this.heartbeat.stop()
     this.releaseStallWatch?.(); this.releaseStallWatch = null
     this.stopping = true
     this.agents.stop()
@@ -664,45 +669,6 @@ export class RelayServer {
   /** The tunnel listener's address, or null when this relay was given no `tunnelPort`. */
   tunnelAddress() {
     return this.tunnelServer?.address() ?? null
-  }
-
-  // Terminate sockets that missed the previous pong; ping the rest. Covers all roles via wss.clients.
-  // Every socket's credential is re-checked on the same sweep: this is the guarantee that a removed
-  // member, a revoked or expired token, or an expired session cookie loses an open socket within one
-  // interval, whatever path the change took. `onAuthChanged` is the same check run early.
-  private runHeartbeat(clients: Iterable<WebSocket> = this.wss.clients): void {
-    this.credentials.revalidate(clients)
-    // Agents one line each; everything else summed, because a relay waking from sleep finds every socket
-    // stale at once and one line per browser tab would push the agent lines out of the log buffer.
-    const others = new Map<string, number>()
-    for (const ws of clients) {
-      if (!this.liveness.isAlive(ws)) {
-        const role = this.wsRoles.get(ws)
-        if (role === 'agent') {
-          this.agents.terminated(ws)
-        } else {
-          const key = role ?? 'unregistered'
-          others.set(key, (others.get(key) ?? 0) + 1)
-        }
-        ws.terminate()
-        continue
-      }
-      if (ws.readyState === WebSocket.OPEN) ws.ping()
-    }
-    if (others.size > 0) {
-      this.log.add(`heartbeat terminated ${[...others].map(([role, n]) => `${n} ${role}`).join(', ')} socket(s)`)
-    }
-    this.deviceLists.removeVacated()
-  }
-
-  /** A sweep that runs late means this process was held, or the machine slept: the pongs it judges were
-   *  never read, so its terminations say nothing about the clients. Same clock as `SocketLiveness`. */
-  private noteLateSweep(now: number = Date.now()): void {
-    const late = now - this.lastSweepAt - HEARTBEAT_MS
-    if (late > HEARTBEAT_MS / 2) {
-      this.log.add(`heartbeat sweep ran ${Math.round(late / 1000)}s late — the relay was stalled or the system slept; this sweep may end sockets that were alive`)
-    }
-    this.lastSweepAt = now
   }
 
   /**

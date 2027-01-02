@@ -386,7 +386,7 @@ describe('a request still waiting when something goes away', () => {
       expect(await none(caller, 'device:shutdown-error')).toBe(true)
       holder.send(JSON.stringify({ type: 'session:leave', sessionId: agent.sessionId }))
       await barrier(holder)
-      ;(server as unknown as { runHeartbeat(): void }).runHeartbeat()
+      ;(server as unknown as { heartbeat: { run(): void } }).heartbeat.run()
       expect(await none(caller, 'device:shutdown-error')).toBe(false)
     })
 

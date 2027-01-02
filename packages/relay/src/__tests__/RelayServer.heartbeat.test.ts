@@ -9,7 +9,7 @@ import { waitForMessage, waitForOpen } from '@tapflowio/test-utils'
 import type { AgentsListed } from '@tapflowio/protocol'
 
 
-// Minimal stand-in for a ws socket — only the surface runHeartbeat() touches.
+// Minimal stand-in for a ws socket — only the surface `HeartbeatSweep.run` touches.
 type MockSocket = { readyState: number; ping: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }
 const makeSock = (readyState: number = WebSocket.OPEN): MockSocket => ({
   readyState,
@@ -21,12 +21,11 @@ const makeSock = (readyState: number = WebSocket.OPEN): MockSocket => ({
 type HeartbeatInternals = {
   wss: WebSocketServer
   liveness: { lastPongAt: WeakMap<object, number> }
-  heartbeatTimer: ReturnType<typeof setInterval> | null
-  runHeartbeat: (clients?: Iterable<unknown>) => void
+  heartbeat: { timer: ReturnType<typeof setInterval> | null; run: (clients?: Iterable<unknown>) => void }
 }
 const internals = (server: RelayServer) => server as unknown as HeartbeatInternals
 
-const sweep = (server: RelayServer, socks: MockSocket[]) => internals(server).runHeartbeat(socks)
+const sweep = (server: RelayServer, socks: MockSocket[]) => internals(server).heartbeat.run(socks)
 /** Liveness is a pong timestamp now, not a swept flag — "dead" is "answered longer ago than the sweep
  *  tolerates". The flag it replaced read `false` for every live socket for the length of a ping round
  *  trip, which was harmless while it only decided termination and is not once occupancy reads it. */
@@ -46,7 +45,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     fs.rmSync(tmpDir, { recursive: true })
   })
 
-  describe('runHeartbeat sweep (mock sockets)', () => {
+  describe('the sweep (mock sockets)', () => {
     let server: RelayServer
 
     beforeEach(async () => {
@@ -157,7 +156,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       // Force the server-side socket to look dead, then run a real sweep.
       const serverWs = [...internals(server).wss.clients][0]
       internals(server).liveness.lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
-      internals(server).runHeartbeat()
+      internals(server).heartbeat.run()
 
       await closed // terminate() fired the close handler
 
@@ -180,9 +179,9 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       let closedUnexpectedly = false
       agent.on('close', () => { closedUnexpectedly = true })
 
-      internals(server).runHeartbeat() // probe → marks dead, sends ping
+      internals(server).heartbeat.run() // probe → marks dead, sends ping
       await new Promise<void>((r) => setTimeout(r, 50)) // client auto-pongs over loopback
-      internals(server).runHeartbeat() // pong revived it → survives
+      internals(server).heartbeat.run() // pong revived it → survives
 
       expect(closedUnexpectedly).toBe(false)
       expect(agent.readyState).toBe(WebSocket.OPEN)
@@ -202,9 +201,9 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     it('stop() clears the heartbeat timer', async () => {
       const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
-      expect(internals(server).heartbeatTimer).not.toBeNull() // started by start()
+      expect(internals(server).heartbeat.timer).not.toBeNull() // started by start()
       await server.stop()
-      expect(internals(server).heartbeatTimer).toBeNull()
+      expect(internals(server).heartbeat.timer).toBeNull()
     })
   })
 
@@ -216,8 +215,6 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       log: { lines: string[] }
       wsRoles: Map<object, 'agent' | 'browser' | 'stream'>
       agents: { names: WeakMap<object, string> }
-      lastSweepAt: number
-      noteLateSweep: (now?: number) => void
     }
     const diag = (s: RelayServer) => s as unknown as Diag
 
@@ -256,16 +253,6 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       expect(diag(server).log.lines.some((l) => l.includes('heartbeat'))).toBe(false)
     })
 
-    // A sweep that runs late means the relay itself was held (or the machine slept), and the pongs it
-    // judges were never read: its terminations say nothing about the clients.
-    it('notes a sweep that ran more than half an interval late', () => {
-      const base = diag(server).lastSweepAt
-      diag(server).noteLateSweep(base + 30_000)
-      expect(diag(server).log.lines.some((l) => l.includes('sweep ran'))).toBe(false)
-      diag(server).noteLateSweep(base + 30_000 + 50_000)
-      expect(diag(server).log.lines.join('\n')).toMatch(/heartbeat sweep ran 20s late — the relay was stalled or the system slept/)
-    })
-
     const port = () => (server.address() as { port: number }).port
     const register = async (name: string) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port()}`)
@@ -298,7 +285,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       const closed = new Promise<void>((r) => ws.on('close', () => r()))
       const serverWs = [...diag(server).wss.clients][0]
       diag(server).liveness.lastPongAt.set(serverWs, Date.now() - 10 * 60_000)
-      diag(server).runHeartbeat()
+      diag(server).heartbeat.run()
       await closed
       await new Promise((r) => setTimeout(r, 50))
       expect(diag(server).log.lines.filter((l) => l.includes('mac-mini') && /terminated|closed/.test(l))).toHaveLength(1)

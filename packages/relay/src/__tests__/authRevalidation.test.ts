@@ -20,7 +20,7 @@ import type { AgentRegistered, DeviceBoot } from '@tapflowio/protocol'
 // An open socket keeps only the access its credential still has. Every remote socket here arrives
 // through the tunnel listener, which is remote by construction; the heartbeat is 30 s and never fires
 // inside a test, so a close observed after a team or token write is the write's own `onAuthChanged`,
-// and a close observed after `runHeartbeat()` is the sweep.
+// and a close observed after `HeartbeatSweep.run` is the sweep.
 //
 // The grace window is set to a minute, so a session that ends within the test ended because the relay
 // skipped the hold, not because the hold ran out.
@@ -147,7 +147,7 @@ describe('open sockets are re-validated', () => {
   /** Moves the clock past `exp` (seconds). Waiting it out needed a token of a second or less, which a busy machine could
    *  see expire before the socket had connected. Short of what the sweep takes for a dead socket (45 s). */
   const passExpiry = (exp: number) => { vi.useFakeTimers({ toFake: ['Date'], now: exp * 1000 }) }
-  const runHeartbeat = () => (server as unknown as { runHeartbeat: () => void }).runHeartbeat()
+  const runHeartbeat = () => (server as unknown as { heartbeat: { run: () => void } }).heartbeat.run()
 
   /** A remote agent on `ownerId`'s agent token, and a local viewer holding its session. */
   async function remoteAgentWithViewer(ownerId: number, scope = 'agent') {
