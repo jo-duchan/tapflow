@@ -912,8 +912,9 @@ export class RelayServer {
   }
 
   /**
-   * Drop everything kept under this id beside the session itself. **One place, because the ways a session ends are
-   * several**: `session:end`, `session:leave`, the agent going away, the idle timer, a device gone from a re-register.
+   * Drop the stream, app log, network and boot records kept under this id. **One place, because the ways a session ends
+   * are several**: `session:end`, `session:leave`, the agent going away, the idle timer, a device gone from a re-register.
+   * Not the capture or the installs: `removeSession` has those, because `session:leave` runs this too.
    *
    * **The network requester is not dropped like the rest.** `networkStateRequesters` holds a
    * *coalescing* requester, so its closure owns a pending `setTimeout` — and deleting a map entry does

@@ -125,6 +125,16 @@ describe('the frames of a session', () => {
     expect(reached(holder, P())).toBe(1)
   })
 
+  it('leave no record of the session once it is forgotten', () => {
+    watcher()
+    reached(holder, P(), frame(CODEC_AUDIO))
+    const maps = relay as unknown as Record<string, Map<string, unknown>>
+    const sizes = () => ['dropHandlers', 'audioDropHandlers', 'droppers', 'idrRequesters'].map((name) => maps[name]!.size)
+    expect(sizes()).toEqual([2, 1, 1, 1])
+    relay.forget(id)
+    expect(sizes()).toEqual([0, 0, 0, 0])
+  })
+
   it.each([
     ['stops watching', (w: Fake) => relay.forgetWatcher(w, id)],
     ['goes away', (w: Fake) => relay.forgetWatcherSocket(w)],
