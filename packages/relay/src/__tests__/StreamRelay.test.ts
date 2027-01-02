@@ -125,7 +125,8 @@ describe('the frames of a session', () => {
     expect(reached(holder, P())).toBe(1)
   })
 
-  it('leave no record of the session once it is forgotten', () => {
+  // A watcher's own sender is not among them: it goes with the watch, in `forgetWatcher`.
+  it('leave none of the records kept under the session\'s id once it is forgotten', () => {
     watcher()
     reached(holder, P(), frame(CODEC_AUDIO))
     const maps = relay as unknown as Record<string, Map<string, unknown>>
