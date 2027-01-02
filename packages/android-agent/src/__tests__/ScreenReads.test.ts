@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentControlOutbound } from '@tapflowio/protocol'
+import type { AgentControlOutbound, ReachResult, ReachTarget } from '@tapflowio/protocol'
 
 vi.mock('../screenshotJpeg', () => ({ toJpeg: vi.fn(async () => Buffer.from('jpeg')) }))
 
@@ -19,8 +19,8 @@ const node = (bounds: string) => `<hierarchy rotation="0"><node index="0" text="
 const FULL = node('[0,0][1000,2000]')
 /** A dialog's window as the root: it starts away from the screen's corner. */
 const FLOATING = node('[100,500][900,1500]')
-const TARGET = { x: 0.5, y: 0.5 }
-const REACHED = { state: 'reachable', point: [0.5, 0.5], atCentre: true, frame: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } }
+const TARGET: ReachTarget = { role: 'button', label: 'Row', frame: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } }
+const REACHED: ReachResult = { state: 'reachable', point: [0.5, 0.5], atCentre: true, frame: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } }
 
 function setup() {
   const sent: Array<Record<string, unknown>> = []

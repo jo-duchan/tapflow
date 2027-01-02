@@ -98,6 +98,56 @@ describe('app log routing', () => {
     browser.close()
   })
 
+  describe('a launch\'s output', () => {
+    /** An app launched by the holder, with its output on its way. */
+    async function launched() {
+      const socket = async () => { const ws = new WebSocket(`ws://127.0.0.1:${port}`); await waitForOpen(ws); return ws }
+      const register = async () => {
+        const ws = await socket()
+        ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'launch-logs', devices: [{ id: 'device-1', name: 'iPhone', platform: 'ios', status: 'booted' }] }))
+        return { ws, sessionId: (await waitForType<AgentRegistered>(ws, 'agent:registered')).registeredSessions[0]!.sessionId }
+      }
+      const agent = await register()
+      const { sessionId } = agent
+      const browser = await socket()
+      browser.send(JSON.stringify({ type: 'session:start', sessionId }))
+      await waitForType(browser, 'session:joined')
+      const buildId = insertBuild()
+      browser.send(JSON.stringify({ type: 'app:launch', requestId: 'launch-1', sessionId, buildId }))
+      await waitForType(agent.ws, 'app:launch')
+      const heard = async (from: WebSocket) => {
+        from.send(JSON.stringify({ type: 'app:log', sessionId, launchId: 'launch-1', text: 'line' }))
+        await barrier(from)
+        await barrier(browser)
+        return (await waitForTypeOrNull(browser, 'app:log', 0)) !== null
+      }
+      const close = () => { agent.ws.close(); browser.close() }
+      return { agent, register, browser, sessionId, buildId, heard, close }
+    }
+
+    it('still arrives after its agent came back on a new connection', async () => {
+      const { agent, register, browser, heard, close } = await launched()
+      const back = await register()
+      expect(back.sessionId).toBe(agent.sessionId)
+      await waitForType(browser, 'session:rebound')
+      expect(await heard(back.ws)).toBe(true)
+      back.ws.close(); close()
+    })
+
+    it.each([
+      ['an install', 'app:install', (buildId: number) => ({ buildId })],
+      ['a clear of the app\'s state', 'app:clear-state', () => ({ payload: { bundleId: 'com.example.logs' } })],
+      ['a shutdown', 'device:shutdown', () => ({ payload: { deviceId: 'device-1' } })],
+    ])('stops at %s', async (_name, type, rest) => {
+      const { agent, browser, sessionId, buildId, heard, close } = await launched()
+      expect(await heard(agent.ws)).toBe(true)
+      browser.send(JSON.stringify({ type, requestId: 'next', sessionId, ...rest(buildId) }))
+      await waitForType(agent.ws, type)
+      expect(await heard(agent.ws)).toBe(false)
+      close()
+    })
+  })
+
   describe('app log watch', () => {
     const open = async () => {
       const socket = new WebSocket(`ws://127.0.0.1:${port}`)
@@ -165,6 +215,29 @@ describe('app log routing', () => {
       agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { cold: false } }))
       expect((await again).watchId).toBe(watchId)
       agent.close(); browser.close()
+    })
+
+    it('keeps the watch for an agent that came back, asks again once it is ready, and takes no other agent\'s word for it', async () => {
+      const { agent, sessionId } = await register()
+      const browser = await join(sessionId)
+      await install(agent, browser, sessionId)
+      const { watchId } = await waitForType<AppLogsWatch>(agent, 'app:logs:watch')
+
+      const back = await register()
+      expect(back.sessionId).toBe(sessionId)
+      await waitForType(browser, 'session:rebound')
+      expect(await waitForTypeOrNull(back.agent, 'app:logs:watch', 0)).toBeNull()
+      back.agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'device-1', cold: false } }))
+      expect(await waitForType<AppLogsWatch>(back.agent, 'app:logs:watch')).toMatchObject({ sessionId, watchId })
+
+      const other = await open()
+      other.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'another', capabilities: [], devices: [{ id: 'device-2', name: 'iPhone', platform: 'ios', status: 'booted' }] }))
+      await waitForType(other, 'agent:registered')
+      other.send(JSON.stringify({ type: 'app:log', sessionId, watchId, text: 'not mine' }))
+      await barrier(other)
+      back.agent.send(JSON.stringify({ type: 'app:log', sessionId, watchId, text: 'mine' }))
+      expect(await waitForType(browser, 'app:log')).toMatchObject({ text: 'mine' })
+      agent.close(); back.agent.close(); other.close(); browser.close()
     })
 
     it('does not watch for an MCP holder: CI streams nothing, and a borrowed session is not its person\'s logs', async () => {
