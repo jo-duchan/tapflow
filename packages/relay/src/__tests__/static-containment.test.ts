@@ -6,7 +6,7 @@ import net from 'net'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb } from '../db'
 
-// `serveStatic` joined the raw request target onto `publicDir` and read whatever that named, so an
+// `StaticFiles.serve` joined the raw request target onto `publicDir` and read whatever that named, so an
 // unauthenticated `GET /../../etc/passwd` returned the file — the JWT secret (`jwt-secret` in the data
 // directory, `.env`, or `/proc/self/environ`) and the database beside it were enough to forge any member's
 // session. `serveUpload` had the containment check since #173; this handler never got it.
@@ -48,7 +48,7 @@ function rawGet(port: number, target: string, headers: Record<string, string> = 
 
 const SECRET = 'OUTSIDE_PUBLIC_DIR'
 
-describe('serveStatic stays inside publicDir', () => {
+describe('StaticFiles.serve stays inside publicDir', () => {
   let server: RelayServer
   let port: number
   let root: string
