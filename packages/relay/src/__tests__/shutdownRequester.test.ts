@@ -195,10 +195,12 @@ describe('device:shutdown answers reach whoever asked', () => {
     await forwarded
 
     const terminated = waitForType(holder, 'session:terminated')
-    const err = waitForTypeOrNull(holder, 'device:shutdown-error', 500)
+    const err = waitForTypeOrNull(holder, 'device:shutdown-error', 2_000)
     agent.close()
     await terminated
-    expect(await err).toBeNull()
+    // Sent right behind it on the same socket, if at all, so a round trip is long enough to have seen it.
+    await barrier(holder)
+    expect(await Promise.race([err, Promise.resolve('none')])).toBe('none')
 
     holder.close()
   })

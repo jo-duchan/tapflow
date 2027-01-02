@@ -2575,7 +2575,7 @@ export class RelayServer {
     }
     // Their in-flight requests are addressed to a process that is gone, and the eviction above can
     // no longer see them. Nothing else would ever settle these.
-    // Shutdowns are deliberately not settled here — see `shutdownRequesters` for why they follow the session.
+    // Shutdowns are deliberately not settled here — see `ShutdownRequesters` for why they follow the session.
     if (rebound.size > 0) this.rejectPending(new Set(rebound.values()), 'Agent restarted')
 
     // A device can be back under an agent this session cannot be rebound to — identity is
