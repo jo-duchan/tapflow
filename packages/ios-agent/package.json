@@ -75,7 +75,7 @@
     "@tapflowio/agent-core": "workspace:*",
     "@tapflowio/protocol": "workspace:*",
     "@tapflowio/audiotap-helper": "workspace:*",
-    "ws": "^8.23.3"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@tapflowio/relay": "workspace:*",

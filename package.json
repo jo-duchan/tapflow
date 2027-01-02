@@ -49,10 +49,10 @@
     "@vitest/coverage-v8": "^4.1.12",
     "concurrently": "^9.2.5",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "lefthook": "^2.3.3",
     "typescript": "^5.0.0",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^4.1.12"
   },
   "pnpm": {
