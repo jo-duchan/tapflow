@@ -168,7 +168,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
   would move `agent offline` ahead of `Build not found`, changing which of two simultaneous problems the
   caller is told about.
 - **The relay keeps a record of the build on each device, so a viewer coming back does not wipe it** (#1087).
-  An install clears the app's data first, and a reconnecting viewer sends one per `device:ready`. An
+  `Installs` holds it. An install clears the app's data first, and a reconnecting viewer sends one per `device:ready`. An
   `app:install` with `keepIfInstalled` is answered here when `Session.installed` names the same build (id and
   stored path), or joins `Session.pendingInstall` when that build is already on its way. The record is
   dropped wherever the app may have gone without the relay installing over it — a shutdown, a ready that is
