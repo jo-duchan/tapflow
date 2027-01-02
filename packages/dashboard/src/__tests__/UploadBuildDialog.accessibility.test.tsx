@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Toaster } from '@/components/ui/sonner'
 import { UploadBuildDialog } from '@/components/UploadBuildDialog'
 
 function fileInput() {
@@ -50,6 +51,28 @@ describe('UploadBuildDialog file and status accessibility', () => {
     await user.keyboard('{Enter}')
     return { user, onSuccess }
   }
+
+  it('moves focus from the error toast to File on Retry, and back to Upload build on Escape', async () => {
+    vi.stubGlobal('XMLHttpRequest', class extends FakeUploadXhr { override status = 400 })
+    const user = userEvent.setup()
+    render(<><UploadBuildDialog onSuccess={vi.fn()} canWrite /><Toaster theme="light" /></>)
+    const trigger = screen.getByRole('button', { name: 'Upload build' })
+    await user.click(trigger)
+    await user.upload(fileInput(), new File(['bad'], 'app.zip'))
+    await user.click(screen.getByRole('button', { name: 'Upload' }))
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    await waitFor(() => expect(trigger).toHaveFocus())
+    // In Chrome, leaving Sonner after the dialog has opened can pull focus back out of it.
+    const expandedOnBlur: (string | null)[] = []
+    retry.addEventListener('blur', () => expandedOnBlur.push(trigger.getAttribute('aria-expanded')))
+    retry.focus()
+    expect(retry).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(expandedOnBlur).toEqual(['false'])
+    expect(screen.getByRole('button', { name: 'File' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
 
   it.each(['{Enter}', ' '])('chooses and uploads a file using %j', async (key) => {
     const { user, onSuccess } = await open()

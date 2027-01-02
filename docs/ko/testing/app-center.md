@@ -39,7 +39,9 @@ tapflow의 App Center는 Microsoft App Center와 별개입니다.
    - Android: `.apk`를 사용합니다.
 3. 선택 사항으로 <strong>Status (optional)</strong>과 <strong>Label (optional)</strong>을 설정합니다. 상태는 빌드의 [리뷰 상태](#review-status)입니다. 기본값인 **None**을 선택하면 상태를 설정하지 않습니다. 라벨은 행에 표시되고 검색에도 쓰이는 메모입니다. 브랜치 이름이나 `staging, feature X` 등을 입력할 수 있습니다.
 4. 선택 사항으로 **Override version**을 열어 파일과 다른 버전이나 빌드 번호를 표시할 수 있습니다. 필드를 비워 두면 파일의 값이 유지됩니다.
-5. **Upload**를 클릭합니다. 대화상자가 닫히고 파일을 보내는 동안 **Uploading build…** 알림이 표시됩니다. 업로드가 끝나면 알림이 **Build uploaded**로 바뀌고 목록에 빌드가 나타납니다. 업로드에 실패하면 알림에 이유가 표시됩니다.
+5. **Upload**를 클릭합니다. 대화상자가 닫히고 파일을 보내는 동안 **Uploading build…** 알림이 표시됩니다. 업로드가 끝나면 알림이 **Build uploaded**로 바뀌고 목록에 빌드가 나타납니다.
+
+업로드에 실패하면 알림에 파일 이름과 오류 메시지가 표시됩니다. 다른 앱을 선택하기 전에 알림에서 **Retry**를 클릭하면 입력한 빌드 정보는 그대로 두고 파일만 다시 고를 수 있습니다.
 
 빌드 파일의 크기는 운영자가 바꾸지 않았다면 최대 500 MB입니다.
 

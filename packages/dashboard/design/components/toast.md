@@ -41,7 +41,8 @@ tokens.
   alternates. The wrapper makes the toaster inherit it; sonner's own default is the system font (#1022).
 - **Description** (optional) — 13px regular under the title, **in the same color as the title** on the colored
   types.
-- **No close button.** Only the build-upload `loading` toast passes an action button (`Cancel`, while bytes are transferring; removed once the relay starts processing); no other toast passes one.
+- **Buttons**. An upload offers `Cancel` until the relay starts processing the file. If the upload fails, the toast
+  names the file and shows `Retry` and a close button while the same app is selected in App Center.
 - **Place** — bottom-right, 24px from both edges. Over every page, above dialogs.
 
 ## Properties
@@ -68,8 +69,10 @@ Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in c
 
 ## Behaviour
 
-- **Lifetime** — 4 seconds, paused while the stack is spread (pointer over it, or Alt+T) and while the browser tab is
-  hidden. `loading` has no timer: it stays until the upload settles, then counts 4 seconds as `success` or `error`.
+- **Lifetime** defaults to 4 seconds, paused while the stack is spread (pointer over it, or Alt+T) and while the
+  browser tab is hidden. A `loading` toast stays until the upload finishes, fails or is cancelled.
+  An error toast with `Retry` stays open until the user retries, closes the toast or leaves the selected app.
+  If the upload fails after the user leaves, the error has no `Retry` and uses the default timer.
   Input-failure toasts on the device viewer stay 6 seconds and reuse one `id`, so repeats refresh one toast instead
   of stacking.
 - **Stack** — newest at the bottom, up to three visible. Collapsed, each older toast peeks 14px above the one in
@@ -77,19 +80,23 @@ Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in c
   stack), they sit 14px apart at full size.
 - **Motion** — slides up from below the edge and fades in, 400ms; leaves by sliding back down and fading, 400ms. With
   reduced motion it appears and leaves at once.
-- **Takes no action and does not move focus when it appears.** Each toast is still a tab stop, with sonner's own
+- **A toast does not take focus when it appears.** Each toast is still a tab stop, with sonner's own
   focus ring (2px black at 20% around the shadow, not DESIGN.md's `--ring`). Alt+T (Option+T on a Mac) moves focus
   to the stack and spreads it; Esc folds it. Dragging a toast down or right dismisses it. The stack is a polite live
   region.
+- **Retry** opens Upload build with the failed upload's status, label, version and build number. Focus moves to File
+  so the user can choose a replacement. Opening Upload build from the page still starts a new form.
 
 ## Usage
 
 - Use a toast to confirm something just done (`success`) or to say that something failed (`error`). Most of the
   dashboard's toasts are one of these two.
 - Say what happened in the title, in a few words. Put the cause or the next step in the description.
-- Do not put anything the user must read to continue in a toast: it leaves on its own. A result that belongs to an
-  open dialog is said inside the dialog (packages/dashboard/AGENTS.md, "A toast fired while a dialog is open is not
-  heard").
+- If a toast asks the user to act, keep it open until they take the action or close it
+  (`duration: Infinity`, `closeButton: true`). Dismiss it if the action no longer applies, as when the user switches
+  apps and can no longer retry an upload.
+- Keep anything the user must read to continue out of timed toasts. Show a result that belongs to an open dialog
+  inside that dialog (packages/dashboard/AGENTS.md, "A toast fired while a dialog is open is not heard").
 - Raise it with `toast` from `'sonner'`. Mount nothing: the one Toaster is the wrapper in `App.tsx`, and a lint rule
   forbids mounting sonner's own.
 

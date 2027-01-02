@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Retry a failed build upload in App Center.** Click **Retry** in the error notice to keep the status, label, version and build number while you choose a replacement file. **Upload build** still opens a blank form ([#1654](https://github.com/jo-duchan/tapflow/issues/1654)).
+
 ### Fixed
 
 - **A malformed video parameter set no longer freezes the dashboard.** A 12-byte SPS could stop a viewer's browser tab for about 18 seconds, and a larger one could take gigabytes of the browser's memory. The dashboard now stops reading a malformed SPS at once, and the stream comes back when a valid one arrives, also after the browser's decoder rejected the bad one. Reported by @nicholaswilliamsons09.

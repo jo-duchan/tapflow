@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -19,6 +19,7 @@ import {
 import { toast } from 'sonner'
 import { ChevronRight, Upload } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import { cn } from '@/lib/utils'
 import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uploadBuild'
 
@@ -83,10 +84,9 @@ function focusFirstLiveControl(root: ParentNode | null, removedAction: HTMLEleme
 }
 
 /**
- * Return keyboard focus to the "Upload build" trigger button before removing this upload
- * toast's `Cancel` action button so unmounting the focused button does not drop focus onto
- * `document.body` (and does not leave focus on an auto-dismissing toast). When the trigger
- * is no longer connected (e.g. the user navigated away from App Center while the upload ran),
+ * Return keyboard focus to the "Upload build" trigger before removing the focused Cancel
+ * button or retry toast. The toast itself is a tab stop, so mark the whole toast once
+ * a retry is available. If the trigger is gone (e.g. the user left App Center),
  * fall back to a live focusable control in the current page (`main`, then `document.body`
  * outside the toaster). Scoped to `actionMarker` so concurrent uploads never move focus off
  * another upload's still-mounted `Cancel` button or any unrelated control.
@@ -97,8 +97,7 @@ function moveFocusOffRemovedToastAction(
 ) {
   if (typeof document === 'undefined') return
   const active = document.activeElement
-  if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
-  if (!active.classList.contains(actionMarker)) return
+  if (!(active instanceof HTMLElement) || !active.closest(`.${actionMarker}`)) return
   if (trigger?.isConnected && !trigger.disabled && !isHiddenOrDisabledSubtree(trigger)) {
     trigger.focus({ preventScroll: true })
     if (document.activeElement === trigger) return
@@ -107,9 +106,24 @@ function moveFocusOffRemovedToastAction(
   focusFirstLiveControl(document.body, active)
 }
 
-type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
+type UploadProps = { onSuccess: () => void; appId?: number | null }
+type UploadDetails = { statusLabel: string; label: string; version: string; buildNumber: string; overrideOpen: boolean }
 
-export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
+export function UploadBuildDialog({ canWrite, ...props }: UploadProps & { canWrite: boolean }) {
+  // Browser history can change the selected app even with a modal open. Never submit its draft to another app.
+  const focus = useFocusAfterSwap<HTMLDivElement>(canWrite ? String(props.appId) : 'viewer')
+  return (
+    <div className="contents" {...focus}>
+      {canWrite ? <AppUploadDialog key={props.appId} {...props} /> : (
+        <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
+          <Upload className="mr-2 h-4 w-4" />Upload build
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function AppUploadDialog({ onSuccess, appId }: UploadProps) {
   const [open, setOpen] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [statusLabel, setStatusLabel] = useState('none')
@@ -120,14 +134,40 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [buildNumber, setBuildNumber] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const retries = useRef(new Map<string | number, string>())
   const fileId = useId()
   const statusId = useId()
   const fileNameCharacters = Array.from(file?.name ?? '')
+
+  // The toaster outlives the dialog. Wait until the next page is mounted to hand off focus.
+  useEffect(() => {
+    const actions = retries.current
+    return () => {
+      for (const [id, marker] of actions) {
+        moveFocusOffRemovedToastAction(marker, null)
+        toast.dismiss(id)
+      }
+      actions.clear()
+    }
+  }, [])
+
+  function openDialog(details?: UploadDetails) {
+    // Reset on entry: clearing on close would flash an empty form during the exit animation.
+    setFile(null)
+    setStatusLabel(details?.statusLabel ?? 'none')
+    setLabel(details?.label ?? '')
+    setVersion(details?.version ?? '')
+    setBuildNumber(details?.buildNumber ?? '')
+    setOverrideOpen(Boolean(details?.overrideOpen || details?.version || details?.buildNumber))
+    setOpen(true)
+  }
 
   function handleUpload(e: FormEvent) {
     e.preventDefault()
     if (!file) return
 
+    const details = { statusLabel, label, version, buildNumber, overrideOpen }
+    const fileName = file.name
     const form = new FormData()
     form.append('file', file)
     if (statusLabel !== 'none') form.append('status', statusLabel)
@@ -148,7 +188,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     let lastDescription = '0%'
     let lastCanCancel = true
     let abortUpload = () => {}
-    const actionMarker = `upload-build-cancel-${++nextUploadToastId}`
+    const actionMarker = `upload-build-action-${++nextUploadToastId}`
     const cancelAction = {
       label: 'Cancel',
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
@@ -229,10 +269,35 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
           })
           return
         }
+        const canRetry = triggerRef.current?.isConnected
+        if (canRetry) retries.current.set(toastId, actionMarker)
+        const forget = () => retries.current.delete(toastId)
+        // Sonner's unmount cleanup won't restore focus while another upload keeps the toaster mounted.
+        const closeRetry = () => {
+          moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
+          forget()
+        }
         toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
           id: toastId,
-          description: undefined,
-          action: undefined,
+          description: fileName,
+          className: canRetry ? actionMarker : undefined,
+          duration: canRetry ? Infinity : undefined,
+          closeButton: canRetry,
+          action: canRetry ? {
+            label: 'Retry',
+            onClick: (event) => {
+              // An older notification must never overwrite a form already being edited.
+              if (triggerRef.current?.getAttribute('aria-expanded') === 'true') {
+                event.preventDefault()
+                return
+              }
+              if (!forget()) return
+              // Let Sonner restore focus on blur before Radix moves it into the dialog.
+              triggerRef.current?.focus({ preventScroll: true })
+              openDialog(details)
+            },
+          } : undefined,
+          onDismiss: closeRetry,
           dismissible: true,
         })
       },
@@ -241,27 +306,8 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     setOpen(false)
   }
 
-  function handleOpenChange(next: boolean) {
-    setOpen(next)
-    // Cleared on the way in, not on the way out: a closing dialog stays on screen through its exit animation,
-    // and clearing it then showed the empty drop zone fading out in place of the file just chosen.
-    if (next) {
-      setFile(null); setStatusLabel('none'); setLabel('')
-      setOverrideOpen(false); setVersion(''); setBuildNumber('')
-    }
-  }
-
-  // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
-  if (!canWrite) {
-    return (
-      <Button ref={triggerRef} size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
-        <Upload className="mr-2 h-4 w-4" />Upload build
-      </Button>
-    )
-  }
-
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={next => next ? openDialog() : setOpen(false)}>
       <DialogTrigger asChild>
         <Button ref={triggerRef} size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
       </DialogTrigger>
