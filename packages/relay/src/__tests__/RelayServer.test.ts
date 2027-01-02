@@ -730,15 +730,14 @@ describe('RelayServer', () => {
       streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
       await waitForMessage(streamWs) // stream:registered
 
-      // Register before send — if drop is broken the frame may arrive before setImmediate fires
-      const dropCheck = new Promise<void>((resolve, reject) => {
-        setImmediate(resolve)
-        browser.once('message', (_d, isBinary) => {
-          if (isBinary) reject(new Error('frame should have been dropped by backpressure'))
-        })
-      })
+      let frames = 0
+      browser.on('message', (_d, isBinary) => { if (isBinary) frames++ })
       streamWs.send(Buffer.from([0xff, 0xd8, 0xff]))
-      await dropCheck
+      // The relay has handled the frame once it answers the stream socket, and whatever it sent the browser is ahead of
+      // its answer there.
+      await barrier(streamWs)
+      await barrier(browser)
+      expect(frames).toBe(0)
 
       agent.close()
       browser.close()
