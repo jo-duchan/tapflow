@@ -1061,7 +1061,8 @@ describe('AdbWrapper', () => {
       } finally {
         rmSync(tmp, { recursive: true, force: true })
       }
-    })
+      // Starts a shell per case, over a hundred: more than the default 5 s on a busy machine.
+    }, 30_000)
 
     it('escapes a literal % so it is not re-expanded as %s (space)', async () => {
       const runner = mockRunner()

@@ -125,6 +125,7 @@ describe('open sockets are re-validated', () => {
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
   })
   afterEach(async () => {
+    vi.useRealTimers()
     for (const ws of sockets.splice(0)) ws.terminate()
     await server.stop()
   })
@@ -143,6 +144,9 @@ describe('open sockets are re-validated', () => {
     await waitForOpen(ws)
     return ws
   }
+  /** Moves the clock past `exp` (seconds). Waiting it out needed a token of a second or less, which a busy machine could
+   *  see expire before the socket had connected. Short of what the sweep takes for a dead socket (45 s). */
+  const passExpiry = (exp: number) => { vi.useFakeTimers({ toFake: ['Date'], now: exp * 1000 }) }
   const runHeartbeat = () => (server as unknown as { runHeartbeat: () => void }).runHeartbeat()
 
   /** A remote agent on `ownerId`'s agent token, and a local viewer holding its session. */
@@ -255,10 +259,10 @@ describe('open sockets are re-validated', () => {
   })
 
   it('the heartbeat closes a cookie socket whose session expired since it connected', async () => {
-    const exp = Math.floor(Date.now() / 1000) + 1
+    const exp = Math.floor(Date.now() / 1000) + 10
     const shortLived = jwt.sign({ userId: 4, email: 'u4@test.local', role: 'Developer', exp, pwv: passwordVersion('x') }, getJwtSecret())
     const browser = await remote({ cookie: `tapflow_token=${shortLived}` })
-    while (Math.floor(Date.now() / 1000) < exp) await new Promise((r) => setTimeout(r, 50))
+    passExpiry(exp)
     expect(await stillOpen(browser)).toBe(true)
     const closed = closedWithin(browser)
     runHeartbeat()
@@ -266,12 +270,12 @@ describe('open sockets are re-validated', () => {
   })
 
   it('the heartbeat closes a loopback cookie socket whose session expired since it connected', async () => {
-    const exp = Math.floor(Date.now() / 1000) + 1
+    const exp = Math.floor(Date.now() / 1000) + 10
     const shortLived = jwt.sign({ userId: 4, email: 'u4@test.local', role: 'Developer', exp, pwv: passwordVersion('x') }, getJwtSecret())
     const browser = new WebSocket(`ws://127.0.0.1:${relayPort}`, { headers: { cookie: `tapflow_token=${shortLived}`, origin: `http://127.0.0.1:${relayPort}` } })
     sockets.push(browser)
     await waitForOpen(browser)
-    while (Math.floor(Date.now() / 1000) < exp) await new Promise((r) => setTimeout(r, 50))
+    passExpiry(exp)
     expect(await stillOpen(browser)).toBe(true)
     const closed = closedWithin(browser)
     runHeartbeat()
