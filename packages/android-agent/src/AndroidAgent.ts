@@ -7,7 +7,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
-  AppInstallReplyBody, AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
@@ -44,6 +44,7 @@ import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
+import { AppInstaller } from './AppInstaller.js'
 import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
@@ -320,6 +321,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
   private readonly builds: BuildInstaller
+  private readonly installer: AppInstaller
   private readonly observation: AppObservation
   private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
@@ -347,6 +349,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.runResetCmdTimeoutMs = options.runResetCmdTimeoutMs ?? RUN_RESET_CMD_TIMEOUT_MS
     this.dataClear = new AppDataClear({ adb: this.adb, waitMs: this.runResetCmdTimeoutMs, send: (m) => this.sendMsg(m) })
     this.builds = new BuildInstaller({ adb: this.adb, relayUrl: () => this.relayUrl, owns: (deviceId) => this.ownedDevices.has(deviceId) })
+    this.installer = new AppInstaller({ builds: this.builds, dataClear: this.dataClear, app: this.appUnderTest, send: (m) => this.sendMsg(m) })
     this.observation = new AppObservation({
       adb: this.adb, app: this.appUnderTest, send: (m) => this.sendMsg(m),
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
@@ -1572,53 +1575,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'app:install': {
-        const { filePath, bundleId, buildName } = msg.payload as AppInstallToAgent['payload']
-        const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
           console.warn('[tapflow] app:install without a requestId — dropped, cannot correlate a reply')
           break
         }
-        // `...body` first — see the iOS handler and `open-url`.
-        const respond = (body: AppInstallReplyBody) => this.sendMsg({ ...body, sessionId, requestId })
-        const state = this.deviceStates.get(sessionId!)
+        const state = this.deviceStates.get(msg.sessionId)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!state || !serial) {
-          respond({ type: 'app:install-error', message: 'No booted device' })
-          break
-        }
-        // **Judged on the name the relay reports, not on a path we may be about to invent.** A
-        // downloaded build lands under a temp directory, so checking the local path would stop this
-        // guard firing and send an iOS archive to `adb install`, which fails in the parser instead
-        // of saying the one useful sentence.
-        const declaredName = buildName ?? filePath
-        if (declaredName.endsWith('.app.zip') || declaredName.endsWith('.app')) {
-          respond({
-            type: 'app:install-error',
-            message: '.app.zip is an iOS simulator build — upload a .apk file for Android.',
-          })
-          break
-        }
-        // Reinstalled, the package can get another uid: the watch's stream is raised again after the install.
-        state.appLogs.stop()
-        const doInstall = async () => {
-          // Not past a run reset's `pm clear` still running: it would land on the app installed here. A client that
-          // joined without booting (MCP's `connect_device`) reaches this without the boot's own wait.
-          await this.dataClear.lateClears(state.deviceId)
-          await this.builds.install(state, serial, msg.payload as AppInstallToAgent['payload'])
-        }
-        doInstall()
-          .then(() => {
-            if (bundleId) this.appUnderTest.markInstalled(state.deviceId, bundleId)
-            respond({ type: 'app:install-done' })
-            state.appLogs.resumeWatch()
-          })
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            respond({ type: 'app:install-error', message })
-            // Stopped for the install: an install that failed leaves the app it found, and the relay sends no new watch.
-            state.appLogs.resumeWatch()
-          })
+        this.installer.install(state, serial, msg as unknown as AppInstallToAgent)
         break
       }
       case 'app:launch': {
