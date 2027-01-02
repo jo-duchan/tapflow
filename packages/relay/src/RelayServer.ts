@@ -976,7 +976,7 @@ export class RelayServer {
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
     // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
     // the entry outlives the session it names. Harmless but unbounded: a late correlated reply
-    // still clears via `settle`, and `answerStranded` sends nothing for a gone session,
+    // still clears via `PendingBoots.settle`, and `answerStranded` sends nothing for a gone session,
     // so this only bounds the map. Scoped by session, never by socket, so a rebound session's
     // entry — which lives on under the same id — is untouched.
     this.pendingBoots.forgetSessions(new Set([sessionId]))
@@ -2369,7 +2369,7 @@ export class RelayServer {
     this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
     // Their tracked boots go with them, silently: the `session:terminated` below settles those
     // callers with the better diagnosis. Rebound sessions are not in this set — they moved off
-    // this socket — so their boots survive for `answerStranded` to answer.
+    // this socket — so their boots survive for `PendingBoots.answerStranded` to answer.
     this.pendingBoots.forgetSessions(new Set(agentSessions.map((s) => s.id)))
     // Tell whoever is attached before the session stops existing — after `remove()` the socket
     // reference is gone. Without this the browser keeps a live socket addressed to a sessionId the

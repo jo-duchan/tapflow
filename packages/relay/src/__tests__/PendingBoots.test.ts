@@ -61,9 +61,10 @@ describe('the requests waiting on an agent', () => {
 
   it('are not settled by an answer that names no request or no session', () => {
     boots.remember(one, 'undefined', agent)
+    boots.remember('undefined', 'rq', agent)
     boots.settle(one, undefined)
-    boots.settle(undefined, 'undefined')
-    expect(told()).toHaveLength(1)
+    boots.settle(undefined, 'rq')
+    expect(vi.getTimerCount()).toBe(2)
   })
 
   it('are answered once', () => {
