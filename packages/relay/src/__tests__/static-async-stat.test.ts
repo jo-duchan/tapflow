@@ -13,7 +13,7 @@ import { signJwt } from '../middleware/auth'
 // is the event loop standing still for the length of the call, while other requests wait.
 //
 // Both `fs.existsSync` and `fs.statSync` are spied on so neither synchronous stat call can return
-// to `StaticFiles.serve` or `serveUpload`. Directories are also tested on both paths: `fs.promises.stat`
+// to `StaticFiles.serve` or `UploadedFiles.serve`. Directories are also tested on both paths: `fs.promises.stat`
 // resolves for a directory, so `fileExists` must check `isFile()` or `createReadStream` fails with
 // `EISDIR` after headers are sent.
 //
@@ -295,7 +295,7 @@ describe('the static path makes no synchronous stat calls', () => {
   })
 })
 
-describe('serveUpload uses async stat with 404, directory rejection, and traversal containment', () => {
+describe('UploadedFiles.serve uses async stat with 404, directory rejection, and traversal containment', () => {
   const SECRET = 'OUTSIDE_UPLOADS_DIR'
   let server: RelayServer
   let port: number

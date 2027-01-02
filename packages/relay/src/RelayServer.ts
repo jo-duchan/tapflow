@@ -26,7 +26,6 @@ import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './l
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
 import { isExternalAddress, isTunnelIngress, markTunnelIngress, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
-import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
 import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/csrf.js'
@@ -142,7 +141,7 @@ import { ProxyWarnings } from './ProxyWarnings.js'
 import { DEVICE_NOT_SESSIONS, ownershipRefusal } from './refusals.js'
 import { runStartupChecks } from './startupChecks.js'
 import { StaticFiles } from './StaticFiles.js'
-import { fileExists, MIME_TYPES } from './lib/servedFile.js'
+import { UploadedFiles } from './UploadedFiles.js'
 import { sendTo, trySendTo, type Acked, type Inbound, type Unacked } from './wire.js'
 
 const _parsedThreshold = parseInt(process.env['TAPFLOW_RESOURCE_THRESHOLD_PERCENT'] ?? '80', 10)
@@ -412,7 +411,7 @@ export class RelayServer {
   private readonly warnedLegacyInstaller = new Set<string>()
   /** `<bundle id>:<what was left out>` already warned about. Bounded by the config's keys, two reasons each. */
   private readonly warnedDroppedDefaults = new Set<string>()
-  private readonly buildTickets = new BuildTicketStore()
+  private readonly uploadedFiles: UploadedFiles
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
   private readonly flowCapturePref = new FlowCapturePreference()
   private readonly captures = new CaptureStore({
@@ -565,6 +564,7 @@ export class RelayServer {
     })
     this.staticFiles = new StaticFiles(options.publicDir ?? path.join(import.meta.dirname, '../public'))
     this.uploadsDir = options.uploadsDir ?? path.join(import.meta.dirname, '../uploads')
+    this.uploadedFiles = new UploadedFiles(this.uploadsDir)
     this.router = new Router()
     this.registerRoutes()
     // WebCodecs는 secure context(HTTPS)에서만 동작 — tls가 주어지면 https로 종단하고 WSS가 자동 승계한다.
@@ -654,7 +654,7 @@ export class RelayServer {
     // `/api/v1/builds/:id` as `id="download"` — `requireBuildAuth` then answers 401 to a ticketed
     // agent carrying no PAT. Registration order could avoid it, which is exactly the objection:
     // that makes the order load-bearing with nothing to say so.
-    this.router.get('/api/v1/build-download', (req, res) => this.handleBuildDownload(req, res))
+    this.router.get('/api/v1/build-download', (req, res) => this.uploadedFiles.serveBuild(req, res))
 
     // webhooks (outbound build-status notifications)
     this.router.get('/api/v1/webhooks', handleListWebhooks)
@@ -3976,7 +3976,7 @@ export class RelayServer {
           // Still sent, and sent first: an agent that predates `build-download` reads only this.
           filePath,
           bundleId: build.bundle_id,
-          buildTicket: this.buildTickets.mint(msg.buildId, filePath),
+          buildTicket: this.uploadedFiles.ticketFor(msg.buildId, filePath),
           buildName: path.basename(filePath),
           buildBytes: bytes,
         },
@@ -4707,7 +4707,7 @@ export class RelayServer {
         if (!res.headersSent) json(res, 500, { error: 'Internal server error' })
         return
       }
-      await this.serveUpload(req, res)
+      await this.uploadedFiles.serve(req, res)
       return
     }
 
@@ -4727,82 +4727,4 @@ export class RelayServer {
     // SPA static fallback
     await this.staticFiles.serve(req, res)
   }
-
-  /**
-   * Serves one build to the agent that was just told to install it.
-   *
-   * **The ticket is the whole credential, and it travels in a header.** No PAT is asked for —
-   * requiring one would break `tapflow start`, whose agent connects on loopback with no token at
-   * all. In a URL the ticket would reach the request log the first time this handler threw
-   * (`router.ts` logs `${method} ${url}`, and its redaction only knows PAT and JWT shapes) and every
-   * reverse proxy's access log besides.
-   *
-   * The three failures are answered separately because a user does something different about each:
-   * a ticket nobody minted, a ticket that sat too long, and a file that went away between the mint
-   * and the fetch. Collapsing them is the defect this change exists to stop repeating.
-   */
-  private handleBuildDownload(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const ticket = req.headers['x-tapflow-build-ticket']
-    if (typeof ticket !== 'string' || ticket === '') {
-      return json(res, 401, { error: 'Missing X-Tapflow-Build-Ticket' })
-    }
-    const found = this.buildTickets.redeem(ticket)
-    if (found === 'unknown') {
-      return json(res, 404, { error: 'This build ticket is not valid. It may already have been used.' })
-    }
-    if (found === 'expired') {
-      return json(res, 410, { error: 'This build ticket expired before it was used.' })
-    }
-    if (!getDb().prepare('SELECT 1 FROM builds WHERE id = ?').get(found.buildId)) {
-      return json(res, 404, { error: 'Build not found' })
-    }
-
-    let size: number
-    try {
-      size = fs.statSync(found.filePath).size
-    } catch {
-      return json(res, 404, { error: 'The build file is no longer on the relay.' })
-    }
-
-    // Set even though the agent compares against `buildBytes` instead: a correct header costs
-    // nothing and helps anything else that looks. It is not the check — a proxy may drop it.
-    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size })
-    // **`pipe` does not destroy its source when the destination goes away** — it only unpipes — so an
-    // aborted download leaves the read stream and its file descriptor open for the life of the
-    // process. Measured: after a client abort, `rs.destroyed` is still false and the fd still stats.
-    // On this route an abort is the *ordinary* failure, not an edge case: the agent's own idle
-    // timeout destroys the request, and so does an agent that exits or a link that drops. Enough of
-    // them and the relay hits its descriptor limit and stops accepting connections at all.
-    const rs = fs.createReadStream(found.filePath)
-    res.on('close', () => { rs.destroy() })
-    rs.on('error', () => { res.destroy() })
-    rs.pipe(res)
-  }
-
-  private async serveUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const urlPath = (req.url ?? '/').split('?')[0]
-    const filePath = path.join(this.uploadsDir, urlPath.replace('/uploads/', ''))
-    const resolved = path.resolve(filePath)
-    if (!resolved.startsWith(path.resolve(this.uploadsDir) + path.sep)) {
-      res.writeHead(403); res.end('Forbidden'); return
-    }
-    if (!await fileExists(filePath)) {
-      res.writeHead(404); res.end('Not found'); return
-    }
-    // **The client may already be gone.** The `res.on('close', ...)` listener below is what keeps
-    // the read stream from holding its descriptor open when the connection goes — but a connection
-    // that closed *during* the `await` above has already fired its `close` event, so a listener
-    // registered afterwards never runs. The read stream is then the only thing left holding the
-    // file, which is exactly what that listener exists to prevent. The response is gone either
-    // way, so there is nothing left to stream to: stop before the stream is opened.
-    if (res.destroyed) return
-    const contentType = MIME_TYPES[path.extname(filePath)] ?? 'application/octet-stream'
-    res.writeHead(200, { 'Content-Type': contentType })
-    // Same leak as `handleBuildDownload` above, and the same one line closes it.
-    const rs = fs.createReadStream(filePath)
-    res.on('close', () => { rs.destroy() })
-    rs.on('error', () => { res.destroy() })
-    rs.pipe(res)
-  }
-
 }

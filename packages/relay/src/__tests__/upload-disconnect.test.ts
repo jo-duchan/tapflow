@@ -8,13 +8,13 @@ import { initDb, closeDb, getDb } from '../db'
 import { signJwt } from '../middleware/auth'
 
 // The upload path's half of the guard `static-async-stat.test.ts` holds for the static path (#1289).
-// `serveUpload` awaits a stat before it opens the read stream, and registers the `res.on('close', ...)`
+// `UploadedFiles.serve` awaits a stat before it opens the read stream, and registers the `res.on('close', ...)`
 // listener that destroys the stream only after that. A client that disconnects during the stat has
 // already fired `close`, so the listener never runs and the stream holds its descriptor for nothing.
 // The handler checks `res.destroyed` before opening the stream; without a test of its own, that line
 // could be dropped with the suite still green.
 //
-// Mutation: drop the `if (res.destroyed) return` guard in `serveUpload`. The read stream is opened on a
+// Mutation: drop the `if (res.destroyed) return` guard in `UploadedFiles.serve`. The read stream is opened on a
 // response nobody is listening to, and the list below is no longer empty.
 
 describe('the upload path and a client that leaves during the stat', () => {
@@ -56,14 +56,14 @@ describe('the upload path and a client that leaves during the stat', () => {
 
   it('serves the file to a client that stays', async () => {
     // The guard must not refuse a live response: the positive control for the test below.
-    const body = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const body = await new Promise<{ status: number; type?: string; body: string }>((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: '/uploads/builds/app.zip', headers: { Cookie: cookie } }, (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c) => chunks.push(c))
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString() }))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, type: res.headers['content-type'], body: Buffer.concat(chunks).toString() }))
       }).on('error', reject)
     })
-    expect(body).toEqual({ status: 200, body: 'ZIP_BYTES' })
+    expect(body).toEqual({ status: 200, type: 'application/octet-stream', body: 'ZIP_BYTES' })
   })
 
   it('does not open a read stream when the client goes away during the stat', async () => {
@@ -114,5 +114,34 @@ describe('the upload path and a client that leaves during the stat', () => {
     await new Promise((r) => setImmediate(r))
 
     expect(opened.filter((p) => p.startsWith(uploadsDir))).toEqual([])
+  })
+
+  // `pipe` only unpipes its source when the destination goes, so the stream would keep its file open for good.
+  //
+  // Mutation: drop `res.on('close', () => { rs.destroy() })` in `UploadedFiles.serve`. The stream never closes.
+  it('closes the file when the client goes away halfway through it', async () => {
+    // More than the socket buffers hold, so the stream is still open when the client leaves.
+    fs.writeFileSync(path.join(uploadsDir, 'builds', 'large.zip'), Buffer.alloc(32 * 1024 * 1024))
+    const realCreateReadStream = fs.createReadStream
+    let ended = false
+    let closed: Promise<void> | null = null
+    vi.spyOn(fs, 'createReadStream').mockImplementation(((p: fs.PathLike) => {
+      const rs = realCreateReadStream(p)
+      rs.once('end', () => { ended = true })
+      closed = new Promise((resolve) => { rs.once('close', () => resolve()) })
+      return rs
+    }) as unknown as typeof fs.createReadStream)
+
+    await new Promise<void>((resolve) => {
+      const req = http.get({ host: '127.0.0.1', port, path: '/uploads/builds/large.zip', headers: { Cookie: cookie } }, (res) => {
+        res.once('data', () => { req.destroy(); resolve() })
+        res.on('error', () => {})
+      })
+      req.on('error', () => {})
+    })
+
+    expect(closed).not.toBeNull()
+    await closed
+    expect(ended).toBe(false)
   })
 })

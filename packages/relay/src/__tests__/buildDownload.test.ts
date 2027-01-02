@@ -7,7 +7,7 @@
 //   - **An unmatched `/api/` GET is not a 404.** It falls through to the SPA fallback and comes back
 //     **200 with `index.html`**, so asserting on the status code would let the collision through.
 //     These tests assert on the bytes.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import http from 'http'
 import os from 'os'
@@ -15,6 +15,7 @@ import path from 'path'
 import { RelayServer } from '../RelayServer'
 import { initDb, getDb, closeDb } from '../db'
 import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
+import type { UploadedFiles } from '../UploadedFiles'
 
 /** The warn tests need a directory but never start a server, so they get their own. */
 const tmpDirForWarn = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-warn-'))
@@ -107,9 +108,8 @@ describe('GET /api/v1/build-download', () => {
   afterEach(async () => { await server.stop() })
 
   /** Reaches into the running server's store, which is what `app:install` would have minted from. */
-  function mint(filePath = buildFile): string {
-    const store = (server as unknown as { buildTickets: BuildTicketStore }).buildTickets
-    return store.mint(1, filePath)
+  function mint(filePath = buildFile, buildId = 1): string {
+    return (server as unknown as { uploadedFiles: UploadedFiles }).uploadedFiles.ticketFor(buildId, filePath)
   }
 
   // **This is the routing test.** Asserting the body rather than the status is the point: register
@@ -149,6 +149,38 @@ describe('GET /api/v1/build-download', () => {
     })
     expect(res.status).toBe(404)
     expect(res.body.toString()).toMatch(/no longer on the relay/)
+  })
+
+  it('says which of the three went wrong: no such ticket, one that expired, or a build since deleted', async () => {
+    const ask = async (ticket: string) => {
+      const res = await get(port, '/api/v1/build-download', { 'X-Tapflow-Build-Ticket': ticket })
+      return [res.status, (JSON.parse(res.body.toString()) as { error: string }).error]
+    }
+    expect(await ask('deadbeef')).toEqual([404, 'This build ticket is not valid. It may already have been used.'])
+
+    const late = mint()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(Date.now() + TICKET_TTL_MS + 1)
+      expect(await ask(late)).toEqual([410, 'This build ticket expired before it was used.'])
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // The file is still there: it is the row that says the build may be handed out. A build of its own, because a
+    // deleted id is never used again.
+    getDb().prepare("INSERT INTO builds (id, app_id, file_path, platform) VALUES (2, 1, ?, 'ios')").run(buildFile)
+    const orphan = mint(buildFile, 2)
+    getDb().prepare('DELETE FROM builds WHERE id = 2').run()
+    expect(await ask(orphan)).toEqual([404, 'Build not found'])
+  })
+
+  it('counts an empty ticket header as none, and states the size of what it serves', async () => {
+    expect((await get(port, '/api/v1/build-download', { 'X-Tapflow-Build-Ticket': '' })).status).toBe(401)
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/build-download`, { headers: { 'X-Tapflow-Build-Ticket': mint() } })
+    await res.arrayBuffer()
+    expect(res.headers.get('content-length')).toBe(String(BODY.length))
+    expect(res.headers.get('content-type')).toBe('application/octet-stream')
   })
 
   // A 200 with the dashboard's HTML is what a mis-registered route produces, so this pins the shape

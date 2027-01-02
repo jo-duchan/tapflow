@@ -14,7 +14,7 @@ export class StaticFiles {
     // **Contained before anything is read or probed.** `req.url` is the raw request target and Node does
     // not normalise it, so `/../../etc/passwd` reached `path.join` intact and the join walked out of
     // `publicDir` — unauthenticated, and the relay's environment and database were one request away.
-    // `RelayServer.serveUpload` has had this check since #173. Checked on the joined path because the index lookup and
+    // `UploadedFiles.serve` has had this check since #173. Checked on the joined path because the index lookup and
     // the `.br`/`.gz` siblings below are all derived from it; the separator keeps a sibling directory
     // whose name starts with `publicDir`'s outside.
     if (!path.resolve(filePath).startsWith(path.resolve(this.publicDir) + path.sep)) {
@@ -115,7 +115,7 @@ export class StaticFiles {
     }
 
     res.writeHead(200, headers)
-    // Same leak as in `RelayServer.handleBuildDownload`, and the same one line closes it.
+    // Same leak as in `UploadedFiles.serveBuild`, and the same one line closes it.
     const rs = fs.createReadStream(servePath)
     res.on('close', () => { rs.destroy() })
     rs.on('error', () => { res.destroy() })
