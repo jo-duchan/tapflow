@@ -362,7 +362,7 @@ truth for "which inputs are answered" is the thing this package exists to remove
 
 Not an input-only rule, though it was found there. The relay resolved the session and forwarded **every**
 browser→agent command without asking whether the socket asking was the one the session is bound to —
-`clipboard:data` asks the mirror-image question one branch up, with the reason beside it, and the browser
+`clipboard:data` asks the mirror-image question (`DeviceRequests.answeredByOwnAgent`), with the reason beside it, and the browser
 direction had no equivalent anywhere. So any authenticated client that knew a session id could drive a device
 another tester was looking at, and the reply routed to that session's browser rather than to whoever asked.
 

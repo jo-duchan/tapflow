@@ -35,8 +35,8 @@ function calledMethod(src, statement) {
   return at === -1 ? '' : body.slice(at, body.indexOf('\n  }\n', at))
 }
 
-/** Case labels whose block forwards to a browser socket. Labels fall through — two of these blocks
- *  carry thirteen and three labels — so they are accumulated until a block actually opens, and the
+/** Case labels whose block forwards to a browser socket. Labels fall through — one of these blocks
+ *  carries eleven labels — so they are accumulated until a block actually opens, and the
  *  block is then read by counting braces rather than by a lazy regex. A regex that stopped at the
  *  first `}` would end at the inner `if`, miss the `send`, and silently report the block as not
  *  forwarding: the direction that makes this check pass while covering nothing. */

@@ -186,7 +186,8 @@ export class DeviceRequests {
     }
   }
 
-  /** An agent's answer to one of these, or to a launch: passed on as it arrived. */
+  /** An agent's answer to one of these, to a launch, or to the keyboard toggle (which `InputRelay` sends): passed on as
+   *  it arrived. */
   answered(msg: Inbound<AnsweredType>, raw: Readonly<Record<string, unknown>>): void {
     const session = this.deps.sessions.get(msg.sessionId)
     if (session && (msg.type === 'app:launch-done' || msg.type === 'app:clear-state-done')) {

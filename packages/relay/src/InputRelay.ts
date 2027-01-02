@@ -24,7 +24,8 @@ export class InputRelay {
    *
    *  Dropped rather than refused when unowned, and that asymmetry with `passAcked` is the whole
    *  reason these have their own clause: refusing means answering, and there is no waiter here to answer.
-   *  `clipboard:data`'s silent `break` is the precedent that fits — a frame nobody is waiting on. */
+   *  `clipboard:data`'s silent drop (`DeviceRequests.answeredByOwnAgent`) is the precedent that fits — a frame
+   *  nobody is waiting on. */
   pass(ws: WebSocket, msg: Unacked): void {
     const session = this.sessions.get(msg.sessionId)
     if (session && !this.ownsSession(ws, session)) {

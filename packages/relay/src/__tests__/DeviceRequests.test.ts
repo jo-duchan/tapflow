@@ -48,7 +48,7 @@ describe('a request to a device', () => {
     ['network:set', 'setNetwork', 'network:error', true],
   ] as const
   const ask = (type: string, method: (typeof ROUTES)[number][1]) => {
-    const msg = { type, sessionId: session.id, requestId: 'r1', payload: { apps: [] } }
+    const msg = { type, sessionId: session.id, requestId: 'r1', payload: { apps: ['com.a'] } }
     ;(requests[method] as (ws: WebSocket, msg: unknown) => void)(holder, msg)
     return msg
   }

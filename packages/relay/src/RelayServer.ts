@@ -2629,7 +2629,7 @@ export class RelayServer {
   /** Is `ws` the socket this session is bound to?
    *
    *  Until L5c the input path resolved the session and forwarded without asking. `clipboard:data` asks the
-   *  mirror-image question one branch up (`session?.agentSocket !== ws`) with the reason written beside it —
+   *  mirror-image question (`DeviceRequests.answeredByOwnAgent`) with the reason written beside it —
    *  a second agent on the same relay must not address someone else's session — and the browser direction
    *  had no equivalent. So any authenticated client that knew a session id could drive a device another
    *  tester was looking at, and the agent's ack went to the session holder rather than to whoever asked.
