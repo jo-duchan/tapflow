@@ -281,7 +281,7 @@ export class RelayServer {
     this.capacity = new DeviceCapacity(this.sessions, {
       capOverride: automatedCapOverride(),
       bootTtlMs: this.pendingBootTtlMs,
-      ...(options.evictionGraceMs === undefined ? {} : { evictionGraceMs: options.evictionGraceMs }),
+      evictionGraceMs: options.evictionGraceMs,
     })
     this.deviceReads = new DeviceReads(this.sessions, options)
     this.fieldReads = new FieldReads(this.sessions, options.trustedProxies ?? [])

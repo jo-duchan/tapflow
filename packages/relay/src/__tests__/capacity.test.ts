@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { automatedCapOverride } from '../admission/DeviceCapacity'
+import { automatedCapOverride } from '../admission/DeviceCapacity.js'
 import { planCapacity, defaultCap, idleToFree, type CapacityDevice } from '../admission/capacity.js'
 
 const dev = (sessionId: string, over: Partial<CapacityDevice> = {}): CapacityDevice => ({
