@@ -7,7 +7,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
+  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -47,12 +47,12 @@ import {
 } from '@tapflowio/agent-core/utils'
 import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
-import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
+import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
-import { toJpeg } from './screenshotJpeg.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type PointerControl, type StreamHandles } from './SessionBackend.js'
+import { ScreenReads } from './ScreenReads.js'
 import { SessionScreen } from './SessionScreen.js'
 import { SettledDisplay } from './SettledDisplay.js'
 import { SessionBoots, type RunningBoot } from './SessionBoots.js'
@@ -63,8 +63,6 @@ import { getAdbPath } from './sdk.js'
 import { EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
 import { ensureHelperApp, launchMuteOnlyTap, isAudioSupported } from '@tapflowio/audiotap-helper'
 import { AndroidTouchHelper } from './AndroidTouchHelper.js'
-import { dumpRootFloats, parseUiAutomatorTree } from './uiTree.js'
-import { fieldResponseOf, keyboardStateOf } from './keyboard.js'
 import { ScrcpySession } from './scrcpy/ScrcpySession.js'
 import type { ScrcpyFrame } from './scrcpy/ScrcpyVideo.js'
 import { EmulatorGrpcClient, type AudioStream } from './emulator/EmulatorGrpcClient.js'
@@ -94,9 +92,6 @@ const AGENT_CAPABILITIES: AgentCapability[] = [
   'clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-restart', 'touch-cancel',
   'field-value', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe',
 ]
-
-/** How long a keyboard read waits for the device's home package (`onHome`): the first read's PackageManager query, ~50 ms. */
-const HOME_WAIT_MS = 300
 
 // A posture is committed by the guest a moment after the emulator console takes it. Polled
 // because there is no push, and cheaply: `cmd device_state state` measures 20ms, so the wait is
@@ -353,6 +348,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly clipboard: DeviceClipboard
   private readonly typer: TextTyper
   private readonly settled: SettledDisplay
+  private readonly screenReads: ScreenReads
   private readonly keys: KeyPresses
   private readonly gboard: GboardLanguage
   private readonly reconnectDelays: number[]
@@ -391,6 +387,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     })
     this.deviceLean = new DeviceLean(options.lean ?? false, this.adb)
     this.settled = new SettledDisplay(this.adb)
+    this.screenReads = new ScreenReads({ adb: this.adb, actions: this.actions, send: (m) => this.sendMsg(m) })
     this.keys = new KeyPresses(this.adb)
     this.gboard = new GboardLanguage({ adb: this.adb, send: (m) => this.sendMsg(m) })
     this.typer = new TextTyper({ adb: this.adb, send: (m) => this.sendMsg(m) })
@@ -2525,34 +2522,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'screenshot:request': {
-        // `format` is a preference: JPEG is made with `sips` when asked, and the reply says what was produced — never
-        // the request's echo, which sent PNG bytes out as `image/jpeg` (#508).
-        const raw = msg as unknown as { requestId: string; format?: 'png' | 'jpeg'; sessionId?: string }
-        const { requestId, format } = raw
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial) {
-          this.sendMsg({ type: 'screenshot:error', sessionId, requestId, message: 'No booted device' })
-          break
-        }
-        this.adb.screenshot(serial)
-          .then(async (png) => {
-            // `screencap -p` writes PNG and takes no format; JPEG is converted here, and when that cannot be done the
-            // PNG goes out labelled as what it is.
-            const jpeg = format === 'jpeg' ? await toJpeg(png) : null
-            this.sendMsg({
-              type: 'screenshot:done',
-              sessionId,
-              requestId,
-              format: jpeg ? 'jpeg' : 'png',
-              data: (jpeg ?? png).toString('base64'),
-            })
-          })
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            this.sendMsg({ type: 'screenshot:error', sessionId, requestId, message })
-          })
+        this.screenReads.answerScreenshot(this.deviceStates.get(msg.sessionId), msg as unknown as ScreenshotRequest)
         break
       }
       case 'app:clear-state': {
@@ -2590,38 +2560,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'ui:field:request': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        const { sessionId } = msg
-        const state = this.deviceStates.get(sessionId)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!state || !serial) {
-          this.sendMsg({ type: 'ui:field:response', sessionId, requestId, field: null, reason: 'failed' })
-          break
-        }
-        // What a person typed can be in the answer: it goes to the relay only, and is never logged here.
-        void Promise.all([this.adb.readFocused(serial).catch(() => null), this.screenSize(serial)])
-          .then(([read, screen]) => this.sendMsg({
-            type: 'ui:field:response', sessionId, requestId, ...fieldResponseOf(read, screen, state.screen.frameTurn()),
-          }))
+        this.screenReads.answerField(this.deviceStates.get(msg.sessionId), { sessionId: msg.sessionId, requestId })
         break
       }
       case 'ui:keyboard:request': {
         const requestId = this.correlatorOf(msg)
         if (requestId === null) break
-        const { sessionId } = msg
-        const state = this.deviceStates.get(sessionId)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!state || !serial) {
-          this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } })
-          break
-        }
-        // The home package is read once per device and is ready from the second read on; the keyboard does not wait
-        // for it past a moment, so a slow PackageManager costs `onHome` for those reads, never the keyboard's place.
-        const home = Promise.race([this.adb.homePackage(serial), new Promise<null>((r) => setTimeout(() => r(null), HOME_WAIT_MS))])
-        void Promise.all([this.adb.imeWindow(serial), this.screenSize(serial), home])
-          .then(([ime, screen, home]) => this.sendMsg({
-            type: 'ui:keyboard:response', sessionId, requestId, keyboard: keyboardStateOf(ime, screen, state.screen.frameTurn(), home),
-          }))
-          .catch(() => this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } }))
+        this.screenReads.answerKeyboard(this.deviceStates.get(msg.sessionId), { sessionId: msg.sessionId, requestId })
         break
       }
       case 'app:logs:watch': {
@@ -2658,18 +2603,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       case 'ui:reach:request': {
         const { requestId, sessionId } = msg
         if (!requestId) break
-        // Checked here too, not only by the relay: a throw below is swallowed, and the caller waits out its deadline.
-        const raw = (msg as unknown as { targets?: unknown }).targets
-        const targets = Array.isArray(raw) ? raw as ReachTarget[] : []
-        const state = this.deviceStates.get(sessionId)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        const answer = (results: ReachResult[]) => this.sendMsg({ type: 'ui:reach:response', sessionId, requestId, results })
-        const unknown = (reason: string) => answer(targets.map(() => ({ state: 'unknown', reason })))
-        if (!serial) { unknown('no booted device'); break }
-        // A device whose jar cannot run (it fell back to `uiautomator dump`) cannot judge either: said, not guessed.
-        void this.adb.reach(serial, targets)
-          .then((results) => (results && results.length === targets.length ? answer(results) : unknown('this device cannot read where a touch lands')))
-          .catch((e: unknown) => unknown((e as Error).message))
+        this.screenReads.answerReach(this.deviceStates.get(sessionId), { sessionId, requestId, targets: (msg as unknown as { targets?: unknown }).targets })
         break
       }
       case 'device:keyboard-set': {
@@ -2679,42 +2613,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'ui:tree:request': {
-        const raw = msg as unknown as { requestId: string; sessionId?: string }
-        const { requestId } = raw
-        const sessionId = msg.sessionId
-        const state = this.deviceStates.get(sessionId!)
-        const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        if (!serial) {
-          this.sendMsg({ type: 'ui:tree:error', sessionId, requestId, message: 'No booted device' })
-          break
-        }
-        const { deviceId } = state!
-        this.adb.dumpUiHierarchy(serial, undefined, { actedRecently: () => this.actions.recent(deviceId) })
-          .then((xml) => this.parseTree(serial, xml))
-          .then(({ elements, aspect }) => this.sendMsg({
-            type: 'ui:tree:response', sessionId, requestId, elements, ...(aspect !== undefined ? { aspect } : {}),
-          }))
-          .catch((e: unknown) => {
-            const message = e instanceof Error ? e.message : String(e)
-            // The relay passes the reason to its HTTP caller (a 502's body) but logs none: this is the only log line for it.
-            // Not what the device printed, which can be on-screen text: the caller has that in the reply.
-            logger.warn(`ui:tree on ${serial} failed: ${(e instanceof DumpNoXmlError ? e.logged : message).slice(0, 300)}`)
-            this.sendMsg({ type: 'ui:tree:error', sessionId, requestId, message })
-          })
+        this.screenReads.answerTree(this.deviceStates.get(msg.sessionId), msg as unknown as UiTreeRequest)
         break
       }
     }
-  }
-
-  /** A dump as elements, normalised by the screen when a dialog's window is its root (`dumpRootFloats`): the screen's
-   *  size is asked only then, so a dump of the app's own window costs nothing more. */
-  private async parseTree(serial: string, xml: string): Promise<{ elements: UIElement[]; aspect?: number }> {
-    return parseUiAutomatorTree(xml, dumpRootFloats(xml) ? await this.screenSize(serial) : null)
-  }
-
-  /** The screen Android draws, in device pixels: what a tree's and a keyboard's bounds are fractions of. */
-  private async screenSize(serial: string): Promise<{ width: number; height: number } | null> {
-    return (await this.adb.getDisplayMetrics(serial).catch(() => null))?.current ?? null
   }
 
   listDevices(): Promise<Device[]> { return this.adb.listDevices() }
@@ -2845,7 +2747,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   async queryUITree(): Promise<UIElement[]> {
     const serial = this.soleLive().serial
-    return (await this.parseTree(serial, await this.adb.dumpUiHierarchy(serial))).elements
+    return this.screenReads.tree(serial)
   }
 
   stream(): ReadableStream<Buffer> {
