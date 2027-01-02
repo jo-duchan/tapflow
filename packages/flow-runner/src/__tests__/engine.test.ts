@@ -67,9 +67,24 @@ const iosChrome = (...buttons: ChromeButton[]): ChromeData => ({
 })
 
 /** A clock that only moves when slept on: for a run whose touch waits out a screen change (#1505) not to wait in real time. */
-const virtualClock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms } } }
-/** The step's time passes only in the engine's own sleeps, so its 20 ms are 20 polls however busy the machine is. On the
- *  real clock a busy CI runner spent them inside the first read, and a step gave up before the read the test was about. */
+const virtualClock = () => {
+  let now = 0, sleeps = 0
+  return {
+    now: () => now,
+    // These sleeps never yield, so vitest's timeout cannot end a loop that lost its deadline: it would take the worker down
+    // with no test named.
+    sleep: async (ms: number) => {
+      if (++sleeps > 100_000) {
+        sleeps = 0 // the tests after it share this clock
+        throw new Error('the engine never stopped waiting')
+      }
+      now += ms
+    },
+  }
+}
+/** A selector's wait passes only in the engine's own sleeps, so its 20 ms are 20 polls however busy the machine is. On the
+ *  real clock a busy CI runner spent them inside the first read, and a step gave up before the read the test was about.
+ *  What does not take the injected clock still runs in real time: `scroll { until }`, and the limit on a single query. */
 const OPTS = { pollIntervalMs: 1, defaultTimeoutMs: 20, clock: virtualClock() }
 /** For a device that is itself slow: its time passes outside the engine's sleeps. */
 const REAL_TIME = { pollIntervalMs: 1, defaultTimeoutMs: 20 }
@@ -1354,7 +1369,7 @@ describe('runFlow', () => {
     driver.queryUITree = vi.fn((signal?: AbortSignal) => new Promise<UIElement[]>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(new TransientQueryError('query aborted at deadline')))
     }))
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, OPTS)
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, REAL_TIME)
     expect(result.status).toBe('failed')
     expect(vi.mocked(driver.queryUITree).mock.calls[0]![0]).toBeInstanceOf(AbortSignal) // engine passed a bounding signal
   })
@@ -2100,7 +2115,7 @@ steps:
 // Deadline classification (#825): queryDeadlineFailure returns environment
 // when no tree was ever seen, product once one was — across every poll loop
 // that keeps its own sawTree state (resolveOne, waitVisible, waitNotVisible).
-// Small real timeouts keep these deterministic: the loop can only end at the
+// Small timeouts on the injected clock keep these deterministic: the loop can only end at the
 // deadline with lastError set, so no timing decides the kind.
 describe('query deadline classification', () => {
   const ABORT = 'query aborted at deadline'
