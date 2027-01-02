@@ -13,11 +13,11 @@ import { fileExists, MIME_TYPES } from './lib/servedFile.js'
 export class UploadedFiles {
   private readonly tickets = new BuildTicketStore()
 
-  constructor(private readonly uploadsDir: string) {}
+  constructor(private readonly uploadsDir: string, private readonly now: () => number = () => Date.now()) {}
 
   /** What lets an agent download this build once. Mint it only where the session's owner has been checked. */
   ticketFor(buildId: number, filePath: string): string {
-    return this.tickets.mint(buildId, filePath)
+    return this.tickets.mint(buildId, filePath, this.now())
   }
 
   /**
@@ -38,7 +38,7 @@ export class UploadedFiles {
     if (typeof ticket !== 'string' || ticket === '') {
       return json(res, 401, { error: 'Missing X-Tapflow-Build-Ticket' })
     }
-    const found = this.tickets.redeem(ticket)
+    const found = this.tickets.redeem(ticket, this.now())
     if (found === 'unknown') {
       return json(res, 404, { error: 'This build ticket is not valid. It may already have been used.' })
     }

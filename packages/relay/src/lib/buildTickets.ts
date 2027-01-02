@@ -37,7 +37,6 @@ export interface BuildTicket {
  */
 export const TICKET_TTL_MS = 180_000
 
-/** Exported for the sweep test, which asserts the store fills before asserting it empties. */
 export class BuildTicketStore {
   private readonly tickets = new Map<string, BuildTicket>()
 

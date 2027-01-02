@@ -7,7 +7,7 @@
 //   - **An unmatched `/api/` GET is not a 404.** It falls through to the SPA fallback and comes back
 //     **200 with `index.html`**, so asserting on the status code would let the collision through.
 //     These tests assert on the bytes.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import fs from 'fs'
 import http from 'http'
 import os from 'os'
@@ -15,7 +15,7 @@ import path from 'path'
 import { RelayServer } from '../RelayServer'
 import { initDb, getDb, closeDb } from '../db'
 import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
-import type { UploadedFiles } from '../UploadedFiles'
+import { UploadedFiles } from '../UploadedFiles'
 
 /** The warn tests need a directory but never start a server, so they get their own. */
 const tmpDirForWarn = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-warn-'))
@@ -151,21 +151,12 @@ describe('GET /api/v1/build-download', () => {
     expect(res.body.toString()).toMatch(/no longer on the relay/)
   })
 
-  it('says which of the three went wrong: no such ticket, one that expired, or a build since deleted', async () => {
+  it('tells a ticket it never gave from one whose build was deleted since', async () => {
     const ask = async (ticket: string) => {
       const res = await get(port, '/api/v1/build-download', { 'X-Tapflow-Build-Ticket': ticket })
       return [res.status, (JSON.parse(res.body.toString()) as { error: string }).error]
     }
     expect(await ask('deadbeef')).toEqual([404, 'This build ticket is not valid. It may already have been used.'])
-
-    const late = mint()
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      vi.setSystemTime(Date.now() + TICKET_TTL_MS + 1)
-      expect(await ask(late)).toEqual([410, 'This build ticket expired before it was used.'])
-    } finally {
-      vi.useRealTimers()
-    }
 
     // The file is still there: it is the row that says the build may be handed out. A build of its own, because a
     // deleted id is never used again.
@@ -173,6 +164,26 @@ describe('GET /api/v1/build-download', () => {
     const orphan = mint(buildFile, 2)
     getDb().prepare('DELETE FROM builds WHERE id = 2').run()
     expect(await ask(orphan)).toEqual([404, 'Build not found'])
+  })
+
+  it('says a ticket expired when it was brought too late', async () => {
+    let at = 1_000_000
+    const files = new UploadedFiles(tmpDir, () => at)
+    const alone = http.createServer((req, res) => files.serveBuild(req, res))
+    await new Promise<void>((resolve) => { alone.listen(0, '127.0.0.1', resolve) })
+    try {
+      const { port: own } = alone.address() as { port: number }
+      const inTime = files.ticketFor(1, buildFile)
+      const late = files.ticketFor(1, buildFile)
+      at += TICKET_TTL_MS - 1
+      expect((await get(own, '/', { 'X-Tapflow-Build-Ticket': inTime })).body).toEqual(BODY)
+      at += 1
+      const res = await get(own, '/', { 'X-Tapflow-Build-Ticket': late })
+      expect(res.status).toBe(410)
+      expect(JSON.parse(res.body.toString())).toEqual({ error: 'This build ticket expired before it was used.' })
+    } finally {
+      await new Promise((resolve) => { alone.close(resolve) })
+    }
   })
 
   it('counts an empty ticket header as none, and states the size of what it serves', async () => {
