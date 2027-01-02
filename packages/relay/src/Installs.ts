@@ -18,7 +18,7 @@ export interface InstallDeps {
   uploadsDir: string
   uploadedFiles: Pick<UploadedFiles, 'ticketFor'>
   appLogs: Pick<AppLogRelay, 'sync' | 'forgetLaunch'>
-  captures: Pick<CaptureStore, 'recordInput'>
+  captures: Pick<CaptureStore, 'recordInput' | 'noteAppDone'>
   watchers: Pick<Watchers, 'tellAction'>
   ownsSession(ws: WebSocket, session: Session): boolean
 }
@@ -190,8 +190,32 @@ export class Installs {
     this.deps.watchers.tellAction(sessionId, { kind: 'install' })
   }
 
+  /** An agent's answer to an install: what it says of the device is kept, then it is passed on as it arrived. */
+  answered(ws: WebSocket, msg: Inbound<'app:install-done' | 'app:install-error'>, raw: Readonly<Record<string, unknown>>): void {
+    const tracked = this.release(msg.sessionId, msg.requestId, ws)
+    // Only the session's own agent answers an install: another socket's reply would reach the requester as its outcome.
+    if (!tracked && this.deps.sessions.get(msg.sessionId)?.agentSocket !== ws) return
+    if (tracked?.deleted) {
+      // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
+      // app first, so the screen is no longer the one the install started on.
+      const deletedFor = this.deps.sessions.get(msg.sessionId)
+      if (deletedFor) this.deps.captures.noteAppDone(deletedFor.id, captureHolder(deletedFor), msg.requestId)
+      return
+    }
+    const session = this.deps.sessions.get(msg.sessionId)
+    // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
+    if (session) {
+      this.deps.captures.noteAppDone(session.id, captureHolder(session), msg.requestId)
+      const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
+      this.settle(session, msg.requestId, msg.type === 'app:install-done', reason, tracked?.landsAs)
+    }
+    if (session?.browserSocket?.readyState === WebSocket.OPEN) {
+      session.browserSocket.send(JSON.stringify(raw))
+    }
+  }
+
   /** The install an agent's reply ends, or nothing when it is not that agent's to end. */
-  release(sessionId: string, requestId: string, agentSocket: WebSocket) {
+  private release(sessionId: string, requestId: string, agentSocket: WebSocket) {
     const key = installKey(sessionId, requestId)
     const entry = this.inFlight.get(key)
     if (!entry || entry.agentSocket !== agentSocket) return undefined
@@ -204,7 +228,7 @@ export class Installs {
    * forwarded as before and changes no record. Read whether or not a browser holds the session — an install that
    * finishes while the tester is reconnecting is exactly the one they are coming back to.
    */
-  settle(session: Session, requestId: string, done: boolean, reason?: string, landsAs?: InstalledBuild): void {
+  private settle(session: Session, requestId: string, done: boolean, reason?: string, landsAs?: InstalledBuild): void {
     const pending = session.pendingInstall
     if (!pending || pending.requestId !== requestId) {
       // An agent drop took the record for this install, and nothing has replaced it since.

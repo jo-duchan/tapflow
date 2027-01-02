@@ -6,7 +6,7 @@ import { randomUUID } from 'crypto'
 import type { Duplex } from 'stream'
 import { WebSocketServer, WebSocket } from 'ws'
 import { SessionManager, isAiClientKind } from './SessionManager.js'
-import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
+import type { AgentIdentity, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails } from './types.js'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, MacAdmission, PosturesPayload } from '@tapflowio/protocol'
@@ -78,6 +78,7 @@ import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { Watchers } from './Watchers.js'
 import { AppLogRelay } from './AppLogRelay.js'
 import { bundleOfBuild, Installs } from './Installs.js'
+import { DeviceRequests } from './DeviceRequests.js'
 import { InputRelay } from './InputRelay.js'
 import { Launches } from './Launches.js'
 import { PENDING_BOOT_TTL_MS, PendingBoots } from './PendingBoots.js'
@@ -284,6 +285,7 @@ export class RelayServer {
   private readonly installs: Installs
   private readonly launches: Launches
   private readonly inputs: InputRelay
+  private readonly requests: DeviceRequests
   private readonly pendingBoots: PendingBoots
   private readonly shutdownRequesters = new ShutdownRequesters()
   /** Flow Capture (#1125): each person's setting, and the steps kept for them in memory. */
@@ -367,6 +369,15 @@ export class RelayServer {
       captures: this.captures,
       watchers: this.watchers,
       ownsSession: (ws, session) => this.ownsSession(ws, session),
+    })
+    this.requests = new DeviceRequests({
+      sessions: this.sessions,
+      captures: this.captures,
+      watchers: this.watchers,
+      appLogs: this.appLogs,
+      installs: this.installs,
+      pendingBoots: this.pendingBoots,
+      dispatchTarget: (ws, sessionId) => this.dispatchTarget(ws, sessionId),
     })
     this.router = new Router()
     this.registerRoutes()
@@ -1442,7 +1453,7 @@ export class RelayServer {
       case 'input:done':
       case 'input:error':      this.inputs.answered(msg, raw); break
       case 'app:install-done':
-      case 'app:install-error':
+      case 'app:install-error':  this.installs.answered(ws, msg, raw); break
       case 'app:launch-done':
       case 'app:launch-error':
       case 'open-url:done':
@@ -1453,66 +1464,12 @@ export class RelayServer {
       case 'device:keyboard-set-error':
       case 'device:run-reset-done':
       case 'device:run-reset-error':
-      case 'keyboard:toggled': {
-        let landsAs: InstalledBuild | undefined
-        if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
-          const tracked = this.installs.release(msg.sessionId, msg.requestId, ws)
-          // Only the session's own agent answers an install: another socket's reply would reach the requester as its outcome.
-          if (!tracked && this.sessions.get(msg.sessionId)?.agentSocket !== ws) break
-          landsAs = tracked?.landsAs
-          if (tracked?.deleted) {
-            // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
-            // app first, so the screen is no longer the one the install started on.
-            const deletedFor = this.sessions.get(msg.sessionId)
-            if (deletedFor) this.captures.noteAppDone(deletedFor.id, captureHolder(deletedFor), msg.requestId)
-            break
-          }
-        }
-        const session = this.sessions.get(msg.sessionId)
-        // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
-        if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error' || msg.type === 'app:launch-done' || msg.type === 'app:clear-state-done')) {
-          this.captures.noteAppDone(session.id, captureHolder(session), msg.requestId)
-        }
-        if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error')) {
-          const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
-          this.installs.settle(session, msg.requestId, msg.type === 'app:install-done', reason, landsAs)
-        }
-        // Answered, so a rebind has nothing left to answer for it.
-        if (msg.type === 'device:keyboard-set-done' || msg.type === 'device:keyboard-set-error' || msg.type === 'device:run-reset-done' || msg.type === 'device:run-reset-error') {
-          this.pendingBoots.settle(msg.sessionId, msg.requestId)
-        }
-        if (session?.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        break
-      }
-      // Bound to the session's own agent socket, unlike the replies above: this payload
-      // lands on the viewer's host OS clipboard, so a second agent (another Mac on the
-      // same relay) must not be able to address someone else's session.
-      // Bound to the session's own agent socket for the same reason clipboard is: this reply says
-      // whether a **specific tester's** device is on the network, and a second agent must not be
-      // able to tell that tester's viewer something about it.
+      case 'keyboard:toggled': this.requests.answered(msg, raw); break
       case 'network:state':
       case 'network:error':
       case 'clipboard:data':
       case 'clipboard:write-done':
-      case 'clipboard:error': {
-        const session = this.sessions.get(msg.sessionId)
-        if (session?.agentSocket !== ws) break
-        if (msg.type === 'network:state') {
-          // Only the envelope of an agent frame is checked, so the payload is read as anything.
-          const said = (raw['payload'] ?? {}) as { offline?: unknown; reason?: unknown }
-          // A state the agent could not confirm places nothing: the offline it carries may be the one asked for.
-          const offline = typeof said.offline === 'boolean' && said.reason !== 'state-unconfirmed' ? said.offline : undefined
-          if (offline !== undefined) session.networkOffline = offline
-          this.captures.recordNetwork(session.id, captureHolder(session), offline, msg.requestId)
-        }
-        // A `network:error` records no ack: the switch may have half landed, so the step replays (`mayHaveLanded`).
-        if (session.browserSocket?.readyState === WebSocket.OPEN) {
-          session.browserSocket.send(JSON.stringify(raw))
-        }
-        break
-      }
+      case 'clipboard:error': this.requests.answeredByOwnAgent(ws, msg, raw); break
 
       // ── Browser → Agent ────────────────────────────────────────────────────
       //
@@ -1623,102 +1580,10 @@ export class RelayServer {
       // not answered, because every reply these produce declares `requestId` as required.
       case 'app:install': this.installs.request(ws, msg); break
       case 'app:launch':  this.launches.request(ws, msg); break
-      case 'open-url': {
-        // **At the door, before either branch.** A correlator is required on this request, and the
-        // relay has two things it could do with one that lacks it — forward it, or answer it — so
-        // putting the check inside one branch means having two policies. A first draft did exactly
-        // that: it refused to *answer* without an id while still *forwarding* without one, which
-        // leaves the whole guarantee resting on the receiving agent. Both in-repo agents drop it, but
-        // an agent that predates this field would execute the request and reply uncorrelated, and
-        // then nothing downstream can attribute the reply.
-        //
-        // **The check is the validator now**, and the argument for it is unchanged. It read "here rather
-        // than in a validator because this is one required field on one message"; #444 built the
-        // validator, and the schema for `open-url` demands the correlator before this case is reached.
-        //
-        // Dropping is still the only honest answer: `open-url:error` requires the correlator too, so
-        // answering would mean shipping a frame that violates its own declaration — `JSON.stringify`
-        // erases the absent key, every correlating consumer discards the result, and "agent offline"
-        // becomes a caller waiting out its full deadline. That was the first draft's other half,
-        // `requestId: msg.requestId!` — an assertion in an *outbound* frame, unlike the inbound
-        // `sessionId!` this file used to carry, which fed a read whose miss still produced a visible
-        // error. Neither exists any more.
-        const target = this.dispatchTarget(ws, msg.sessionId)
-        if (target.ok) {
-          target.session.agentSocket.send(JSON.stringify(msg))
-          this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
-          // No URL: a deep link can carry a token, and watchers are the whole team.
-          this.watchers.tellAction(msg.sessionId, { kind: 'open-url' })
-        } else {
-          sendTo(ws, {
-            type: 'open-url:error',
-            sessionId: msg.sessionId,
-            requestId: msg.requestId,
-            message: target.message,
-          })
-        }
-        break
-      }
-      case 'app:clear-state': {
-        // Verbatim forward like `open-url`, so the correlator rides for free; the door check and the echo
-        // are the same two lines.
-        const target = this.dispatchTarget(ws, msg.sessionId)
-        if (target.ok) {
-          this.appLogs.forgetLaunch(target.session.id)
-          target.session.agentSocket.send(JSON.stringify(msg))
-          this.captures.recordInput(target.session.id, captureHolder(target.session), msg)
-          this.watchers.tellAction(msg.sessionId, { kind: 'clear-state' })
-        } else {
-          sendTo(ws, {
-            type: 'app:clear-state-error',
-            sessionId: msg.sessionId,
-            requestId: msg.requestId,
-            message: target.message,
-          })
-        }
-        break
-      }
-      case 'device:keyboard-set': {
-        // Forwarded like `app:clear-state`. Not a person's input, so neither the capture nor a watcher hears of it: a
-        // replay sets it before it starts, and a watcher sees the app launch that follows.
-        const target = this.dispatchTarget(ws, msg.sessionId)
-        if (target.ok && hasCapability(target.session.agentCapabilities, 'keyboard-set')) {
-          this.pendingBoots.remember(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:keyboard-set-error')
-          target.session.agentSocket.send(JSON.stringify(msg))
-        } else {
-          sendTo(ws, {
-            type: 'device:keyboard-set-error',
-            sessionId: msg.sessionId,
-            requestId: msg.requestId,
-            message: target.ok ? 'This device\'s agent cannot set its keyboard language' : target.message,
-            ...(target.ok ? { reason: 'unsupported' as const } : {}),
-          })
-        }
-        break
-      }
-      case 'device:run-reset': {
-        // Forwarded like `device:keyboard-set` (#1139). Only the holder: it wipes device-wide state — the keychain and
-        // every app's privacy grants — which `dispatchTarget`'s ownership check already limits to them. Not recorded in
-        // the capture (a replay holds it paused), and shown to watchers as the app being cleared when it names one.
-        const target = this.dispatchTarget(ws, msg.sessionId)
-        if (target.ok && hasCapability(target.session.agentCapabilities, 'run-reset')) {
-          this.pendingBoots.remember(msg.sessionId, msg.requestId, target.session.agentSocket, 'device:run-reset-error')
-          // iOS uninstalls the apps and installs them again, and an install that fails leaves none: the record must
-          // not answer the next install as already done, as a run reset's boot does not (pre-PR review of #1139).
-          if (msg.payload.apps.length > 0) this.installs.forget(target.session, 'The device is being reset')
-          target.session.agentSocket.send(JSON.stringify(msg))
-          if (msg.payload.apps.length > 0) this.watchers.tellAction(msg.sessionId, { kind: 'clear-state' })
-        } else {
-          sendTo(ws, {
-            type: 'device:run-reset-error',
-            sessionId: msg.sessionId,
-            requestId: msg.requestId,
-            message: target.ok ? 'This device\'s agent cannot reset it the way a run does' : target.message,
-            ...(target.ok ? { reason: 'unsupported' as const } : {}),
-          })
-        }
-        break
-      }
+      case 'open-url': this.requests.openUrl(ws, msg); break
+      case 'app:clear-state': this.requests.clearState(ws, msg); break
+      case 'device:keyboard-set': this.requests.setKeyboard(ws, msg); break
+      case 'device:run-reset': this.requests.runReset(ws, msg); break
       case 'capture:observe':    this.captureRelay.observe(ws, msg); break
       // ── input, split by whether an ack answers it ──────────────────────────────────────────────
       //
@@ -1757,57 +1622,9 @@ export class RelayServer {
         this.inputs.passAcked(ws, msg)
         break
       }
-      // Kept out of the input:* chain above: these need their own error type, and the caller
-      // is waiting on a bounded deadline, so an undeliverable request fails now rather than
-      // hanging until the browser gives up.
       case 'clipboard:read':
-      case 'clipboard:write': {
-        // Not part of this layer's pair set — clipboard has carried a required `requestId` since it was
-        // written — but it had the identical defect, and leaving it would make this layer's claim of one
-        // policy at the door false the moment it landed. It answered with `requestId: msg.requestId!`,
-        // which is a **write into an outbound frame**: `JSON.stringify` erases the absent key and ships a
-        // `clipboard:error` whose required correlator is missing, which `useClipboardBridge` discards on
-        // `if (!msg.requestId) return` — so "agent offline" became the caller waiting out its budget.
-        // Removed once already in `e98abd4`, for `open-url`, and still here.
-        // Ownership matters most here of all of them: a `clipboard:write` from a socket that does not hold
-        // the session pastes its text into someone else's device, and a `clipboard:read` presses the copy
-        // or cut chord on it — and the reply routes to the session's own browser, so the payload lands on
-        // **that** tester's host OS clipboard. The agent-side mirror of this check has been here since the
-        // bridge was written, with the reason beside it; the browser side had none.
-        const clip = this.dispatchTarget(ws, msg.sessionId)
-        if (clip.ok) {
-          clip.session.agentSocket.send(JSON.stringify(msg))
-          this.captures.recordInput(clip.session.id, captureHolder(clip.session), msg)
-        } else if (ws.readyState === WebSocket.OPEN) {
-          sendTo(ws, {
-            type: 'clipboard:error', sessionId: msg.sessionId, requestId: msg.requestId, message: clip.message,
-          })
-        }
-        break
-      }
-      // Ownership is not decoration here: taking a device off the network is the most disruptive
-      // thing a non-holder could do to someone else's session short of shutting it down, and unlike
-      // a shutdown it leaves the device *looking* fine. `dispatchTarget` rather than the weaker
-      // `reachableTarget` `device:shutdown` uses — there is no teardown race to accommodate.
-      case 'network:set': {
-        const net = this.dispatchTarget(ws, msg.sessionId)
-        // An agent without it drops the frame, and the asker waits its whole deadline and then has to take the device as
-        // possibly switched.
-        if (net.ok && !hasCapability(net.session.agentCapabilities, 'network-control')) {
-          sendTo(ws, {
-            type: 'network:error', sessionId: msg.sessionId, requestId: msg.requestId, reason: 'unsupported',
-            message: 'The agent on this device\'s Mac cannot switch the network. Update tapflow there.',
-          })
-        } else if (net.ok) {
-          net.session.agentSocket.send(JSON.stringify(msg))
-          this.captures.recordInput(net.session.id, captureHolder(net.session), msg)
-        } else if (ws.readyState === WebSocket.OPEN) {
-          sendTo(ws, {
-            type: 'network:error', sessionId: msg.sessionId, requestId: msg.requestId, message: net.message,
-          })
-        }
-        break
-      }
+      case 'clipboard:write': this.requests.clipboard(ws, msg); break
+      case 'network:set': this.requests.setNetwork(ws, msg); break
     }
   }
 

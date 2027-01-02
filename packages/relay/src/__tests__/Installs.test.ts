@@ -31,7 +31,7 @@ describe('installs', () => {
   let installs: Installs
   const deps = {
     appLogs: { sync: vi.fn(), forgetLaunch: vi.fn() },
-    captures: { recordInput: vi.fn() },
+    captures: { recordInput: vi.fn(), noteAppDone: vi.fn() },
     watchers: { tellAction: vi.fn() },
   }
 
@@ -65,11 +65,10 @@ describe('installs', () => {
     const { ws = holder, ...rest } = more
     installs.request(ws, { type: 'app:install', sessionId: session.id, requestId, buildId, ...rest } as Inbound<'app:install'>)
   }
-  /** The agent answers, as `RelayServer` passes an answer on. */
+  /** The agent says it is done. */
   const land = (session: Session, requestId: string, ws = agent) => {
-    const entry = installs.release(session.id, requestId, ws)
-    if (entry) installs.settle(session, requestId, true, undefined, entry.landsAs)
-    return entry
+    const raw = { type: 'app:install-done' as const, sessionId: session.id, requestId }
+    installs.answered(ws, raw, raw)
   }
 
   it('sends nothing for a socket that does not hold the session', () => {
@@ -82,6 +81,7 @@ describe('installs', () => {
   it('leaves the record of what is on the device alone when the agent is away', () => {
     ask(first, 'r1', buildA)
     land(first, 'r1')
+    heard(holder)
     Object.assign(agent, { readyState: WebSocket.CLOSED })
     ask(first, 'r2', buildB)
     expect(heard(holder)).toEqual([error(first.id, 'r2', 'agent offline')])
@@ -112,10 +112,19 @@ describe('installs', () => {
 
   it('takes an answer only from the agent the install went to', () => {
     ask(first, 'r1', buildA)
-    expect(land(first, 'r1', socket())).toBeUndefined()
-    expect(installs.inUse(buildA)).toBe(true)
-    expect(land(first, 'r1')).toBeDefined()
-    expect(installs.inUse(buildA)).toBe(false)
+    land(first, 'r1', socket())
+    expect([heard(holder), installs.inUse(buildA)]).toEqual([[], true])
+    land(first, 'r1')
+    expect([heard(holder).length, installs.inUse(buildA)]).toEqual([1, false])
+  })
+
+  it('has the answer passed on and noted even when it is no longer followed, and only while the holder listens', () => {
+    land(first, 'of-an-earlier-relay')
+    expect(heard(holder)).toEqual([expect.objectContaining({ requestId: 'of-an-earlier-relay' })])
+    expect(deps.captures.noteAppDone).toHaveBeenCalledWith(first.id, expect.anything(), 'of-an-earlier-relay')
+    Object.assign(holder, { readyState: WebSocket.CLOSING })
+    land(first, 'of-an-earlier-relay')
+    expect(heard(holder)).toEqual([])
   })
 
   it('of one session are left alone by what happens to another', () => {
@@ -125,7 +134,8 @@ describe('installs', () => {
     installs.agentLost(new Set([first.id, second.id]), 'Agent disconnected')
     installs.rebound(first.id, returned)
     installs.coldReady(second)
-    expect(land(second, 'r1', returned)).toBeUndefined()
+    land(second, 'r1', returned)
+    expect(installs.inUse(buildB)).toBe(true)
     land(first, 'r1', returned)
     land(second, 'r1')
     expect([first.installed?.buildId, second.installed]).toEqual([buildA, undefined])
