@@ -1611,18 +1611,13 @@ export class TapflowClient {
       throw new DeviceLacksError(this.failed(sessionId, `setOrientation: this is ${which}, which does not report which way it is held, so a turn could not be confirmed`).message)
     }
     if (now === orientation) return
+    // Sent before the wait is registered: a send that throws then leaves no wait behind to reject with nobody listening.
+    this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
     const turned = this.waitFor(
       (m) => m['type'] === 'session:chrome' && m['sessionId'] === sessionId && typeof m['payload'] === 'object' && m['payload'] !== null
         && chromeOrientation(m['payload'] as ChromePayload) === orientation,
       timeoutMs, sessionId,
     )
-    try {
-      this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
-    } catch (e) {
-      // Nobody is left to hear it: a rejection nothing handles ends the process.
-      turned.catch(() => {})
-      throw e
-    }
     try {
       await this.answered(sessionId, turned)
     } catch (e) {
@@ -1653,16 +1648,11 @@ export class TapflowClient {
     }
     const target = (posture === 'folded' ? list.postures[0] : list.postures[1])!.id
     if (list.currentId === target) return
+    this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
     const arrived = this.waitFor(
       (m) => m['type'] === 'device:postures' && m['sessionId'] === sessionId && isPostures(m['payload']) && m['payload'].currentId === target,
       timeoutMs, sessionId,
     )
-    try {
-      this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
-    } catch (e) {
-      arrived.catch(() => {})
-      throw e
-    }
     try {
       await this.answered(sessionId, arrived)
     } catch (e) {

@@ -1278,25 +1278,16 @@ describe('TapflowClient', () => {
       expect(relay.sentMessages().some((m) => m['type'] === 'input:posture')).toBe(false)
     })
 
-    // The wait is registered before the send. Left behind by a send that threw, it used to reject later with nobody
-    // listening, which ends the process: at its own deadline, or sooner when the session ends.
-    it.each(['deadline', 'session end'] as const)('leaves no wait behind when the request could not be sent (%s)', async (ending) => {
+    // A wait left behind by a send that threw used to reject later with nobody listening, which ends the process. It would
+    // also take the answer to the next turn, as the two wait for the same message.
+    it('leaves no wait behind when the request could not be sent', async () => {
       relay.send(chrome(0))
       relay.send({ type: 'device:postures', sessionId: 'sess-1', payload: { postures: [{ id: '1', label: 'Folded' }, { id: '2', label: 'Unfolded' }], currentId: '1' } })
       await settle(relay, client)
       client.disconnect()
-      const unhandled: unknown[] = []
-      const note = (e: unknown) => { unhandled.push(e) }
-      process.on('unhandledRejection', note)
-      try {
-        await expect(client.setOrientation('sess-1', 'landscape', 30)).rejects.toThrow('Not connected to relay')
-        await expect(client.setPosture('sess-1', 'unfolded', 30)).rejects.toThrow('Not connected to relay')
-        if (ending === 'session end') client['dispatch']({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
-        await new Promise((r) => setTimeout(r, ending === 'deadline' ? 80 : 10))
-        expect(unhandled).toEqual([])
-      } finally {
-        process.off('unhandledRejection', note)
-      }
+      await expect(client.setOrientation('sess-1', 'landscape', 30)).rejects.toThrow('Not connected to relay')
+      await expect(client.setPosture('sess-1', 'unfolded', 30)).rejects.toThrow('Not connected to relay')
+      expect(client['waiters']).toEqual([])
     })
   })
 
