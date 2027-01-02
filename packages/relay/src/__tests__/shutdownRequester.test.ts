@@ -185,6 +185,26 @@ describe('device:shutdown answers reach whoever asked', () => {
     caller.close()
   })
 
+  it('leaves it to session:terminated when the holder is the one who asked', async () => {
+    await server.stop()
+    await start({ agentGraceMs: 50 })
+    const { agent, sessionId } = await registerAgent()
+    const holder = await joinAs(sessionId)
+    const forwarded = waitForType<DeviceShutdown>(agent, 'device:shutdown')
+    holder.send(JSON.stringify({ type: 'device:shutdown', sessionId, requestId: 'rq-held', payload: { deviceId: 'devA' } }))
+    await forwarded
+
+    const terminated = waitForType(holder, 'session:terminated')
+    const err = waitForTypeOrNull(holder, 'device:shutdown-error', 2_000)
+    agent.close()
+    await terminated
+    // Sent right behind it on the same socket, if at all, so a round trip is long enough to have seen it.
+    await barrier(holder)
+    expect(await Promise.race([err, Promise.resolve('none')])).toBe('none')
+
+    holder.close()
+  })
+
   it('tells a caller that never joined when its agent comes back unable to take the session', async () => {
     // The other place a session is removed with a shutdown in flight: the device is back under an agent
     // whose identity changed — often the upgrade that starts sending an `agentId` — so the session cannot

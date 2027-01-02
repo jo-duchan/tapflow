@@ -18,6 +18,15 @@ export type Unacked = Inbound<
   | 'input:rotate' | 'input:posture' | 'input:keyboard:toggle'
 >
 
+/**
+ * Every message the relay *originates* goes through here. The union checks the shape where the
+ * literal is written — a mistyped `type`, a missing field or one that does not belong are all
+ * compile errors — and the readyState guard replaces the check that was repeated (and sometimes
+ * omitted) at each call site.
+ *
+ * Messages the relay merely *forwards* do not use this: they are re-serialised unchanged, so
+ * they keep their inbound type and there is nothing new to check.
+ */
 export function sendTo(socket: WebSocket, msg: RelayOutbound): void {
   if (socket.readyState !== WebSocket.OPEN) return
   socket.send(JSON.stringify(msg))

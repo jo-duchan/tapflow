@@ -5,6 +5,8 @@ import { sourceFirst } from '../../vitest.shared'
 // last thing built of it. See vitest.shared.ts.
 export default mergeConfig(sourceFirst, defineConfig({
   test: {
+    // Some tests read what the relay prints, and a logger takes its level from the environment when it is made.
+    env: { LOG_LEVEL: 'info' },
     // **Read only under `--coverage`**: `pnpm test:coverage` from the root, and the `coverage` job
     // in ci.yml. A plain `pnpm test` collects nothing and is held to nothing, so running one file
     // never fails on a floor that only the whole suite can meet.
