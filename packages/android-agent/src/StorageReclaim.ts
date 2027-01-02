@@ -20,7 +20,7 @@ export class BootSupersededError extends Error {
   }
 }
 
-/** What reclaiming needs from a booted emulator. `AndroidAgent` adapts `AdbWrapper` to it. */
+/** What reclaiming needs from a booted emulator. `BuildInstaller` adapts `AdbWrapper` to it. */
 export interface ReclaimDevice {
   installedPackages(): Promise<Set<string>>
   /** Whether the package's code lives under /data/app, i.e. an update over its /system version. */

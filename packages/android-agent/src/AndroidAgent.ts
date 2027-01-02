@@ -7,13 +7,10 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, ClipboardRead, ClipboardWrite, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
+  AppInstallReplyBody, AppInstallToAgent, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, DeviceRunResetReplyBody, DevicePosture, FormFactor, RunResetReport, RunResetRequest, ScreenshotRequest, UiTreeRequest, RelayAgentFeature,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
-import fs from 'fs'
-import path from 'path'
-import { tmpdir } from 'os'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { AgentCapability } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
@@ -47,6 +44,7 @@ import { execFile } from 'child_process'
 import { ActionClock } from './ActionClock.js'
 import { AdbWrapper } from './AdbWrapper.js'
 import { AppDataClear } from './AppDataClear.js'
+import { BuildInstaller } from './BuildInstaller.js'
 import { TextTyper } from './TextTyper.js'
 import { SessionAppLogs, type SessionAppLogsDeps } from './SessionAppLogs.js'
 import { pickAndroidBackend, scrcpyForced, SessionBackend, type StreamHandles } from './SessionBackend.js'
@@ -71,7 +69,6 @@ import { grpcPortOf, isTcpPortFree } from './emulator/discovery.js'
 import { EmulatorVideo } from './emulator/EmulatorVideo.js'
 import { DeviceClipboard } from './DeviceClipboard.js'
 import { DeviceLean } from './DeviceLean.js'
-import { BootSupersededError, installReclaimingStorage, type ReclaimDevice } from './StorageReclaim.js'
 import { AppObservation } from './AppObservation.js'
 import { AppUnderTest } from './AppUnderTest.js'
 import { GboardLanguage } from './GboardLanguage.js'
@@ -322,6 +319,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly handshakeTimeoutMs: number
   private readonly runResetCmdTimeoutMs: number
   private readonly dataClear: AppDataClear
+  private readonly builds: BuildInstaller
   private readonly observation: AppObservation
   private readonly deviceLean: DeviceLean
   /** Re-reads the device list for a relay that takes `agent:devices` (#1085). */
@@ -348,6 +346,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.runResetCmdTimeoutMs = options.runResetCmdTimeoutMs ?? RUN_RESET_CMD_TIMEOUT_MS
     this.dataClear = new AppDataClear({ adb: this.adb, waitMs: this.runResetCmdTimeoutMs, send: (m) => this.sendMsg(m) })
+    this.builds = new BuildInstaller({ adb: this.adb, relayUrl: () => this.relayUrl, owns: (deviceId) => this.ownedDevices.has(deviceId) })
     this.observation = new AppObservation({
       adb: this.adb, app: this.appUnderTest, send: (m) => this.sendMsg(m),
       relayTakes: () => ({ landings: this.relayTakesLandings, missed: this.relayTakesMissed }),
@@ -1573,10 +1572,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'app:install': {
-        const { filePath, bundleId, buildTicket, buildName, buildBytes } = msg.payload as {
-          filePath: string; bundleId?: string
-          buildTicket?: string; buildName?: string; buildBytes?: number
-        }
+        const { filePath, bundleId, buildName } = msg.payload as AppInstallToAgent['payload']
         const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
@@ -1609,30 +1605,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           // Not past a run reset's `pm clear` still running: it would land on the app installed here. A client that
           // joined without booting (MCP's `connect_device`) reaches this without the boot's own wait.
           await this.dataClear.lateClears(state.deviceId)
-          // The relay's own path only opens where the relay's disk is. A ticket means it can hand
-          // us the bytes instead; without one, this is a relay that predates downloading and the
-          // old behaviour is all there is.
-          if (!buildTicket || !this.relayUrl) {
-            if (bundleId) await this.adb.clearAppData(serial, bundleId).catch(() => {})
-            await this.installReclaimingStorage(state, serial, filePath)
-            return
-          }
-          // **This `finally` is new.** Android had no temp directory and so no cleanup; iOS has had
-          // one all along. Without it every remote install would leave a copy of the build behind.
-          const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'tapflow-install-'))
-          try {
-            const dest = path.join(tmpDir, path.basename(declaredName))
-            await downloadBuild({
-              relayUrl: this.relayUrl,
-              ticket: buildTicket,
-              destPath: dest,
-              expectedBytes: buildBytes ?? 0,
-            })
-            if (bundleId) await this.adb.clearAppData(serial, bundleId).catch(() => {})
-            await this.installReclaimingStorage(state, serial, dest)
-          } finally {
-            fs.rmSync(tmpDir, { recursive: true, force: true })
-          }
+          await this.builds.install(state, serial, msg.payload as AppInstallToAgent['payload'])
         }
         doInstall()
           .then(() => {
@@ -2014,33 +1987,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
 
   async installApp(apkPath: string): Promise<void> {
     const { state, serial } = this.soleLive()
-    await this.installReclaimingStorage(state, serial, apkPath)
-  }
-
-  /**
-   * `adb install`, reclaiming space and retrying when the device is full — see `StorageReclaim`.
-   * Only on an emulator this agent launched, and each rollback rechecks the boot, so a shutdown or a
-   * newer boot arriving mid-way stops it the way it stops Lean mode.
-   */
-  private async installReclaimingStorage(state: DeviceState, serial: string, apkPath: string): Promise<void> {
-    const adb = this.adb
-    const isStale = state.boots.staleAfterRestart()
-    const device: ReclaimDevice = {
-      installedPackages: async () => {
-        const { enabled, disabled } = await adb.packageStates(serial)
-        return new Set([...enabled, ...disabled])
-      },
-      hasUpdates: (pkg) => adb.hasSystemUpdates(serial, pkg),
-      uninstallUpdates: async (pkg) => {
-        if (isStale()) throw new BootSupersededError()
-        await adb.uninstallSystemUpdates(serial, pkg)
-      },
-    }
-    await installReclaimingStorage({
-      install: () => adb.installApp(serial, apkPath),
-      device,
-      owned: this.ownedDevices.has(state.deviceId),
-    })
+    await this.builds.place(state, serial, apkPath)
   }
 
   async launchApp(packageName: string, options?: LaunchOptions): Promise<void> {
