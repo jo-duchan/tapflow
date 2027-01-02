@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
 import { RelayServer } from '../RelayServer'
+import type { NetworkStateRequests } from '../NetworkStateRequests'
 import { closeDb, getDb, initDb } from '../db'
 import { signJwt } from '../middleware/auth'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
@@ -454,20 +455,28 @@ describe('a request still waiting when something goes away', () => {
       const agent = await register()
       agent.ws.send(JSON.stringify({ type: 'device:ready', sessionId: agent.sessionId, payload: { deviceId: DEVICE.id } }))
       await barrier(agent.ws)
-      const ask = (server as unknown as { networkStateRequester(id: string): () => void }).networkStateRequester(agent.sessionId)
+      const { networkStates } = server as unknown as { networkStates: NetworkStateRequests }
       holdTime()
       // Back to back: the window is measured on the real clock.
-      ask()
-      ask()
+      networkStates.request(agent.sessionId)
+      networkStates.request(agent.sessionId)
       await waitForType(agent.ws, 'network:request-state')
       expect(vi.getTimerCount()).toBe(1)
       return agent
     }
 
+    /** The agent's connection drops. Held, not ended: the relay has seen the close once it arms the hold. */
+    async function away(agent: WebSocket) {
+      const watcher = await open()
+      agent.close()
+      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agents: { holds: Map<unknown, unknown> } }).agents.holds.size).toBe(1) })
+    }
+
     it('is asked when the window ends', async () => {
       const agent = await owed()
+      await vi.advanceTimersByTimeAsync(450)
       expect(await none(agent.ws, 'network:request-state')).toBe(true)
-      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(50)
       expect(await none(agent.ws, 'network:request-state')).toBe(false)
     })
 
@@ -480,10 +489,7 @@ describe('a request still waiting when something goes away', () => {
 
     it('is dropped when its agent is away by then, and not asked when it comes back', async () => {
       const agent = await owed()
-      const watcher = await open()
-      agent.ws.close()
-      // Held, not ended: the relay has seen the close once it arms the hold.
-      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agentHolds: Map<unknown, unknown> }).agentHolds.size).toBe(1) })
+      await away(agent.ws)
       await vi.advanceTimersByTimeAsync(500)
       const back = await register()
       expect(back.sessionId).toBe(agent.sessionId)
@@ -492,6 +498,13 @@ describe('a request still waiting when something goes away', () => {
 
     it('leaves no timer behind when the relay stops', async () => {
       await owed()
+      await stop()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('leaves no timer behind when the relay stops while its agent is away', async () => {
+      const agent = await owed()
+      await away(agent.ws)
       await stop()
       expect(vi.getTimerCount()).toBe(0)
     })
