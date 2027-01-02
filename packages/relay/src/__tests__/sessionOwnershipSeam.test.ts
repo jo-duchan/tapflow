@@ -3,7 +3,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
-import { RelayServer, ownerKeyFor } from '../RelayServer'
+import { RelayServer } from '../RelayServer'
+import { ownerKeyFor } from '../Ownership'
 import { IDR_REQUEST_THROTTLE_MS } from '../StreamRelay'
 import { signJwt, hashPat } from '../middleware/auth'
 import type { JoinResult } from '../SessionManager'
@@ -931,11 +932,13 @@ describe('session ownership seam', () => {
     // Reaching in past `private` is deliberate: there is no wire that produces this state, which is the
     // point. A test that could only drive it through a connection would be a test of the seeding instead.
     const relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
-    const reach = relay as unknown as {
-      ownerRecord(ws: object): { key: string; user: string; minted: boolean }
-      ownerOf(ws: object): string
-      userOf(ws: object): string
-    }
+    const reach = (relay as unknown as {
+      ownership: {
+        ownerRecord(ws: object): { key: string; user: string; minted: boolean }
+        ownerOf(ws: object): string
+        userOf(ws: object): string
+      }
+    }).ownership
     const [a, b] = [{}, {}]
 
     expect(reach.ownerOf(a)).not.toBe(reach.ownerOf(b))

@@ -12,7 +12,7 @@ import { captureHolder } from './holder.js'
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
 
-/** What `RelayServer` decides about who may send a session something. */
+/** What `Ownership` decides about who may send a session something. */
 export interface SessionGate {
   dispatchTarget(ws: WebSocket, sessionId: string): { ok: true; session: Session } | { ok: false; message: string }
   ownsSession(ws: WebSocket, session: Session): boolean

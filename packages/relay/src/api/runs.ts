@@ -77,7 +77,7 @@ export function startedFlowRunCount(): number {
 }
 
 /**
- * The owner keys the runner's socket can have (`ownerKeyFor` in `RelayServer`). **Two, because the socket
+ * The owner keys the runner's socket can have (`ownerKeyFor` in `Ownership.ts`). **Two, because the socket
  * and REST disagree on loopback**: the handshake does not read a PAT from a local connection, so a runner on
  * the relay's own Mac — a common CI setup — holds its sessions as `anon:<client>`, while the same token on
  * REST names its user. Matching the user form only left every such run unconnected and aborted it a minute

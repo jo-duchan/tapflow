@@ -152,7 +152,7 @@ message rides on the upgrade URL's query string. One parameter today:
   previous socket held. **Sending a stable value** is what lets a reconnect resume its own sessions, and
   the user half is why a leaked client id is useless to anyone else.
 - Read once at the upgrade, never re-read: the owner is a property of the connection, not of a join.
-- Not validated, and not trusted for anything but grouping — `ownerKeyFor` in `RelayServer.ts` records
+- Not validated, and not trusted for anything but grouping — `ownerKeyFor` in the relay's `Ownership.ts` records
   why a caller-supplied string must not encode anything security-relevant.
 
 The three in-repo clients send it: the dashboard (`useRelay.ts`, one value per *document*), `mcp-server`

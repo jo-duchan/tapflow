@@ -139,7 +139,7 @@ describe('a device waiting for its owner, through the relay', () => {
     await waitForType(agent, 'device:shutdown')
 
     const mine = await device(laptop)
-    expect(mine.endedBy?.by).toBe('u2@test.local')
+    expect(mine.endedBy).toMatchObject({ by: 'u2@test.local', name: 'u2' })
     expect(mine.waiting).toBeUndefined()
   })
 
