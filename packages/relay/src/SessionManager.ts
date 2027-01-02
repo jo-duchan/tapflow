@@ -301,7 +301,7 @@ export class SessionManager {
   /**
    * What a later list (`agent:devices`) may change about a device the relay already has a session for. Narrower than
    * a register on purpose: `deviceServiceTier` is tracked from `device:ready` and shutdowns, and `deviceStatus` is
-   * taken from the list only when the relay is not tracking the device itself (`RelayServer.applyListedStatus`, #1410). A version the list no longer carries is
+   * taken from the list only when the relay is not tracking the device itself (`AgentDeviceLists.applyListedStatus`, #1410). A version the list no longer carries is
    * kept — an Android emulator that was shut down outside tapflow reports none, and it has not changed.
    */
   refreshDevice(sessionId: string, device: DeviceReport): void {
@@ -666,7 +666,7 @@ export class SessionManager {
 
     // Not a carry-over guard — resources are keyed by socket, so re-pointing the session at a new
     // one already leaves the old reading behind, and every reader goes through
-    // `session.agentSocket`. This is the leak: `evictAgentSocket` drops the entry, but it returns
+    // `session.agentSocket`. This is the leak: `AgentSockets.evict` drops the entry, but it returns
     // early when the socket has no sessions left, which is precisely the case where every one of
     // them was rebound. Without this line the map keeps a dead socket per restart, forever.
     this.agentResources.delete(old)

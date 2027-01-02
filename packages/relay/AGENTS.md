@@ -173,7 +173,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
   stored path), or joins `Session.pendingInstall` when that build is already on its way. The record is
   dropped wherever the app may have gone without the relay installing over it — a shutdown, a ready that is
   not explicitly warm, a full-erase or run-reset boot, another install starting — and the pending half also
-  in `rejectPending`, which every way an agent leaves passes through (a restart that replaces its socket
+  in `AgentSockets.rejectPending`, which every way an agent leaves passes through (a restart that replaces its socket
   skips the hold). Treating an unknown ready as cold has a cost, written down rather than hidden: a device
   that was shut down outside tapflow (Simulator.app, DeviceHub, a crash) and came back with the app's data
   intact is reinstalled anyway. The relay cannot tell that case from iOS's zombie recovery, which erases.
@@ -242,15 +242,15 @@ Routes are registered in `RelayServer.ts`; user-facing reference: [`docs/referen
 ### A device list after registration (`agent:devices`, #1085)
 
 An agent re-reads its simulators or emulators every 30 s and sends the whole list when it changed, to a relay that
-announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs it against that socket's sessions:
+announced `'device-updates'` on `agent:registered`. `AgentDeviceLists.receive` diffs it against that socket's sessions:
 
-- **A new device gets a session under the identity the socket registered with** (`agentIdentities`), not one read
+- **A new device gets a session under the identity the socket registered with** (`AgentSockets.identityOf`), not one read
   off its other sessions — an agent that registered with no devices has none to read, and its first device would
   otherwise come out with no agent name, no capabilities, and no way for the next restart to rebind it.
 - **A listed device is refreshed by `refreshDevice`, not `agentFields`.** Name, form factor, and a version the list
   still carries. `deviceServiceTier` comes from `device:ready` and shutdowns, so a list read in between must not move
   it. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
-- **Its status is taken from the list only while the relay is not tracking the device itself** (`applyListedStatus`,
+- **Its status is taken from the list only while the relay is not tracking the device itself** (`AgentDeviceLists.applyListedStatus`,
   #1410): no boot pending, no ready stream (`readySent`; a stream socket registered before `device:ready` does not
   count), no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
   device started or quit outside tapflow kept the status it registered with, so a quit one's boot was charged warm and
@@ -260,13 +260,13 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   uncorrelated `device:boot-error`, iOS closes the socket once simctl lists the simulator shut down (its capture helper
   exits when the device does; before, it sent the last picture for good and nothing ended).
 - **A device that left is removed only if nobody holds it.** One in use is marked `deviceGone`, left out of the
-  listing and the lease, and removed by the heartbeat (`sweepGoneDevices`) once `goneAndVacant`: an idle shutdown
+  listing and the lease, and removed by the heartbeat (`AgentDeviceLists.removeVacated`) once `goneAndVacant`: an idle shutdown
   sends `device:shutdown` and keeps the session, so no single place sees a session stop being held. Removal goes
   through `removeSession`, which also releases the boot gate.
 - **Only the one who was on a gone device may re-join it** (`SessionManager.join`): the same client, or the person a
   dropped session is waiting for. Anyone else holding the id would boot a device that is no longer there and, as its
   holder, keep the session from being swept.
-- **Only the socket that registered last takes a list** (`latestAgentSocket`). A re-register evicts the sockets it
+- **Only the socket that registered last takes a list** (`AgentSockets.isReplaced`). A re-register evicts the sockets it
   finds through their sessions, so one that registered with no devices lingers until the heartbeat.
 - The two-reads-in-a-row rule for a missing device lives in the agent (`DeviceListWatcher`): the agent sends on
   change (and a resend carries the device as last sent), so the relay never hears the second absence.

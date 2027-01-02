@@ -147,7 +147,7 @@ describe('a session survives its agent restarting (#426)', () => {
     // move the old socket owns no session ids, so nothing that walks them can reach the rebound one.
     //
     // Not named for a late close. Reversing the order does break this, but the session is already
-    // gone by then — `evictAgentSocket` runs in the same synchronous handler and takes it, so the
+    // gone by then — `AgentSockets.evict` runs in the same synchronous handler and takes it, so the
     // failure the wrong order produces is immediate, and `keeps the session id and tells the viewer`
     // is what catches it. `first.agent.close()` here is a formality: the relay has already called
     // `terminate()` on that socket.

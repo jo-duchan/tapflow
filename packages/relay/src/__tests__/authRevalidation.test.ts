@@ -30,7 +30,7 @@ import type { AgentRegistered, DeviceBoot } from '@tapflowio/protocol'
 // - `onAuthChanged()` removed from one handler (update member / delete member / revoke token /
 //   invitation accept) → that handler's case: nothing closes within the wait.
 // - the `jwtExp` / `expires_at` checks dropped → the two sweep cases.
-// - `isRevoked` taken out of `holdAgentSocket` → the viewer sees `session:agent-away`, not
+// - `isRevoked` taken out of `AgentSockets.disconnected` → the viewer sees `session:agent-away`, not
 //   `session:terminated`, in the demotion case.
 // - the try/catch in `SocketCredentials.admit` removed → the database-fault case (the throw
 //   is uncaught and fails the run); the one around `/uploads` → the upload fault case.

@@ -215,7 +215,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     type Diag = HeartbeatInternals & {
       log: { lines: string[] }
       wsRoles: Map<object, 'agent' | 'browser' | 'stream'>
-      agentNames: WeakMap<object, string>
+      agents: { names: WeakMap<object, string> }
       lastSweepAt: number
       noteLateSweep: (now?: number) => void
     }
@@ -227,7 +227,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     it('logs an agent it terminates by name, with how long since its last pong', () => {
       const sock = makeSock()
       diag(server).wsRoles.set(sock, 'agent')
-      diag(server).agentNames.set(sock, 'mac-mini')
+      diag(server).agents.names.set(sock, 'mac-mini')
       diag(server).liveness.lastPongAt.set(sock, Date.now() - 52_000)
       sweep(server, [sock])
       expect(sock.terminate).toHaveBeenCalledTimes(1)

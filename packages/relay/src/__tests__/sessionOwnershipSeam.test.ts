@@ -248,12 +248,12 @@ describe('session ownership seam', () => {
   it('arms no idle timer for a socket closed by stop() itself', async () => {
     // `stop()` sets `stopping` and then terminates every client, so the release loop runs during
     // shutdown with as many sessions as the socket held — and each `clearBrowser(id, cb)` arms a timer
-    // that outlives the promise `stop()` resolves. `holdAgentSocket` carries the same guard with the
+    // that outlives the promise `stop()` resolves. `AgentSockets.disconnected` carries the same guard with the
     // same reason beside it; the browser side did not, and #507 turned one stray timer into N.
     //
     // **The agent has to be inside its reconnect hold, and finding that out is the test.** A first
     // version just stopped a healthy relay and found the sessions already gone: `stop()` terminates the
-    // agent socket too, its close hits `holdAgentSocket`'s own `stopping` guard, and `evictAgentSocket`
+    // agent socket too, its close hits `AgentSockets.disconnected`'s own `stopping` guard, and `AgentSockets.evict`
     // removes every session — which clears any timer the browser's close had armed a moment earlier.
     // So the guard is load-bearing in exactly one state, and it is a state #426 made ordinary: the
     // agent dropped uncleanly, its socket is no longer in `wss.clients`, so nothing evicts on the way
@@ -638,7 +638,7 @@ describe('session ownership seam', () => {
   })
 
   it('forgets stream state when a session is dropped by the device relist, not the eviction path', async () => {
-    // The *other* new call site. `evictAgentSocket` covers a restarting agent that keeps its identity;
+    // The *other* new call site. `AgentSockets.evict` covers a restarting agent that keeps its identity;
     // this loop covers a device that turns up under a **different** agent while its old session sits on
     // a socket that has gone. One line apart in the source and reached by different inputs, so the
     // mutation that deletes this one survives the test above.

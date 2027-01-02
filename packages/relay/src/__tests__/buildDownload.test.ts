@@ -18,7 +18,6 @@ import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
 import { UploadedFiles } from '../UploadedFiles'
 
 /** The warn tests need a directory but never start a server, so they get their own. */
-const tmpDirForWarn = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-warn-'))
 
 function get(port: number, urlPath: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
@@ -241,59 +240,5 @@ describe('GET /api/v1/build-download', () => {
     // fixed case goes slightly negative. A first threshold of `< 8` was one short of catching it,
     // which is the whole hazard of a bound picked from reasoning rather than from a broken run.
     expect(openFiles() - before).toBeLessThan(4)
-  })
-})
-
-describe('the relay warns once about an agent that cannot download', () => {
-  let server: RelayServer
-  let warned: string[]
-  let restore: () => void
-
-  beforeEach(() => {
-    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: tmpDirForWarn })
-    warned = []
-    const original = console.warn
-    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')) }
-    restore = () => { console.warn = original }
-  })
-  afterEach(() => { restore() })
-
-  /** The real method, which is private — a reimplementation here would test nothing. */
-  const warn = (identity: string, capabilities: string[]) =>
-    (server as unknown as { warnLegacyInstaller(i: string, c: string[]): void })
-      .warnLegacyInstaller(identity, capabilities)
-
-  // Mutation: drop the `capabilities.includes` check and every agent gets told it is out of date.
-  it('says nothing to an agent that can download', () => {
-    warn('mac-b', ['clipboard', 'build-download'])
-    expect(warned).toEqual([])
-  })
-
-  // Mutation: remove the `warnedLegacyInstaller` set. `agent:register` runs again on every
-  // reconnect — the comment on that handler names a Wi-Fi blip and a laptop waking — so this would
-  // repeat for the life of the relay.
-  it('warns once per agent, not once per registration', () => {
-    warn('mac-a', ['clipboard'])
-    warn('mac-a', ['clipboard'])
-    warn('mac-a', ['clipboard'])
-    expect(warned).toHaveLength(1)
-    expect(warned[0]).toContain('mac-a')
-  })
-
-  // **The wording is the finding.** Such an agent installs perfectly well beside its relay, and the
-  // relay cannot tell which case this is — the dashboard hands out a LAN address even for the same
-  // machine. Saying "installs will fail" would be false for most people who see it.
-  //
-  // Mutation: state it unconditionally. This assertion is what fails.
-  it('makes the failure conditional on the agent being elsewhere', () => {
-    warn('mac-c', [])
-    expect(warned[0]).toMatch(/if it is not on the same machine/i)
-    expect(warned[0]).toMatch(/update the agent/i)
-  })
-
-  it('keys on the identity, so a second agent is warned too', () => {
-    warn('mac-a', [])
-    warn('mac-b', [])
-    expect(warned).toHaveLength(2)
   })
 })

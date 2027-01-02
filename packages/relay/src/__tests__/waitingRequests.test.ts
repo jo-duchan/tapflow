@@ -469,7 +469,7 @@ describe('a request still waiting when something goes away', () => {
     async function away(agent: WebSocket) {
       const watcher = await open()
       agent.close()
-      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agentHolds: Map<unknown, unknown> }).agentHolds.size).toBe(1) })
+      await vi.waitFor(async () => { await barrier(watcher); expect((server as unknown as { agents: { holds: Map<unknown, unknown> } }).agents.holds.size).toBe(1) })
     }
 
     it('is asked when the window ends', async () => {

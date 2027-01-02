@@ -5,8 +5,7 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { SessionManager } from './SessionManager.js'
-import type { AgentIdentity, Session } from './SessionManager.js'
-import { forgetLastBoot } from './admission/lastBoot.js'
+import type { Session } from './SessionManager.js'
 import type { GateTiming } from './admission/HostBootGate.js'
 import { BootAdmission } from './admission/BootAdmission.js'
 import { automatedCapOverride, DeviceCapacity } from './admission/DeviceCapacity.js'
@@ -26,7 +25,7 @@ import { forTeammates, resolveAgentRelayUrl, resolvePublicBaseUrl, type TunnelRu
 import { getDb } from './db.js'
 import { handleLogin, handleLogout, handleMe, handleChangePassword, handleInit, handleAuthStatus } from './api/auth.js'
 import { handleVerify, handleAccept } from './api/invitations.js'
-import { createLogger, hasCapability } from '@tapflowio/agent-core'
+import { createLogger } from '@tapflowio/agent-core'
 import { acquireLoopStallWatch, DEFAULT_BACKPRESSURE_BYTES } from '@tapflowio/agent-core/utils'
 
 const logger = createLogger('relay')
@@ -38,11 +37,6 @@ export function clientClaimOf(url: string | undefined): string | null {
   return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
 }
 
-// How long a session outlives its agent's socket, waiting for that agent to come back (#426).
-// An agent registers ~1s after its process starts, so this covers an automatic respawn several
-// times over and about half of a hand-typed restart. What bounds it is the other direction: the
-// device stays claimed by a session nobody can use until the window closes.
-const DEFAULT_AGENT_GRACE_MS = 15_000
 
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
 import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
@@ -66,12 +60,14 @@ import { FlowCapturePreference } from './capture/preference.js'
 import { DeviceReads } from './DeviceReads.js'
 import { FieldReads } from './FieldReads.js'
 import { InboundRejections } from './InboundRejections.js'
-import { SHUTDOWN_OUTCOME_LOST, ShutdownRequesters } from './ShutdownRequesters.js'
+import { ShutdownRequesters } from './ShutdownRequesters.js'
 import { StreamRelay } from './StreamRelay.js'
 import { NetworkStateRequests } from './NetworkStateRequests.js'
 import { Watchers } from './Watchers.js'
 import { AppLogRelay } from './AppLogRelay.js'
 import { bundleOfBuild, Installs } from './Installs.js'
+import { AgentDeviceLists } from './AgentDeviceLists.js'
+import { agentGraceMs, AgentSockets } from './AgentSockets.js'
 import { DeviceDescription } from './DeviceDescription.js'
 import { DeviceLifecycle } from './DeviceLifecycle.js'
 import { DeviceListing } from './DeviceListing.js'
@@ -151,21 +147,7 @@ export class RelayServer {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** When the last heartbeat sweep ran, by the same clock `SocketLiveness` judges with. */
   private lastSweepAt = 0
-  /** Names agents give at registration, kept apart from the session map so an agent with no sessions
-   *  can still be named when its socket goes. */
-  private agentNames = new WeakMap<WebSocket, string>()
-  /** What each agent socket said about itself when it registered. `agent:devices` carries only devices, and an agent
-   *  that registered with none has no session to read its identity off — yet its first device needs one (#1085). A
-   *  socket missing here never registered, so its `agent:devices` is not taken: a stream socket cannot add devices. */
-  private agentIdentities = new WeakMap<WebSocket, AgentIdentity>()
-  /** The socket that registered last for each agent identity and platform. A re-register evicts the sockets it finds
-   *  through their sessions, so one that registered with no devices is not found and lingers until the heartbeat; its
-   *  `agent:devices` would make a second session for a device the new socket already has. Only the latest is taken. */
-  private latestAgentSocket = new Map<string, WebSocket>()
   private releaseStallWatch: (() => void) | null = null
-  /** Agent sockets whose close was already explained — ended by a sweep, or replaced by the same agent
-   *  registering again — so the close handler does not log them as a fresh drop. */
-  private explainedCloses = new WeakMap<WebSocket, 'terminated' | 'replaced'>()
   /**
    * Who each socket speaks for — `<userId>:<clientId>`, the key a session's ownership is compared against.
    *
@@ -184,12 +166,6 @@ export class RelayServer {
   private readonly credentials: SocketCredentials
   private readonly liveness = new SocketLiveness()
   private readonly proxyWarnings: ProxyWarnings
-  // Agent sockets whose sessions are being held open, and the timer that gives up on each.
-  // Keyed by the dead socket, never by session id: a rebind moves sessions off that socket, so an
-  // expiry that fires late has nothing left to evict. That is the invariant — releasing the hold
-  // on the way back is hygiene on top of it, not a second thing holding the property up. The late
-  // expiry is not a complete no-op either: it still drops the socket's resource entry.
-  private agentHolds = new Map<WebSocket, ReturnType<typeof setTimeout>>()
   // Set by `stop()`. Its own `terminate()` loop fires a close for every socket, and a hold armed
   // from there would outlive the server it belongs to — the exact hazard the clearing above it is
   // for, arriving a few lines later.
@@ -197,7 +173,6 @@ export class RelayServer {
   // True when the connection's remote IP is public (not loopback / private LAN) — the agent uses
   // this to downscale harder for bandwidth on external viewers.
   private wsExternal = new Map<WebSocket, boolean>()
-  private readonly agentGraceMs: number
   /** How long a tracked boot lives without an answer. An option so tests can shrink the
    *  180s horizon; production always takes the default. */
   private readonly pendingBootTtlMs: number
@@ -207,10 +182,10 @@ export class RelayServer {
   private readonly seats: SessionSeats
   private readonly lease: DeviceLease
   private readonly listing: DeviceListing
+  private readonly agents: AgentSockets
+  private readonly deviceLists: AgentDeviceLists
   private readonly capacity: DeviceCapacity
   private readonly corsAllowed: Set<string>
-  /** Agent identities already warned about a missing `build-download`. See `warnLegacyInstaller`. */
-  private readonly warnedLegacyInstaller = new Set<string>()
   private readonly uploadedFiles: UploadedFiles
   private readonly deviceReads: DeviceReads
   private readonly fieldReads: FieldReads
@@ -243,24 +218,8 @@ export class RelayServer {
     this.proxyWarnings = new ProxyWarnings(options.trustedProxies ?? [])
     this.log = new RelayLog(options.trustedProxies ?? [])
     this.corsAllowed = new Set(options.corsOrigins ?? [])
-    // Constructor option first, then env. The tests that need a different window here run in the
-    // same process as the default, so they pass the option rather than changing the env.
-    // Validated, not just parsed, and blank treated as unset rather than as a number. Three ways
-    // this silently switches the feature off if read naively: `parseInt('15s')` is 15 — and the
-    // documented default reads "15000 (15 s)", so that is the typo the docs invite; a non-numeric
-    // value is NaN, which `setTimeout` rounds to ~1ms; and `Number('')` is 0, not NaN, so an empty
-    // `.env` line would pass a `>= 0` check and give a zero-length window.
-    const graceRaw = process.env['TAPFLOW_AGENT_GRACE_MS']?.trim()
-    const graceEnv = graceRaw ? Number(graceRaw) : NaN
-    const graceUsable = Number.isFinite(graceEnv) && graceEnv >= 0
-    this.agentGraceMs = options.agentGraceMs ?? (graceUsable ? graceEnv : DEFAULT_AGENT_GRACE_MS)
+    const graceMs = agentGraceMs(options.agentGraceMs)
     this.pendingBootTtlMs = options.pendingBootTtlMs ?? PENDING_BOOT_TTL_MS
-    // Say so rather than only documenting it. Both times this parsing was wrong the symptom was
-    // the same — the hold switched off and nothing mentioned it — and somebody who types `15s` is
-    // reading their terminal, not the configuration table.
-    if (options.agentGraceMs === undefined && graceRaw && !graceUsable) {
-      logger.warn(`TAPFLOW_AGENT_GRACE_MS="${graceRaw}" is not a usable number of milliseconds — using ${DEFAULT_AGENT_GRACE_MS}`)
-    }
     this.sessions = new SessionManager({
       idleTimeoutMs: options.idleTimeoutMs,
       // Before the sockets are forgotten, so each one is told why its picture stopped.
@@ -367,6 +326,29 @@ export class RelayServer {
     this.listing = new DeviceListing(this.sessions, this.boots, this.liveness, {
       ownerOf: (ws) => this.ownerOf(ws),
       userOf: (ws) => this.userOf(ws),
+    })
+    this.agents = new AgentSockets({
+      sessions: this.sessions,
+      credentials: this.credentials,
+      liveness: this.liveness,
+      boots: this.boots,
+      pendingBoots: this.pendingBoots,
+      installs: this.installs,
+      deviceReads: this.deviceReads,
+      shutdownRequesters: this.shutdownRequesters,
+      captureRelay: this.captureRelay,
+      watchers: this.watchers,
+      log: this.log,
+      removeSession: (sessionId) => this.removeSession(sessionId),
+    }, graceMs)
+    this.deviceLists = new AgentDeviceLists({
+      sessions: this.sessions,
+      agents: this.agents,
+      capacity: this.capacity,
+      installs: this.installs,
+      shutdownRequesters: this.shutdownRequesters,
+      log: this.log,
+      removeSession: (sessionId) => this.removeSession(sessionId),
     })
     this.router = new Router()
     this.registerRoutes()
@@ -654,11 +636,8 @@ export class RelayServer {
     this.resourceHistory.stop()
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
     this.releaseStallWatch?.(); this.releaseStallWatch = null
-    // `unref()` would not do: the test runner's process outlives the server, so an un-cleared hold
-    // still fires — against a server that has already stopped.
     this.stopping = true
-    for (const timer of this.agentHolds.values()) clearTimeout(timer)
-    this.agentHolds.clear()
+    this.agents.stop()
     this.networkStates.clear()
     this.shutdownRequesters.clear()
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
@@ -702,8 +681,7 @@ export class RelayServer {
       if (!this.liveness.isAlive(ws)) {
         const role = this.wsRoles.get(ws)
         if (role === 'agent') {
-          this.log.add(`heartbeat terminated agent ${this.agentNames.get(ws) ?? 'unknown'} — last pong ${this.liveness.pongAgeSeconds(ws)}s ago`)
-          this.explainedCloses.set(ws, 'terminated')
+          this.agents.terminated(ws)
         } else {
           const key = role ?? 'unregistered'
           others.set(key, (others.get(key) ?? 0) + 1)
@@ -716,7 +694,7 @@ export class RelayServer {
     if (others.size > 0) {
       this.log.add(`heartbeat terminated ${[...others].map(([role, n]) => `${n} ${role}`).join(', ')} socket(s)`)
     }
-    this.sweepGoneDevices()
+    this.deviceLists.removeVacated()
   }
 
   /** A sweep that runs late means this process was held, or the machine slept: the pongs it judges were
@@ -800,7 +778,7 @@ export class RelayServer {
     this.appLogs.forget(sessionId)
     this.networkStates.forget(sessionId)
     // Tracked boots die with the session too (#885 review). These paths — `session:end`,
-    // `session:leave`, the cross-identity removal — bypass `evictAgentSocket`, so without this
+    // `session:leave`, the cross-identity removal — bypass `AgentSockets.evict`, so without this
     // the entry outlives the session it names. Harmless but unbounded: a late correlated reply
     // still clears via `PendingBoots.settle`, and `answerStranded` sends nothing for a gone session,
     // so this only bounds the map. Scoped by session, never by socket, so a rebound session's
@@ -908,22 +886,13 @@ export class RelayServer {
 
     ws.on('close', (code: number, reason: Buffer) => {
       // Not while stopping: the relay ending every socket itself says nothing about the agents.
-      if (this.wsRoles.get(ws) === 'agent' && !this.stopping) {
-        const name = this.agentNames.get(ws) ?? 'unknown'
-        const explained = this.explainedCloses.get(ws)
-        if (explained === 'replaced') {
-          this.log.add(`agent socket replaced: ${name} registered again on a new connection`)
-        } else if (!explained) {
-          const why = reason.length > 0 ? ` ${reason.toString()}` : ''
-          this.log.add(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.liveness.pongAgeSeconds(ws)}s ago)`)
-        }
-      }
+      if (this.wsRoles.get(ws) === 'agent' && !this.stopping) this.agents.logClose(ws, code, reason)
       this.wsRoles.delete(ws)
       this.wsExternal.delete(ws)
       this.shutdownRequesters.forget(ws)
       // Agent main socket disconnected → hold its sessions open for a moment in case the agent is
       // coming back (#426), rather than ending them where they stand.
-      if (this.holdAgentSocket(ws)) return
+      if (this.agents.disconnected(ws)) return
 
       // Stream socket disconnected → clear the streamSocket reference.
       //
@@ -939,7 +908,7 @@ export class RelayServer {
 
       // Browser socket disconnected → its sessions are released.
       //
-      // The `stopping` guard is `holdAgentSocket`'s, for its stated reason: `stop()` terminates every
+      // The `stopping` guard is `AgentSockets.disconnected`'s, for its stated reason: `stop()` terminates every
       // client, and a timer armed on the way out survives the promise `stop()` resolves. That would be
       // one stray timer per held session.
       if (this.stopping) return
@@ -1050,8 +1019,8 @@ export class RelayServer {
     switch (msg.type) {
       // ── Agent → Relay ─────────────────────────────────────────────────────
       case 'agent:resources':    this.handleAgentResources(ws, msg); break
-      case 'agent:register':     this.handleAgentRegister(ws, msg); break
-      case 'agent:devices':      this.handleAgentDevices(ws, msg); break
+      case 'agent:register':     this.agents.register(ws, msg); break
+      case 'agent:devices':      this.deviceLists.receive(ws, msg); break
       case 'screenshot:done':    this.deviceReads.screenshotDone(msg); break
       case 'screenshot:error':   this.deviceReads.screenshotFailed(msg); break
       case 'ui:tree:response':   this.deviceReads.uiTreeDone(msg); break
@@ -1228,348 +1197,6 @@ export class RelayServer {
     if (agentName) this.resourceHistory.add(agentName, msg.resources)
   }
 
-  /**
-   * Settle every install, screenshot, UI-tree and reach request in flight for these sessions. Every caller
-   * is a moment where the agent that was going to answer them no longer exists — it disconnected,
-   * or it restarted and its session moved to the new process. Left alone these reject on their own
-   * timeout, minutes later, having told the caller nothing in between.
-   */
-  private rejectPending(sessionIds: Set<string>, reason: string): void {
-    // The installs go here rather than at one caller: a restart that replaces the socket rebinds without passing through
-    // the hold.
-    this.installs.agentLost(sessionIds, reason)
-    this.deviceReads.rejectFor(sessionIds, reason)
-  }
-
-  /**
-   * The agent's socket went away. Keep its sessions and wait for that agent to come back, instead
-   * of ending them here — a restarting agent registers about a second later, and until #426 stage 3
-   * the close always won that race, so a restart cost the tester their place.
-   *
-   * The sessions stay exactly where they are. They are NOT moved to a holding structure of their
-   * own: `getAgentSocketsByIdentity` finds the returning agent's previous socket by walking
-   * `sessions` and reading `agentSocket`, so a session parked anywhere else is a session that can
-   * never be reclaimed.
-   *
-   * @returns whether this was an agent socket, matching `evictAgentSocket`'s contract — the close
-   *   handler uses it to decide whether to keep looking.
-   */
-  private holdAgentSocket(ws: WebSocket): boolean {
-    // Shutting down: nothing is coming back, and arming a timer here would leave it running after
-    // `stop()` resolved. Closed by the relay for a credential that is no longer valid: the agent will be
-    // refused when it returns, so a hold would only postpone the same end.
-    if (this.stopping) return this.evictAgentSocket(ws)
-    if (this.credentials.isRevoked(ws)) {
-      const evicted = this.evictAgentSocket(ws)
-      // `evictAgentSocket` keeps the resource entry when there were no sessions to end.
-      if (!evicted) this.sessions.removeResources(ws)
-      return evicted
-    }
-    const sessions = this.sessions.getAllByAgentSocket(ws)
-    if (sessions.length === 0) {
-      // No sessions to hold, but the socket may still own a resource entry — `evictAgentSocket`
-      // returns before dropping it in exactly this case.
-      this.installs.forgetAgent(ws)
-      this.sessions.removeResources(ws)
-      return false
-    }
-    // Not held for the window: these were addressed to a process that is gone, and a returning
-    // agent is a new one that never saw them. Waiting would only delay the same failure.
-    // Their installs stay tracked: an agent that comes back within the window may still finish one, and until then a
-    // delete has to see the build as in use.
-    this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
-
-    for (const s of sessions) {
-      if (s.browserSocket) sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
-      this.watchers.tell(s.id, { type: 'session:agent-away', sessionId: s.id })
-    }
-    const timer = setTimeout(() => {
-      this.agentHolds.delete(ws)
-      // Whatever is still on this socket never got reclaimed. A rebind moves sessions off it, so
-      // after a successful one this evicts nothing.
-      if (this.evictAgentSocket(ws)) logger.info(`agent did not come back within ${this.agentGraceMs}ms — session(s) ended`)
-      // Not inside that branch: `evictAgentSocket` returns before dropping resources when the
-      // socket has no sessions left, and the sessions can leave by routes other than a rebind —
-      // `session:end` among them. This is the last moment anything holds a reference to the dead
-      // socket, so it is the last chance to drop its entry.
-      this.sessions.removeResources(ws)
-    }, this.agentGraceMs)
-    this.agentHolds.set(ws, timer)
-    logger.info(`agent socket lost — holding ${sessions.length} session(s) for ${this.agentGraceMs}ms`)
-    return true
-  }
-
-  /** Stop waiting on a socket, whether or not anything was reclaimed from it. */
-  private releaseHold(ws: WebSocket): void {
-    const timer = this.agentHolds.get(ws)
-    if (!timer) return
-    clearTimeout(timer)
-    this.agentHolds.delete(ws)
-  }
-
-  /**
-   * Removes an agent socket's sessions + resources and rejects its in-flight
-   * screenshot / ui-tree requests. Shared by socket close and re-register
-   * eviction. Returns true if `ws` had agent sessions.
-   *
-   * @param cause  `'disconnect'` — the socket closed. `'replaced'` — the same agent re-registered
-   *   and this is its previous socket. Only affects the log line: a restart otherwise reads as a
-   *   crash followed by a recovery, which is not what happened.
-   */
-  private evictAgentSocket(ws: WebSocket, cause: 'disconnect' | 'replaced' = 'disconnect'): boolean {
-    this.installs.forgetAgent(ws)
-    const agentSessions = this.sessions.getAllByAgentSocket(ws)
-    if (agentSessions.length === 0) return false
-    this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
-    // Their tracked boots go with them, silently: the `session:terminated` below settles those
-    // callers with the better diagnosis. Rebound sessions are not in this set — they moved off
-    // this socket — so their boots survive for `PendingBoots.answerStranded` to answer.
-    this.pendingBoots.forgetSessions(new Set(agentSessions.map((s) => s.id)))
-    // Tell whoever is attached before the session stops existing — after `remove()` the socket
-    // reference is gone. Without this the browser keeps a live socket addressed to a sessionId the
-    // relay no longer knows, so everything it sends is dropped as unknown and nothing streams back:
-    // the tab sits on "Waiting for first frame..." with no explanation (#426).
-    //
-    // `sendTo` skips a socket that is not OPEN, and a session nobody has joined has no
-    // `browserSocket` at all. An attached MCP client does have one and will receive this — and as of
-    // #512 it **acts** on it, settling that session's pending requests instead of waiting them out. The
-    // clause here used to say the client drops it as unmatched, which was true and was the problem.
-    for (const s of agentSessions) {
-      if (s.browserSocket) {
-        sendTo(s.browserSocket, {
-          type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected',
-        })
-      }
-    }
-    // After `session:terminated`, so a caller that holds the session is settled by that — it carries the
-    // better diagnosis — and only a caller that never joined hears from `shutdownRequesters.settle`.
-    for (const s of agentSessions) {
-      this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
-      this.removeSession(s.id)
-    }
-    this.sessions.removeResources(ws)
-    logger.info(cause === 'replaced'
-      ? `agent re-registered — ${agentSessions.length} previous session(s) replaced`
-      : `agent disconnected — ${agentSessions.length} session(s) ended`)
-    return true
-  }
-
-  private handleAgentRegister(ws: WebSocket, msg: Inbound<'agent:register'>): void {
-    // Re-register from the same Mac (machine id + platform): the old socket's close may not have
-    // fired yet after an unclean drop (Wi-Fi loss, sleep) — its TCP teardown lags — which would
-    // leave a duplicate, eventually-"Stale" card. Evict the stale agent's sessions and terminate
-    // its socket before creating the new ones. Identity is agentId (unique per Mac) when present,
-    // else agentName. (Heartbeat backstop for never-reconnecting agents: #313.)
-    const identity = msg.agentId ?? msg.agentName
-    this.warnLegacyInstaller(identity, msg.capabilities ?? [])
-    // Deduplicate first. Everything below is keyed by device id, so a payload naming one device
-    // twice would collapse to a single entry in `registeredSessions` while `create()` had already
-    // made two sessions — leaving one the agent is never told about. That is the same orphan the
-    // rebind exists to prevent, arriving by a different door.
-    const devices = [...new Map((msg.devices ?? []).map((d) => [d.id, d])).values()]
-    const agent = {
-      agentId: msg.agentId, agentName: msg.agentName,
-      agentPlatform: msg.platform, agentCapabilities: msg.capabilities,
-    }
-    this.agentIdentities.set(ws, agent)
-    if (identity) this.latestAgentSocket.set(`${identity}\u0000${msg.platform}`, ws)
-    // deviceId → the session id kept across the restart. Also the guard that a device is rebound at
-    // most once (#426): before rebinding existed, `create()` ran after every old session had been
-    // evicted, so one device could not be behind two sessions. It can now, and `list()` does not
-    // deduplicate — the second card would name a session the agent has never heard of, which is the
-    // symptom this whole change is fixing.
-    const rebound = new Map<string, string>()
-    // Sockets a rebind actually moved a session off of. Only boots tied to one of these are
-    // stranded: a boot dispatched after the rebind below rides the new socket, and the eviction
-    // further down must not sweep the entries this set protects (see `PendingBoots.forgetSessions`).
-    const reboundOldSockets = new Set<WebSocket>()
-    if (identity) {
-      for (const old of this.sessions.getAgentSocketsByIdentity(identity, msg.platform)) {
-        if (old === ws) continue
-        // Before any decision about what to rebind: the eviction below settles this socket either
-        // way, so the timer has nothing left to do. Releasing here rather than after a successful
-        // rebind also covers the case where nothing is rebound at all — a restart that reports a
-        // completely different device list still leaves a timer keyed to a dead socket.
-        this.releaseHold(old)
-        for (const s of this.sessions.getAllByAgentSocket(old)) {
-          if (rebound.has(s.deviceId)) continue
-          const device = devices.find((d) => d.id === s.deviceId)
-          // The device is gone from this agent's list — unplugged, deleted, renamed away. Leave it
-          // for the eviction below, which tells the browser the session ended.
-          if (!device) continue
-          this.sessions.rebind(s.id, ws, device, agent)
-          this.installs.rebound(s.id, ws)
-          this.boots.event({ kind: 'rebound', sessionId: s.id })
-          rebound.set(s.deviceId, s.id)
-          reboundOldSockets.add(old)
-        }
-        // Evict before terminate: the old socket's close fires async, by which point its sessions are
-        // gone and its in-flight screenshots would be undiscoverable — reject them here instead.
-        // The rebound sessions have already moved off `old`, so this no longer covers them.
-        this.evictAgentSocket(old, 'replaced')
-        this.explainedCloses.set(old, 'replaced')
-        old.terminate()
-      }
-    }
-    // Their in-flight requests are addressed to a process that is gone, and the eviction above can
-    // no longer see them. Nothing else would ever settle these.
-    // Shutdowns are deliberately not settled here — see `ShutdownRequesters` for why they follow the session.
-    if (rebound.size > 0) this.rejectPending(new Set(rebound.values()), 'Agent restarted')
-
-    // A device can be back under an agent this session cannot be rebound to — identity is
-    // `agentId ?? agentName`, and the upgrade that prompted the restart is often the one that
-    // starts sending an agentId. The device is demonstrably present, so holding its old session
-    // any longer strands that viewer while someone else picks the very same simulator. End it now
-    // and say so, which is what would have happened before the hold existed.
-    for (const d of devices) {
-      if (rebound.has(d.id)) continue
-      for (const s of this.sessions.getAllByDeviceId(d.id)) {
-        if (s.agentSocket.readyState === WebSocket.OPEN) continue
-        if (s.browserSocket) {
-          sendTo(s.browserSocket, { type: 'session:terminated', sessionId: s.id, reason: 'agent-disconnected' })
-        }
-        this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
-        this.removeSession(s.id)
-      }
-    }
-
-    // Only devices without a surviving session get a new one. Passing all of them here is what
-    // would produce the duplicate card described above.
-    const fresh = devices.filter((d) => !rebound.has(d.id))
-    const freshIds = this.sessions.create(ws, fresh, msg.agentName, msg.platform, msg.agentId, msg.capabilities)
-    const byDeviceId = new Map(rebound)
-    fresh.forEach((d, i) => byDeviceId.set(d.id, freshIds[i]!))
-    // Keyed by deviceId, not by position. The old form paired `msg.devices[i]` with `sessionIds[i]`,
-    // which only held while every device got a session — now that some are rebound, the arrays have
-    // different lengths and index alignment would hand the agent someone else's session id.
-    const registeredSessions = devices.map((d) => ({ deviceId: d.id, sessionId: byDeviceId.get(d.id)! }))
-    sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'touch-missed', 'app-logs', 'app-log-watch'] })
-
-    // After the state is final: the browser answers this with `device:boot` on the same session id.
-    for (const sessionId of rebound.values()) {
-      const s = this.sessions.get(sessionId)
-      if (s) this.captureRelay.agentBack(ws, s)
-      if (s?.browserSocket) {
-        sendTo(s.browserSocket, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
-      }
-      this.watchers.tell(sessionId, { type: 'session:rebound', sessionId, capabilities: msg.capabilities ?? [] })
-    }
-    // After the rebound frames, so the client records `needsReboot` before the error below
-    // arrives and classifies it with the cause attached. Only boots tied to the replaced
-    // sockets: a boot sent after the rebind above was dispatched to the new agent, which boots
-    // the device and answers — settling it here would fail a boot that succeeds (#885).
-    this.pendingBoots.answerStranded(reboundOldSockets)
-    if (rebound.size > 0) logger.info(`agent restarted — ${rebound.size} session(s) kept across the restart`)
-    // The startup banner prints "Waiting for agents..." once and then the relay says nothing either
-    // way, so a terminal gives no signal about whether an agent is attached. One line per
-    // transition, matching the disconnect line in evictAgentSocket.
-    // `||`, not `??`: the schema defaults both of these to `''` for an agent that omits them, so `??`
-    // would print an empty name and an empty platform where this used to print `unknown`.
-    this.agentNames.set(ws, msg.agentName || msg.agentId || 'unknown')
-    // Through `RelayLog` too, so `tapflow logs` shows an agent coming back after the line about it leaving.
-    this.log.add(`agent connected: ${msg.agentName || msg.agentId || 'unknown'} (${msg.platform || 'unknown'}) — ${registeredSessions.length} device(s)`)
-  }
-
-  /**
-   * A listed status, for a device started or quit outside tapflow (#1410): otherwise `deviceStatus` stays what the
-   * register said, so a quit device's boot was charged warm and a started one was offered to a lease. Taken only while
-   * the relay is not tracking the device itself — no boot it is waiting on, no stream, no eviction within its grace —
-   * since a read taken just before one of those would undo it. A dropped status is not lost: the agent sends the list
-   * again every few minutes (`DeviceListWatcher`). `unknown` (iOS booting or shutting down, an Android read that
-   * could not place every emulator) is never taken.
-   *
-   * A quit device forgets what the relay knew of it, as `device:shutdown-done` does: its last boot (kept, a device that
-   * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased), an
-   * eviction that never answered, its tier, the install (the device may be erased before it is started again), and a
-   * person's idle countdown, which has nothing left to shut down. Also when the status already reads `shutdown`: an
-   * eviction and `device:booting` both write that before the device has gone, and a warm boot that failed leaves it.
-   */
-  private applyListedStatus(s: Session, listed: string, now: number): void {
-    if (listed !== 'booted' && listed !== 'shutdown') return
-    if (listed === 'booted' && s.deviceStatus === 'booted') return
-    if (s.lastBootPending !== undefined || s.readySent) return
-    if (this.capacity.isEvicting(s, now)) return
-    this.sessions.updateDeviceStatus(s.id, listed)
-    if (listed === 'shutdown') {
-      forgetLastBoot(s)
-      s.evictingAt = undefined
-      this.sessions.setDeviceServiceTier(s.id, undefined)
-      this.installs.forget(s, 'The device shut down')
-      this.sessions.settleShutdown(s.id)
-    }
-  }
-
-  /**
-   * A registered agent's device list, sent when it changed (#1085). Diffed against this socket's sessions: a new
-   * device gets a session, a listed one has its name, form factor and version refreshed, and one that left is removed
-   * — unless someone is on it, in which case it is kept and marked, and the heartbeat removes it once nobody is
-   * (`sweepGoneDevices`). Ending a tester's session because a list read said so would cost them their screen for
-   * what may be a simulator deleted by mistake or a runtime briefly unavailable.
-   *
-   * The answer goes out before anything else can be sent on this socket, so the agent has the new session's state
-   * before any boot for it arrives: no `await` belongs in here.
-   */
-  private handleAgentDevices(ws: WebSocket, msg: Inbound<'agent:devices'>): void {
-    const agent = this.agentIdentities.get(ws)
-    if (!agent) {
-      logger.debug('[tapflow] agent:devices from a socket that never registered — dropped')
-      return
-    }
-    const identity = agent.agentId ?? agent.agentName
-    if (identity && this.latestAgentSocket.get(`${identity}\u0000${agent.agentPlatform}`) !== ws) {
-      logger.debug('[tapflow] agent:devices from a socket its agent has since replaced — dropped')
-      return
-    }
-    const devices = new Map(msg.devices.map((d) => [d.id, d]))
-    const current = this.sessions.getAllByAgentSocket(ws)
-    const removed: Array<{ deviceId: string; sessionId: string }> = []
-    let kept = 0
-    const now = Date.now()
-    for (const s of current) {
-      const report = devices.get(s.deviceId)
-      if (report) {
-        this.sessions.refreshDevice(s.id, report)
-        this.applyListedStatus(s, report.status, now)
-        continue
-      }
-      s.deviceGone = true
-      if (this.sessions.goneAndVacant(s)) {
-        removed.push({ deviceId: s.deviceId, sessionId: s.id })
-        this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
-        this.removeSession(s.id)
-      } else {
-        kept++
-      }
-    }
-    const known = new Set(current.map((s) => s.deviceId))
-    const fresh = [...devices.values()].filter((d) => !known.has(d.id))
-    const ids = this.sessions.create(ws, fresh, agent.agentName, agent.agentPlatform, agent.agentId, agent.agentCapabilities)
-    const added = fresh.map((d, i) => ({ deviceId: d.id, sessionId: ids[i]! }))
-    sendTo(ws, { type: 'agent:devices-applied', added, removed })
-    if (added.length > 0 || removed.length > 0 || kept > 0) {
-      this.log.add(`devices updated: ${agent.agentName || agent.agentId || 'unknown'} — +${added.length} −${removed.length}` +
-        (kept > 0 ? `, ${kept} gone but still in use` : ''))
-    }
-  }
-
-  /** Removes the sessions `handleAgentDevices` kept for a device that left, once nobody holds them, and tells their
-   *  agent the same way it was told at the time. Run from the heartbeat, because the ways a session stops being held
-   *  (a tab closing, an idle shutdown, a watcher leaving) have no one place to hook. */
-  private sweepGoneDevices(): void {
-    const byAgent = new Map<WebSocket, Array<{ deviceId: string; sessionId: string }>>()
-    for (const s of this.sessions.all()) {
-      if (!this.sessions.goneAndVacant(s)) continue
-      const list = byAgent.get(s.agentSocket) ?? []
-      list.push({ deviceId: s.deviceId, sessionId: s.id })
-      byAgent.set(s.agentSocket, list)
-      this.shutdownRequesters.settle(s, SHUTDOWN_OUTCOME_LOST)
-      this.removeSession(s.id)
-    }
-    for (const [ws, removed] of byAgent) {
-      if (ws.readyState === WebSocket.OPEN) sendTo(ws, { type: 'agent:devices-applied', added: [], removed })
-    }
-  }
-
   /** What to call a person to their teammates (#1087): their display name, else the part of the email before `@` —
    *  the rule `/auth/me` uses. `local` for a loopback client with no credential, as `holderLabel`. */
   private personName(ws: WebSocket): string {
@@ -1734,28 +1361,6 @@ export class RelayServer {
     // running an older build. That is unchanged from before this gate existed, but "unchanged" is not a
     // reason to carry it forward when the narrower rule costs one comparison.
     return session.ownerMinted && session.ownerUser === this.userOf(ws)
-  }
-
-  /**
-   * Says once, per agent, that this agent cannot fetch builds over HTTP.
-   *
-   * **The wording is conditional on purpose.** Such an agent installs perfectly well when it shares
-   * the relay's filesystem, which is every `tapflow start`, so "installs will fail" would be false
-   * for most of the people who see it. What it cannot do is install from a relay that is somewhere
-   * else — and the relay cannot tell which case this is: the dashboard hands agents a **LAN**
-   * address even for the same machine (`pickLanAddress`), so the socket's own address answers a
-   * different question than the one that matters.
-   *
-   * Once per identity, because `agent:register` runs again on every reconnect — a Wi-Fi blip or a
-   * laptop waking up would otherwise repeat this indefinitely. Same shape as `ProxyWarnings`.
-   */
-  private warnLegacyInstaller(identity: string, capabilities: string[]): void {
-    if (hasCapability(capabilities, 'build-download') || this.warnedLegacyInstaller.has(identity)) return
-    this.warnedLegacyInstaller.add(identity)
-    logger.warn(
-      `[relay] agent ${identity} predates build downloading. If it is not on the same machine as ` +
-      'this relay, installing a build will fail — update the agent to match the relay.',
-    )
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
