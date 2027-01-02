@@ -1231,7 +1231,7 @@ export interface AppClearStateError extends SessionScoped {
  *
  * **Measured before flipping it: all six in-repo producers already send a reason**, two of them with
  * `satisfies InputErrorReason` on the literal — ios-agent's `SessionInput.ts` (three sites), android-agent's (two) and
- * `RelayServer.refuseInput`. The prerequisite was the relay, which used to send prose alone (#492, closed).
+ * `InputRelay.refuse`. The prerequisite was the relay, which used to send prose alone (#492, closed).
  * So this costs no in-repo change; what it buys is that an agent outside this repo cannot omit it, and that
  * a consumer written tomorrow cannot be handed an unanswerable failure.
  *

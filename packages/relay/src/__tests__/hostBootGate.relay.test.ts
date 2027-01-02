@@ -297,6 +297,35 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
     expect(await waitForTypeOrNull(mac.ws, 'device:boot', 150)).toBeNull()
   })
 
+  it('gives up the place of a person who closed the tab while waiting', async () => {
+    await start()
+    const mac = await agent('mac-1', ['a', 'b', 'c'])
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => mac.session.get(id)!) as [string, string, string]
+    boot(await join(a, 'flow-runner'), a, 'a')
+    await waitForType<DeviceBoot>(mac.ws, 'device:boot')
+    const gone = await join(b)
+    boot(gone, b, 'b')
+    await waitForType<DeviceBootWaiting>(gone, 'device:boot-waiting')
+    gone.close()
+    await new Promise((r) => gone.once('close', r))
+    // The one place is free again, so the next person waits in it instead of being let through beside the boot.
+    const next = await join(c)
+    boot(next, c, 'c')
+    expect((await waitForType<DeviceBootWaiting>(next, 'device:boot-waiting')).sessionId).toBe(c)
+  })
+
+  it('frees the slot when the agent says the booting device shut down', async () => {
+    await start()
+    const mac = await agent('mac-1', ['a', 'b'])
+    const a = mac.session.get('a')!, b = mac.session.get('b')!
+    boot(await join(a, 'flow-runner'), a, 'a')
+    await waitForType<DeviceBoot>(mac.ws, 'device:boot')
+    mac.ws.send(JSON.stringify({ type: 'device:shutdown-done', sessionId: a, payload: { deviceId: 'a' } }))
+    await barrier(mac.ws)
+    boot(await join(b, 'flow-runner'), b, 'b')
+    expect((await waitForType<DeviceBoot>(mac.ws, 'device:boot')).sessionId).toBe(b)
+  })
+
   describe('a person\'s boot still waiting its turn', () => {
     /** An automated boot holds the Mac and a person's boot of `b` waits behind it. */
     async function held(opts: Parameters<typeof start>[0] = {}) {
@@ -362,7 +391,10 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
     it('leaves no timer for its turn when the relay stops', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
-        await held()
+        const { mac } = await held()
+        // Outlives the sessions the closing sockets end, which the boot and the wait do not.
+        mac.ws.send(resources(10, 'critical'))
+        await barrier(mac.ws)
         expect(vi.getTimerCount()).toBeGreaterThan(0)
         await server.stop()
         expect(vi.getTimerCount()).toBe(0)
